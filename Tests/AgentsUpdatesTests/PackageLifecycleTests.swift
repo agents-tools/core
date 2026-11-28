@@ -605,7 +605,7 @@ struct PackageLifecycleTests {
     }
   }
 
-  @Test func cancelledCommandHasTimeToFinishItsTermHandler() async throws {
+  @Test func cancelledCommandWaitsForTerminationGraceBeforeKill() async throws {
     let fixture = try LifecycleFixture()
     try await fixture.withoutAdministratorFiles {
       try fixture.write(
@@ -616,10 +616,10 @@ struct PackageLifecycleTests {
             - type: command
               timeout: 10
               run: |
-                trap '/bin/sleep 0.03; exit 42' TERM
+                trap '' TERM
                 printf '%s' "$$" > count.tmp
                 /bin/mv count.tmp count
-                /bin/sleep 15 & wait "$!"
+                exec /bin/sleep 15
         """)
       _ = try await fixture.enable()
       let review = LifecycleOperations.simulate(.preInstall, environment: fixture.environment)
@@ -629,12 +629,16 @@ struct PackageLifecycleTests {
       while !fixture.exists(fixture.counter), ContinuousClock.now < deadline {
         try await Task.sleep(for: .milliseconds(5))
       }
+      let cancelledAt = ContinuousClock.now
       task.cancel()
-      let results = try fixture.completed(await task.value)
+      let submission = await task.value
+      let cleanupTime = cancelledAt.duration(to: .now)
+      let results = try fixture.completed(submission)
       let pid = try #require(Int32(fixture.counterText()))
       let result = try #require(results.first)
       #expect(result.disposition == .commandCancelled)
-      #expect(result.exitStatus == 42)
+      #expect(result.signal == SIGKILL)
+      #expect(cleanupTime >= .milliseconds(100))
       #expect(result.processGroupCleanedUp == true)
       #expect(kill(pid, 0) == -1 && errno == ESRCH)
     }
