@@ -12,6 +12,9 @@ publication follows the [release checklist](Documentation/Reference/Release.md).
 
 - Swift packages can depend on Core by semantic version. Core uses the published
   MCP Swift SDK 0.12.1 release.
+- Cancelled lifecycle commands have time to finish their termination handlers.
+  Subprocess cleanup reports success when the owned process group has stopped
+  and its leader has been reaped within the cleanup deadline.
 
 ## 0.3.0
 

@@ -605,6 +605,41 @@ struct PackageLifecycleTests {
     }
   }
 
+  @Test func cancelledCommandHasTimeToFinishItsTermHandler() async throws {
+    let fixture = try LifecycleFixture()
+    try await fixture.withoutAdministratorFiles {
+      try fixture.write(
+        """
+        version: 1
+        lifecycle:
+          pre-install:
+            - type: command
+              timeout: 10
+              run: |
+                trap '/bin/sleep 0.03; exit 42' TERM
+                printf '%s' "$$" > count.tmp
+                /bin/mv count.tmp count
+                /bin/sleep 15 & wait "$!"
+        """)
+      _ = try await fixture.enable()
+      let review = LifecycleOperations.simulate(.preInstall, environment: fixture.environment)
+      let task = Task { await LifecycleOperations.executeTest(review) }
+      defer { task.cancel() }
+      let deadline = ContinuousClock.now + .seconds(5)
+      while !fixture.exists(fixture.counter), ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(5))
+      }
+      task.cancel()
+      let results = try fixture.completed(await task.value)
+      let pid = try #require(Int32(fixture.counterText()))
+      let result = try #require(results.first)
+      #expect(result.disposition == .commandCancelled)
+      #expect(result.exitStatus == 42)
+      #expect(result.processGroupCleanedUp == true)
+      #expect(kill(pid, 0) == -1 && errno == ESRCH)
+    }
+  }
+
   @Test func staleApplyReportsPreStartsAndSuppressesPost() async throws {
     let fixture = try LifecycleFixture()
     try await fixture.withoutAdministratorFiles {
