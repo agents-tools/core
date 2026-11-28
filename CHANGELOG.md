@@ -6,6 +6,13 @@ publication follows the [release checklist](Documentation/Reference/Release.md).
 
 ## Unreleased
 
+## 0.3.1
+
+### Fixed
+
+- Swift packages can depend on Core by semantic version. Core uses the published
+  MCP Swift SDK 0.12.1 release.
+
 ## 0.3.0
 
 ### Added
