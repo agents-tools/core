@@ -7,7 +7,7 @@ extension AuthorCapture {
   mutating func addLocked(
     _ selection: [MarketplaceMemberKey], store: StateStore, policy: AuthorPackagePolicy
   ) throws {
-    guard let bytes = try store.configurationInputBytes(StateStore.resolvedFileName) else {
+    guard let bytes = try store.ledgerBytes(limits: .standard) else {
       throw CoreError.notFound("agents.resolved for selected package dependencies")
     }
     let ledger = try ResolvedLedgerCodec.decode(bytes, limits: .standard)

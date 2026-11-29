@@ -23,8 +23,6 @@ public struct StateStore: Sendable {
   package static let declarationFileName = "agents.yaml"
   package static let resolvedFileName = "agents.resolved"
   package static let watchFileName = "agents.watch"
-  package static let configurationJSONFileName = "agents.json"
-  package static let originalLedgerFileName = "agents.resolved.original"
   /// The scope files a state transaction may replace.
   package static let marketplaceDirectoryFileName = "marketplaces.yaml"
   package static let sourcePolicyFileName = "source-policy.yaml"
@@ -102,34 +100,9 @@ public struct StateStore: Sendable {
     }
   }
 
-  /// Imports configuration under the scope writer lock. The import validates its own state
-  /// files and preserves the existing cache references.
-  package func withConfigurationImportLock<T>(
-    checkpoint: @escaping (String) throws -> Void, beforeCreatingLock: () throws -> Void,
-    _ body: () throws -> T
-  ) throws -> T {
-    guard scope == .user, try openDirectoryIfPresent() != nil else {
-      throw CoreError.invalidState(
-        "the global configuration directory is missing: \(directory.path)")
-    }
-    return try withCoordination(
-      routes: [], writable: true, checkpoint: checkpoint, admitRecovery: false
-    ) {
-      if let directory = try openDirectoryIfPresent(),
-        try directory.info(".agents.lock") == nil,
-        try !TransactionJournal.isPresent(in: directory),
-        try directory.info("watch-refs.pending") == nil
-      {
-        try beforeCreatingLock()
-      }
-      return try withScopeLock(
-        createIfMissing: false, checkpoint: checkpoint, importingConfiguration: true, body)
-    }
-  }
-
   private func withScopeLock<T>(
     createIfMissing: Bool = true, checkpoint: @escaping (String) throws -> Void = { _ in },
-    outcome: TransactionOutcome? = nil, importingConfiguration: Bool = false,
+    outcome: TransactionOutcome? = nil,
     _ body: () throws -> T
   ) throws -> T {
     if try openDirectoryIfPresent() == nil, !createIfMissing {
@@ -140,11 +113,9 @@ public struct StateStore: Sendable {
     }
     // Without a scope lock, journal or ref-cleanup marker, invalid or orphaned state stops the
     // operation before the scope lock exists. Otherwise recovery precedes these checks.
-    if !importingConfiguration,
-      ![".agents.lock", TransactionJournal.fileName, "watch-refs.pending"].contains(where: {
-        FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path)
-      })
-    {
+    if ![".agents.lock", TransactionJournal.fileName, "watch-refs.pending"].contains(where: {
+      FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path)
+    }) {
       _ = try declarationBytes()
       _ = try readLedger()
       _ = try readWatch()
@@ -180,22 +151,6 @@ public struct StateStore: Sendable {
         throw CoreError.invalidState("missing scope lock admission")
       }
       try context.bindScope(scopeDirectory, descriptor: descriptor)
-      if importingConfiguration {
-        // Confirmation owns only the import journal. A scope operation may have started
-        // after preview, so inspect its pending markers under the writer lock.
-        guard try !TransactionJournal.isPresent(in: scopeDirectory),
-          try scopeDirectory.info("watch-refs.pending") == nil
-        else {
-          throw CoreError.recoveryPending(
-            "A configuration operation is pending at \(directory.path). "
-              + "Finish it in the tool that started it, then preview again."
-          )
-        }
-        try verifyCoordinationAdmission()
-        let result = try body()
-        try context.validateScope()
-        return result
-      }
       try verifyCoordinationAdmission()
       let recovered = try FileTransaction.recover(
         store: self, outcome: outcome, checkpoint: checkpoint)

@@ -213,16 +213,6 @@ public enum SkillOperations {
 }
 
 extension SkillOperations {
-  package static func lockedMetadata(at directory: URL, installedName: String) throws -> Skill {
-    let metadata = try Discovery.parseSkill(
-      at: directory.appendingPathComponent("SKILL.md"), includeInternal: true)
-    guard let metadata, PathSafety.sanitizeName(metadata.name) == installedName else {
-      throw CoreError.invalidSkill(
-        "SKILL.md no longer identifies the locked skill \(installedName)")
-    }
-    return metadata
-  }
-
   package static func inspect(
     _ options: AddOptions, declaration: Declaration
   ) throws -> (SourceDeclaration, String, [Skill]) {

@@ -9,21 +9,6 @@ extension StateStore {
     try context.requireHeldScope()
   }
 
-  package var configurationJSONURL: URL? {
-    scope == .user ? directory.appendingPathComponent(Self.configurationJSONFileName) : nil
-  }
-
-  package func stateEntryExists(_ name: String) throws -> Bool {
-    try openDirectoryIfPresent()?.info(name) != nil
-  }
-
-  package func configurationInputBytes(_ name: String) throws -> Data? {
-    guard let directory = try openDirectoryIfPresent(),
-      try directory.info(name) != nil
-    else { return nil }
-    return try directory.read(name, maximumBytes: LedgerLimits.standard.encodedBytes)
-  }
-
   /// Metadata and admission entries, including absent paths. Only the supplied scope root
   /// resolves through links; state-directory and lock links do not grant new path authority.
   package var metadataReadLocations: [URL] {
@@ -38,8 +23,6 @@ extension StateStore {
             TransactionJournal.fileName, TransactionJournal.incompleteFileName,
             "watch-refs.pending",
           ].map { directory.appendingPathComponent($0) }
-          + (scope == .user
-            ? [directory.appendingPathComponent(Self.configurationJSONFileName)] : [])
       }
   }
 

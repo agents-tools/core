@@ -1163,7 +1163,7 @@ extension StateStore {
     routes: Set<NativeTargetRoute>, installations: [SkillInstallationTarget] = [], writable: Bool,
     checkpoint: (String) throws -> Void = { _ in },
     existingRoot: ExistingProjectRoot? = nil, projectRoot: DirectoryHandle? = nil,
-    onReadLocation: ((URL) -> Void)? = nil, admitRecovery: Bool = true,
+    onReadLocation: ((URL) -> Void)? = nil,
     _ body: () throws -> T
   ) throws -> T {
     func recordAncestry(_ url: URL) {
@@ -1198,7 +1198,7 @@ extension StateStore {
     }
     for route in routes where !route.shared && route.isNamed { _ = try nativeTarget(for: route) }
     while true {
-      let before = try admitRecovery ? pendingCoordinationJournal(diagnosing: !writable) : nil
+      let before = try pendingCoordinationJournal(diagnosing: !writable)
       var resources: [SharedResource] = []
       var createdAncestry: [(URL, DirectoryAccessEvidence)] = []
       if writable {

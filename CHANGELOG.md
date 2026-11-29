@@ -16,6 +16,13 @@ publication follows the [release checklist](Documentation/Reference/Release.md).
   Subprocess cleanup reports success when the owned process group has stopped
   and its leader has been reaped within the cleanup deadline.
 
+### Removed
+
+- Removed `ExistingGlobalConfiguration`, which converted user `agents.json`
+  declarations and version 1 locks. Finish any pending conversion with the
+  version that started it before upgrading. Declare user configuration in
+  `~/.agents/agents.yaml` and use the standard preview and apply flow.
+
 ## 0.3.0
 
 ### Added

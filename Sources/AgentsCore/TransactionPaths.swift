@@ -262,8 +262,7 @@ struct TransactionPaths {
         descendants.count == 1
         && (StateStore.stateFileNames.contains(descendants[0])
           || descendants[0] == StateStore.sourcePolicyFileName
-          || descendants[0] == StateStore.marketplaceDirectoryFileName
-          || (store.scope == .user && descendants[0] == StateStore.originalLedgerFileName))
+          || descendants[0] == StateStore.marketplaceDirectoryFileName)
       let cache =
         descendants.first == "cache" && descendants.count >= 3
         && ((descendants[1] == "materialized" && (3...4).contains(descendants.count))
@@ -352,7 +351,7 @@ package struct SkillInstallationTarget: Sendable {
   let parentIdentity: FileObjectIdentity?
 
   /// Coalesces identical parent checks without sharing a successful check across phases.
-  package static func distinctAuthorities(_ targets: [Self]) -> [Self] {
+  static func distinctAuthorities(_ targets: [Self]) -> [Self] {
     struct Key: Hashable {
       let loader: Data
       let descendants: [Data]
@@ -371,7 +370,7 @@ package struct SkillInstallationTarget: Sendable {
     }
   }
 
-  package func validateAuthority() throws {
+  func validateAuthority() throws {
     let parent = try authority.physicalDirectory()
     guard parent.path.utf8.elementsEqual(url.deletingLastPathComponent().path.utf8),
       try parentIdentity.map({ try DirectoryHandle(at: parent).objectIdentity == $0 }) ?? true

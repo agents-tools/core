@@ -188,7 +188,6 @@ extension UpdateOperations {
     var installations: [String: SkillInstallationTarget] = [:]
     let stateLocations =
       [store.declarationURL, store.resolvedURL, store.watchURL]
-      + [store.configurationJSONURL].compactMap { $0 }
       + SourcePolicySnapshot.locations(in: store).map { $0.1 }
       + [SourceAccessSettingsEditor.settingsURL(environment: environment)]
     while true {

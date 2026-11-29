@@ -271,9 +271,7 @@ struct MappingReadLocationsTests {
     let expected = Set(
       [root, root.resolvingSymlinksInPath()].flatMap { root in
         let state = root.appendingPathComponent(store.scope == .project ? ".agent" : ".agents")
-        let userConfiguration =
-          store.scope == .user ? [state.appendingPathComponent("agents.json")] : []
-        return [root, state] + userConfiguration
+        return [root, state]
           + [
             "agents.yaml", "agents.resolved", "agents.watch", ".agents.lock",
             "transaction.json", "transaction.new", "watch-refs.pending",

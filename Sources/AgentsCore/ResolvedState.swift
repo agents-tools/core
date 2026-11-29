@@ -302,31 +302,6 @@ public struct ResolvedState: Codable, Equatable, Sendable {
       else { throw CoreError.invalidState("Git item needs an exact revision and path") }
     }
   }
-
-  package var normalized: ResolvedState {
-    var result = self
-    for id in result.sources.keys {
-      let requirement = result.sources[id]?.requirement?.canonical
-      result.sources[id]?.requirement = requirement
-    }
-    for name in result.skills.keys {
-      result.skills[name]?.artifact?.files?.sort { $0.path < $1.path }
-    }
-    for index in result.instructions.sections.indices {
-      result.instructions.sections[index].artifact?.files?.sort { $0.path < $1.path }
-    }
-    for name in result.instructions.chatgpt.keys {
-      guard var prompt = result.instructions.chatgpt[name] else { continue }
-      for index in prompt.sections.indices {
-        prompt.sections[index].artifact?.files?.sort { $0.path < $1.path }
-      }
-      result.instructions.chatgpt[name] = prompt
-    }
-    for path in result.instructions.targets.keys {
-      result.instructions.targets[path]?.agents.sort { $0.rawValue < $1.rawValue }
-    }
-    return result
-  }
 }
 
 package enum StateValidation {
