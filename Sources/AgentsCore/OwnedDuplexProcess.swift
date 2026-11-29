@@ -166,15 +166,15 @@ package final class OwnedDuplexProcess: @unchecked Sendable {
     }
   }
 
-  private func signalGroup(_ signal: Int32) -> Bool {
+  private func signalGroup(_ signal: Int32) {
     lock.withLock {
-      guard owned && !reaped else { return false }
+      guard owned && !reaped else { return }
       var exited = false
       guard platform_duplex_observe(identifier, &exited) == 0 else {
         owned = false
-        return false
+        return
       }
-      return platform_duplex_signal(identifier, signal) == 0
+      _ = platform_duplex_signal(identifier, signal)
     }
   }
 
@@ -224,20 +224,25 @@ package final class OwnedDuplexProcess: @unchecked Sendable {
   /// members remain or the cleanup deadline fails. False means the
   /// kernel did not confirm cleanup; callers must not report complete success.
   package func finish(grace: Duration, terminate: Duration, killWait: Duration) async -> Bool {
-    closeInput()
-    try? await Task.sleep(for: grace)
-    let term = signalGroup(SIGTERM)
-    try? await Task.sleep(for: terminate)
-    let killed = signalGroup(SIGKILL)
-    closeOutput()
-    let deadline = ContinuousClock.now + killWait
-    repeat {
-      if reapIfExited() { return ContinuousClock.now <= deadline && term && killed }
-      try? await Task.sleep(for: .milliseconds(2))
-    } while ContinuousClock.now < deadline
-    // No further group signals follow release of the reserved identity.
-    _ = reapIfExited(requireQuiescence: false)
-    return false
+    // Keep the cleanup waits independent of caller cancellation.
+    let cleanup = Task {
+      closeInput()
+      try? await Task.sleep(for: grace)
+      signalGroup(SIGTERM)
+      try? await Task.sleep(for: terminate)
+      signalGroup(SIGKILL)
+      closeOutput()
+      let deadline = ContinuousClock.now + killWait
+      repeat {
+        // Quiescence and reap confirm cleanup even if a signal attempt failed.
+        if reapIfExited() { return ContinuousClock.now <= deadline }
+        try? await Task.sleep(for: .milliseconds(2))
+      } while ContinuousClock.now < deadline
+      // No further group signals follow release of the reserved identity.
+      _ = reapIfExited(requireQuiescence: false)
+      return false
+    }
+    return await cleanup.value
   }
 
   deinit {

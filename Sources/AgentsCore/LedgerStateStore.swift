@@ -105,7 +105,7 @@ extension StateStore {
       }, expecting: prepared.evidence(for: resolvedURL))
   }
 
-  private func ledgerBytes(limits: LedgerLimits) throws -> Data? {
+  package func ledgerBytes(limits: LedgerLimits) throws -> Data? {
     guard let directory = try openDirectoryIfPresent(),
       try directory.info(Self.resolvedFileName) != nil
     else { return nil }

@@ -120,9 +120,6 @@ if arguments[2].hasPrefix("acquisition-") {
     root: root, input: URL(fileURLWithPath: arguments[4]), checkpoint: { try stop($0) })
 } else if arguments[2].hasPrefix("ledger-") {
   try ledgerProbe(arguments[2], store: store)
-} else if arguments[2] == "existing-configuration" {
-  let preview = try ExistingGlobalConfiguration.preview(environment: store.environment)
-  try ExistingGlobalConfiguration.apply(preview, checkpoint: { try stop($0) })
 } else if arguments[2].hasPrefix("shared-") {
   try sharedMaterializationProbe(arguments[2], store: store, checkpoint: { try stop($0) })
 } else if arguments[2].hasPrefix("private-") {

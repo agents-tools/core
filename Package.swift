@@ -16,9 +16,7 @@ let package = Package(
     .library(name: "AgentsUpdates", targets: ["AgentsUpdates"]),
   ],
   dependencies: [
-    .package(
-      url: "https://github.com/modelcontextprotocol/swift-sdk.git",
-      revision: "a0ae212ebf6eab5f754c3129608bc5557637e605"),
+    .package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", exact: "0.12.1"),
     .package(url: "https://github.com/apple/swift-crypto.git", from: "5.0.0"),
     .package(url: "https://github.com/jpsim/Yams", exact: "6.2.2"),
     .package(url: "https://github.com/swiftlang/swift-markdown.git", from: "0.9.0"),

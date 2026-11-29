@@ -44,7 +44,7 @@ public enum SourceRequirement: Codable, Equatable, Sendable {
     self = requirement
   }
 
-  package static func decodeIfPresent(from decoder: Decoder) throws -> SourceRequirement? {
+  private static func decodeIfPresent(from decoder: Decoder) throws -> SourceRequirement? {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     let keys: [CodingKeys] = [.branch, .revision, .exact, .from, .upToNextMinor]
     let present = keys.filter { container.contains($0) }

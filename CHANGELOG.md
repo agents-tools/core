@@ -6,6 +6,23 @@ publication follows the [release checklist](Documentation/Reference/Release.md).
 
 ## Unreleased
 
+## 0.3.1
+
+### Fixed
+
+- Swift packages can depend on Core by semantic version. Core uses the published
+  MCP Swift SDK 0.12.1 release.
+- Cancelled lifecycle commands have time to finish their termination handlers.
+  Subprocess cleanup reports success when the owned process group has stopped
+  and its leader has been reaped within the cleanup deadline.
+
+### Removed
+
+- Removed `ExistingGlobalConfiguration`, which converted user `agents.json`
+  declarations and version 1 locks. Finish any pending conversion with the
+  version that started it before upgrading. Declare user configuration in
+  `~/.agents/agents.yaml` and use the standard preview and apply flow.
+
 ## 0.3.0
 
 ### Added

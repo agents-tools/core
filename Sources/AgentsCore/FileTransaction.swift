@@ -497,26 +497,6 @@ package final class FileTransaction {
       throw CoreError.invalidState("transaction recovery is required")
     }
     try queueReceipt()
-    let paths = Set(requests.map(\.path))
-    let originalLedger = "state/" + StateStore.originalLedgerFileName
-    let importingConfiguration = paths.contains(originalLedger)
-    if importingConfiguration {
-      guard
-        paths == [
-          originalLedger, "state/" + StateStore.declarationFileName,
-          "state/" + StateStore.resolvedFileName,
-        ], requests.count == 3, requests.allSatisfy(\.installs),
-        requests.first(where: { $0.path == originalLedger })?.evidence.exists == false,
-        requests.first(where: { $0.path == "state/" + StateStore.declarationFileName })?
-          .evidence.exists == false,
-        requests.first(where: { $0.path == "state/" + StateStore.resolvedFileName })?
-          .evidence.exists == true
-      else {
-        throw CoreError.invalidState(
-          "configuration import requires the declaration, resolved ledger, and original ledger copy"
-        )
-      }
-    }
     for state in receiptStates.values { try state.evidence.validate() }
     try validateUnchanged()
     for request in requests { try request.evidence.validate() }
@@ -530,11 +510,9 @@ package final class FileTransaction {
       try session.createContainers()
       try session.checkCapabilities()
       // Capability probing may only touch missing ancestry, journal and private containers.
-      if !importingConfiguration,
-        session.journal.entries.contains(where: {
-          ["state/agents.watch", "state/agents.resolved"].contains($0.path)
-        })
-      {
+      if session.journal.entries.contains(where: {
+        ["state/agents.watch", "state/agents.resolved"].contains($0.path)
+      }) {
         try SourceCache(store: store, checkpoint: checkpoint).beginWatchReferenceUpdate()
       }
       for (index, request) in requests.enumerated() {
