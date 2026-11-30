@@ -312,6 +312,31 @@ struct YAMLDomainValidation {
           try resource(rule["pattern"]!.string!, pointer)
         }
       }
+    case "hostPlugin":
+      let recipients = strings(record["agents"])
+      if let id = record["pluginId"]?.string {
+        guard recipients.count == 1 else {
+          throw fail(pointer + "/agents", "a marketplace plugin requires one explicit recipient")
+        }
+        guard !id.isEmpty, !id.hasPrefix("-"),
+          !id.contains(where: \.isWhitespace), !id.contains("\0"), !id.contains("/"),
+          !id.contains("\\"), id != ".", id != ".."
+        else { throw fail(pointer + "/pluginId", "invalid host plugin ID") }
+        if let marketplace = record["marketplace"]?.string {
+          guard !marketplace.isEmpty, !marketplace.hasPrefix("-"), !marketplace.contains("\0")
+          else { throw fail(pointer + "/marketplace", "invalid marketplace location") }
+        }
+      } else {
+        guard !recipients.isEmpty else {
+          throw fail(pointer + "/agents", "a plugin bundle requires explicit recipients")
+        }
+        let source = record["source"]!.string!
+        try alias(source, pointer + "/source")
+        try resource(record["path"]!.string!, pointer + "/path")
+        guard sources[source]?.kind != "index" else {
+          throw fail(pointer + "/source", "plugin bundles require a filesystem source")
+        }
+      }
     case "plugin":
       try alias(record["source"]!.string!, pointer)
       try resource(record["path"]!.string!, pointer)

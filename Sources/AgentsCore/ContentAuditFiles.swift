@@ -197,11 +197,8 @@ extension StateStore {
       root = environment.projectDirectory
     } else if key == InstructionLocations.ruleRoot(in: scope) {
       root = InstructionLocations.antigravityAuthority(environment, scope: scope).logicalDirectory
-    } else if key.hasPrefix("skills-"), let agent = AgentID(rawValue: String(key.dropFirst(7))),
-      agent.supportsSkills
-    {
-      root = AgentRegistry.installSkillsDirectory(
-        for: agent, scope: scope, environment: environment)
+    } else if let skill = AgentRegistry.skillRoot(key, scope: scope, environment: environment) {
+      root = skill.directory
     } else if key.hasPrefix("instructions-"),
       let agent = AgentID(rawValue: String(key.dropFirst("instructions-".count)))
     {

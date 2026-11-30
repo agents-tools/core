@@ -4,11 +4,13 @@
 #include <sys/types.h>
 #include <stddef.h>
 
-// Owns a new process group. Only descriptors 0...2 survive exec.
+// Owns a new process group. Inherited descriptors are borrowed and mapped to 3+i.
+// Only standard streams and the explicitly inherited descriptors survive exec.
 // Success transfers nonblocking parent stdin/stdout/stderr fds to the caller.
 int platform_duplex_spawn(pid_t *pid, const char *executable, char *const argv[],
                           char *const environment[], const char *directory,
-                          int directory_descriptor, int descriptors[3]);
+                          int directory_descriptor, const int inherited_fds[],
+                          size_t inherited_count, int descriptors[3]);
 // Observe without reaping, reserving the leader's identity for group cleanup.
 int platform_duplex_observe(pid_t pid, bool *exited);
 // Requires the leader to remain owned and unreaped; failure leaves false.

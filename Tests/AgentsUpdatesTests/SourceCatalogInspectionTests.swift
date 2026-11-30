@@ -8,6 +8,29 @@ import Testing
 
 @Suite("Captured source catalog additions", .serialized)
 struct SourceCatalogInspectionTests {
+  @Test(arguments: ["plugin.json", ".agents/plugins/marketplace.json"])
+  func rejectsOversizedPluginMetadataDuringSkillDiscovery(_ path: String) throws {
+    let fixture = try UpdateFixture()
+    let producer = fixture.root.appendingPathComponent("producer")
+    let manifest = producer.appendingPathComponent(path)
+    try fixture.write(#"{"name":"unrelated"}"#, to: manifest)
+    let invalidSkill = producer.appendingPathComponent("SKILL.md")
+    try Data([0xff]).write(to: invalidSkill)
+    func inspect() throws -> SourceCatalogInspection {
+      try UpdateOperations.inspectSource(
+        alias: "producer", source: .init(kind: .local, location: producer.path),
+        environment: fixture.environment)
+    }
+    #expect(throws: CoreError.invalidSource("SKILL.md must be UTF-8")) { try inspect() }
+
+    let handle = try FileHandle(forWritingTo: manifest)
+    try handle.truncate(atOffset: 16 * 1024 * 1024 + 1)
+    try handle.close()
+    #expect(throws: CoreError.invalidState("file exceeds the admitted byte limit")) {
+      try inspect()
+    }
+  }
+
   @Test func instructionSelectionPreparesAppliesAndRejectsForeignDestination() throws {
     let f = try UpdateFixture()
     let other = try UpdateFixture()

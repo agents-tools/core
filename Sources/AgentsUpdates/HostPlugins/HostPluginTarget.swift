@@ -1,0 +1,313 @@
+import AgentsCore
+import AgentsManifest
+import Foundation
+
+struct HostPluginTarget: Sendable {
+  let name: String
+  let selector: HostPluginSelector?
+  let enabled: Bool?
+  let agent: AgentID
+  let scope: InstallScope
+  let claudeScope: ClaudePluginScope?
+  let id: String?
+  let bundle: URL?
+  let marketplaceName: String?
+  let marketplaceSource: String?
+  var issue: (HostPluginDrift, String)?
+  var manifestDisabled = false
+
+  static let supportedAgents: Set<AgentID> = [.codex, .claudeCode, .antigravity]
+
+  static func load(
+    scope: InstallScope, agents: [AgentID]?, environment: RuntimeEnvironment
+  ) throws -> [Self] {
+    let store = StateStore(scope: scope, environment: environment)
+    let declaration = try store.loadDeclaration()
+    let recipients = Set(agents ?? AgentID.allCases)
+    let root = scope == .user ? store.directory : environment.projectDirectory
+    #if os(macOS)
+      let platform = DeclarationPlatform.macOS
+    #else
+      let platform = DeclarationPlatform.linux
+    #endif
+    struct Context {
+      let root: URL
+      let declaration: Declaration
+      let groups: [String: ComponentGroupDeclaration]
+
+      init(root: URL, declaration: Declaration) {
+        self.root = root
+        self.declaration = declaration
+        groups = Dictionary(uniqueKeysWithValues: declaration.groups.map { ($0.name, $0) })
+      }
+    }
+    var targets: [Self] = []
+    var seenGroups = Set<[String]>()
+    var producers: [[String]: Context] = [:]
+    func permits(_ condition: DeclarationCondition?, agent: AgentID) -> Bool {
+      (condition?.agents?.contains(agent) ?? true)
+        && (condition?.scopes?.contains(scope) ?? true)
+        && (condition?.platforms?.contains(platform) ?? true)
+    }
+    func add(
+      _ components: [ComponentDeclaration], in context: Context, agents selected: Set<AgentID>
+    ) {
+      for component in components {
+        guard case .hostPlugin(let plugin) = component else { continue }
+        for agent in plugin.agents where selected.contains(agent) {
+          targets.append(
+            resolve(
+              plugin, agent: agent, scope: scope, root: context.root,
+              sources: context.declaration.sources, environment: environment))
+        }
+      }
+    }
+    func producer(_ alias: String, from context: Context) throws -> Context {
+      guard let source = context.declaration.sources[alias], source.kind == .local,
+        source.requirement == nil
+      else { throw CoreError.unsupported("Host plugin exports require a readable local source.") }
+      let declared = source.localURL(environment: environment)
+      let origin = declared.resolvingSymlinksInPath()
+      let root = try PathSafety.resolvedChild(base: origin, subpath: source.path ?? ".")
+        .resolvingSymlinksInPath()
+      let manifest = root.lastPathComponent == ".agent" ? "agents.yaml" : ".agent/agents.yaml"
+      let file = root.appendingPathComponent(manifest)
+      guard PathSafety.isContained(file.resolvingSymlinksInPath(), in: origin) else {
+        throw CoreError.unsafePath("Host plugin export escapes its source.")
+      }
+      let stored = storedProducer(declared: declared, physical: origin, store: store)
+      let producerKey = [root.path, stored?.source.path ?? ""]
+      if let cached = producers[producerKey] { return cached }
+      guard producers.count < 256 else {
+        throw CoreError.unsupported("Host plugin export declaration is unavailable.")
+      }
+      let bytes: Data?
+      if let stored {
+        // Read the exact snapshot whose marker and tree passed stored-source admission.
+        bytes = try stored.store.withReadLock {
+          try SourceResolutionSession.withTemporaryRead(store: stored.store) { session in
+            let snapshot = try session.localSnapshot(
+              .init(kind: .local, location: stored.source.path, path: source.path))
+            let relative = try snapshot.relativePath(
+              snapshot.directory().appendingPathComponent(manifest))
+            return try TargetPrecondition.readingFile(
+              snapshot.resource(relative), maximumFileBytes: ManifestLimits.Input.bytes
+            ).bytes
+          }
+        }
+      } else {
+        bytes = try TargetPrecondition.readingFile(
+          file, maximumFileBytes: ManifestLimits.Input.bytes
+        )
+        .bytes
+      }
+      guard let data = bytes else {
+        throw CoreError.unsupported("Host plugin export declaration is unavailable.")
+      }
+      let document = try DeclarationDocument(bytes: Array(data), identity: .init(file.path))
+      var producerEnvironment = environment
+      producerEnvironment.projectDirectory = root
+      let loaded = try ManifestProjection.declaration(
+        of: document, environment: producerEnvironment)
+      let result = Context(root: root, declaration: loaded)
+      producers[producerKey] = result
+      return result
+    }
+    func visit(
+      _ use: GroupUseDeclaration, in context: Context, agents selected: Set<AgentID>, depth: Int
+    ) {
+      let active = selected.filter { permits(use.condition, agent: $0) }
+      guard !active.isEmpty else { return }
+      let owner: Context?
+      if depth >= 64 {
+        owner = nil
+      } else if let alias = use.source, alias != "." {
+        if let exported = try? producer(alias, from: context),
+          exported.declaration.exports.contains(use.name)
+        {
+          owner = exported
+        } else {
+          owner = nil
+        }
+      } else {
+        owner = context
+      }
+      guard let owner else {
+        // An active reference may name a remote, pinned, or unreadable producer.
+        let label = (use.source.map { $0 + ":" } ?? "") + use.name
+        for agent in AgentID.allCases
+        where active.contains(agent) && supportedAgents.contains(agent) {
+          targets.append(
+            .init(
+              name: label, selector: nil, enabled: nil, agent: agent, scope: scope,
+              claudeScope: nil, id: nil, bundle: nil, marketplaceName: nil,
+              marketplaceSource: nil,
+              issue: (
+                .unsupported,
+                "Host plugins could not be inspected in group '\(label)'. Use a readable local exported group or verify the installed bundle."
+              )))
+        }
+        return
+      }
+      guard let group = owner.groups[use.name] else { return }
+      let allowed = active.filter { agent in
+        permits(group.condition, agent: agent)
+          && seenGroups.insert([
+            owner.root.resolvingSymlinksInPath().path, group.name, agent.rawValue,
+          ])
+          .inserted
+      }
+      guard !allowed.isEmpty else { return }
+      add(group.components, in: owner, agents: allowed)
+      for nested in group.uses { visit(nested, in: owner, agents: allowed, depth: depth + 1) }
+    }
+    let context = Context(root: root, declaration: declaration)
+    add(declaration.components, in: context, agents: recipients)
+    for use in declaration.uses { visit(use, in: context, agents: recipients, depth: 0) }
+
+    var byPlugin: [[String]: [Int]] = [:]
+    for index in targets.indices {
+      let target = targets[index]
+      guard target.issue == nil, let id = target.id else { continue }
+      let key = [target.agent.rawValue, target.claudeScope?.rawValue ?? target.scope.rawValue, id]
+      byPlugin[key, default: []].append(index)
+    }
+    for indexes in byPlugin.values
+    where Set(indexes.compactMap { targets[$0].enabled }).count > 1 {
+      for index in indexes {
+        targets[index].issue = (
+          .unsupported, "Host plugin declarations specify conflicting enabled states."
+        )
+      }
+    }
+    return targets
+  }
+
+  private static func storedProducer(declared: URL, physical: URL, store: StateStore)
+    -> (store: StateStore, source: URL)?
+  {
+    let other = StateStore(
+      scope: store.scope == .user ? .project : .user, environment: store.environment)
+    for candidate in [store, other] {
+      if BundleSourceLocation.container(of: declared, in: candidate) != nil {
+        return (candidate, declared)
+      }
+      let key = physical.deletingLastPathComponent().lastPathComponent
+      guard physical.lastPathComponent == BundleSourceLocation.tree,
+        BundleSourceLocation.isKey(key)
+      else { continue }
+      let canonical = candidate.directory.appendingPathComponent(BundleSourceLocation.directory)
+        .appendingPathComponent(key).appendingPathComponent(BundleSourceLocation.tree)
+      if canonical.resolvingSymlinksInPath().path == physical.path {
+        return (candidate, canonical)
+      }
+    }
+    return nil
+  }
+
+  private static func resolve(
+    _ declaration: HostPluginDeclaration, agent: AgentID, scope: InstallScope, root: URL,
+    sources: [String: SourceDeclaration], environment: RuntimeEnvironment
+  ) -> Self {
+    let claudeScope: ClaudePluginScope? =
+      agent == .claudeCode ? declaration.claudeScope ?? (scope == .user ? .user : .project) : nil
+    func target(
+      id: String? = nil, bundle: URL? = nil, marketplaceName: String? = nil,
+      marketplaceSource: String? = nil, issue: (HostPluginDrift, String)? = nil,
+      manifestDisabled: Bool = false
+    ) -> Self {
+      .init(
+        name: declaration.name, selector: declaration.selector, enabled: declaration.enabled,
+        agent: agent, scope: scope, claudeScope: claudeScope, id: id, bundle: bundle,
+        marketplaceName: marketplaceName, marketplaceSource: marketplaceSource, issue: issue,
+        manifestDisabled: manifestDisabled)
+    }
+    guard supportedAgents.contains(agent) else {
+      return target(issue: (.unsupported, "This agent has no host plugin sync adapter."))
+    }
+    do {
+      switch declaration.selector {
+      case .marketplace(let id, let marketplace):
+        let market = id.split(separator: "@", omittingEmptySubsequences: false)
+        let catalog = market.count == 2 ? String(market[1]) : nil
+        let source = marketplace.map { value in
+          if value.hasPrefix("~/") {
+            return environment.homeDirectory.appendingPathComponent(String(value.dropFirst(2))).path
+          }
+          let local = root.appendingPathComponent(value).standardizedFileURL
+          if value.hasPrefix(".")
+            || (!value.hasPrefix("/") && FileManager.default.fileExists(atPath: local.path))
+          {
+            return local.path
+          }
+          return value
+        }
+        if agent == .antigravity {
+          guard source == nil else {
+            return target(
+              id: id, issue: (.unsupported, "Antigravity uses its host marketplace catalog."))
+          }
+          return target(id: String(market[0]))
+        }
+        guard market.count == 2, market.allSatisfy({ HostPluginDocuments.safeID(String($0)) })
+        else {
+          return target(id: id, issue: (.unsupported, "The host requires a plugin@marketplace ID."))
+        }
+        return target(id: id, marketplaceName: catalog, marketplaceSource: source)
+      case .bundle(let alias, let path):
+        let source = sources[alias]
+        if alias != ".", source?.kind != .local || source?.requirement != nil {
+          return target(
+            issue: (.unverified, "Host plugin source has no locally readable checkout."))
+        }
+        let sourceRoot = source?.localURL(environment: environment) ?? root
+        let discovery = try PathSafety.resolvedChild(base: sourceRoot, subpath: source?.path ?? ".")
+        let bundle = try PathSafety.resolvedChild(base: discovery, subpath: path)
+        guard let real = PathSafety.realPath(bundle.path),
+          let admitted = PathSafety.realPath(sourceRoot.path),
+          PathSafety.isContained(URL(fileURLWithPath: real), in: URL(fileURLWithPath: admitted))
+        else {
+          return target(issue: (.unverified, "The contained plugin bundle could not be read."))
+        }
+        if agent == .antigravity {
+          guard let manifest = try HostPluginLocations.antigravityManifest(at: bundle) else {
+            return target(issue: (.unsupported, "The bundle has no Antigravity plugin manifest."))
+          }
+          let id = bundle.lastPathComponent
+          guard HostPluginDocuments.safeID(id) else {
+            return target(
+              issue: (.unsupported, "The Antigravity plugin directory has an invalid name."))
+          }
+          let disabled = try HostPluginDocuments.boolean(manifest.hostValue(["disabled"])) ?? false
+          return target(id: id, bundle: bundle, manifestDisabled: disabled)
+        }
+        let manifest =
+          agent == .codex
+          ? ".agents/plugins/marketplace.json" : ".claude-plugin/marketplace.json"
+        for directory in discovery.path == sourceRoot.path ? [sourceRoot] : [discovery, sourceRoot]
+        {
+          guard let catalog = try HostMarketplace.read(at: directory, manifest: manifest) else {
+            continue
+          }
+          let matches = try catalog.paths.keys.sorted().filter { id in
+            guard let location = try catalog.localBundle(for: id) else { return false }
+            return PathSafety.realPath(location.path) == real
+          }
+          if matches.count == 1 {
+            return target(
+              id: matches[0], bundle: bundle, marketplaceName: catalog.name,
+              marketplaceSource: catalog.root.path)
+          }
+          if matches.count > 1 {
+            return target(
+              issue: (.unsupported, "Multiple marketplace IDs refer to this plugin bundle."))
+          }
+        }
+        return target(
+          issue: (.unsupported, "No host marketplace entry identifies this plugin bundle."))
+      }
+    } catch {
+      return target(issue: (.unverified, "Host plugin source metadata could not be read."))
+    }
+  }
+}

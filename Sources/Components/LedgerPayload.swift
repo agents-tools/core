@@ -57,6 +57,9 @@ package enum LedgerPayload {
         "name": .init(name), "patterns": strings(patterns), "purpose": .init(purpose.rawValue),
       ]
       (agents, condition, native) = (a, c, n)
+    case .hostPlugin:
+      throw CoreError.invalidState(
+        "host plugin declarations are outside the resolved deployment graph")
     case .plugin(
       let name, let path, let source, let mode, let select, let exclude, let a, let c, let n):
       fields = [

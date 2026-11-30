@@ -64,8 +64,18 @@ struct AgentRegistryTests {
       AgentRegistry.canonicalSkillsDirectory(scope: .user, environment: environment).path
         == home.appendingPathComponent(".agents/skills").path)
     #expect(
-      AgentRegistry.usesCanonicalSkillsDirectory(
+      !AgentRegistry.usesCanonicalSkillsDirectory(
         for: .codex, scope: .user, environment: environment))
+    #expect(
+      AgentRegistry.installSkillsDirectory(for: .codex, scope: .user, environment: environment).path
+        == codexHome.appendingPathComponent("skills").path)
+    #expect(
+      AgentRegistry.nativeUserScanDirectories(for: .antigravity, environment: environment).map(
+        \.path)
+        == [
+          home.appendingPathComponent(".gemini/config/skills").path,
+          home.appendingPathComponent(".agents/skills").path,
+        ])
     #expect(
       AgentRegistry.usesCanonicalSkillsDirectory(
         for: .cursor, scope: .user, environment: environment))

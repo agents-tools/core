@@ -10,6 +10,14 @@ import Synchronization
 
 let arguments = CommandLine.arguments
 let root = URL(fileURLWithPath: arguments[1])
+if arguments[2] == "codex-host-sync" {
+  let environment = RuntimeEnvironment(
+    projectDirectory: root.appendingPathComponent("project"),
+    homeDirectory: root.appendingPathComponent("home"),
+    environment: ["PATH": root.appendingPathComponent("bin").path])
+  let result = try await HostPluginExecutor.sync(apply: true, environment: environment)
+  exit(result.first?.outcome == .installed ? EXIT_SUCCESS : EXIT_FAILURE)
+}
 let scopeIndex = arguments.firstIndex(of: "--scope")
 let scope: InstallScope =
   scopeIndex.flatMap { InstallScope(rawValue: arguments[$0 + 1]) } ?? .project
@@ -263,6 +271,22 @@ if arguments[2].hasPrefix("acquisition-") {
   try watch.add("https://watch.example.test", alias: "site", environment: store.environment)
 } else if arguments[2] == "watch-recover" {
   do { try store.withLock(checkpoint: { try stop($0) }, {}) } catch CoreError.transactionRecovered {
+  }
+} else if arguments[2] == "host-toggle-publication" {
+  try HostPluginConfigurationRoute.codex.edit(
+    store: store, maximumFileBytes: 4096, checkpoint: { try stop($0) },
+    transform: { before in
+      (before ?? Data()) + Data("[plugins.'demo@test']\nenabled = false\n".utf8)
+    })
+} else if arguments[2] == "legacy-codex-publication" {
+  var environment = store.environment
+  environment.environment["CODEX_HOME"] = root.appendingPathComponent("codex-override").path
+  let user = StateStore(scope: .user, environment: environment)
+  let legacy = try user.skillInstallationTarget(for: .codex, named: "demo", root: "skills-codex")
+  try user.withLock(installations: [legacy]) {
+    let transaction = FileTransaction(store: user, checkpoint: { try stop($0) })
+    try transaction.replaceSkill(legacy, with: .copy(root.appendingPathComponent("new")))
+    try transaction.commit()
   }
 } else if arguments[2] == "publication-recover" {
   let outcome = TransactionOutcome()

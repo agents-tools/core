@@ -93,7 +93,7 @@ struct TransactionCostTests {
       #expect(try Data(contentsOf: target.url.appendingPathComponent("SKILL.md")) == bytes)
       let expected =
         target.agent == .claudeCode
-        ? physical.appendingPathComponent("skills") : home.appendingPathComponent(".agents/skills")
+        ? physical.appendingPathComponent("skills") : home.appendingPathComponent(".codex/skills")
       #expect(target.url.deletingLastPathComponent().path == expected.path)
     }
     #expect(

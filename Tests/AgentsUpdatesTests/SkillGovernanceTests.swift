@@ -1,0 +1,256 @@
+import AgentsCore
+import AgentsUpdates
+import Foundation
+import Testing
+
+@Suite("Deterministic skill governance")
+struct SkillGovernanceTests {
+  @Test func comparesParsedNamesAndPhysicalFilesAgainstDefaultEnabledPlugins() throws {
+    let fixture = try HostPluginFixture()
+    let plugin = fixture.home.appendingPathComponent(".gemini/config/plugins/wrong-directory")
+    try fixture.write(#"{"name":"pdf"}"#, at: plugin.appendingPathComponent("plugin.json"))
+    let pluginSkill = plugin.appendingPathComponent("skills/different-leaf")
+    try fixture.skill(path: pluginSkill, name: "review", description: "PDF")
+    try fixture.skill(
+      path: fixture.project.appendingPathComponent(".agents/skills/one"), name: "review",
+      description: "Standalone")
+    try fixture.skill(
+      path: fixture.home.appendingPathComponent(".agents/skills/two"), name: "pdf:review",
+      description: "Shared")
+    let aliased = fixture.project.appendingPathComponent(".agents/skills/alias")
+    try FileManager.default.createSymbolicLink(at: aliased, withDestinationURL: pluginSkill)
+    let before = try FileHash.folderHash(fixture.root)
+    let full = try SkillGovernance.inspect(
+      agents: [.antigravity], environment: fixture.environment)
+    #expect(full.checks.filter { $0.collision == .basenameOverlap }.count == 2)
+    #expect(full.checks.filter { $0.collision == .divergentTarget }.count == 1)
+    #expect(full.checks.allSatisfy { $0.agent == .antigravity && $0.status == .warning })
+    #expect(full.skillBudgets?.first?.skills == 2)
+    #expect(
+      try SkillGovernance.inspect(agents: [.antigravity], environment: fixture.environment) == full)
+    #expect(try FileHash.folderHash(fixture.root) == before)
+    #expect(
+      try SkillGovernance.inspect(agents: [.codex], environment: fixture.environment)
+        .checks.allSatisfy { $0.collision == nil })
+  }
+
+  @Test func codexReadbackClassifiesRealpathAliasesAndDivergentCollisions() throws {
+    let fixture = try HostPluginFixture()
+    let plugin = fixture.home.appendingPathComponent(".codex/plugins/cache/curated/github/1")
+    try fixture.codexBundle("curated/github/1")
+    let pluginSkill = plugin.appendingPathComponent("skills/vendor-file")
+    try fixture.skill(path: pluginSkill, name: "shared", description: "Plugin")
+    let config = fixture.home.appendingPathComponent(".codex/config.toml")
+    try fixture.write(#"[plugins."github@curated"]"# + "\n", at: config)
+    let project = fixture.project.appendingPathComponent(".agents/skills")
+    let user = fixture.home.appendingPathComponent(".codex/skills")
+    try fixture.skill(
+      path: project.appendingPathComponent("local-different"), name: "shared",
+      description: "Project winner")
+    try FileManager.default.createSymbolicLink(
+      at: project.appendingPathComponent("local-same"),
+      withDestinationURL: pluginSkill)
+    try FileManager.default.createSymbolicLink(at: user, withDestinationURL: project)
+    let report = try SkillGovernance.inspect(agents: [.codex], environment: fixture.environment)
+    #expect(report.checks.compactMap(\.collision) == [.divergentTarget, .sameTarget])
+    #expect(report.skillBudgets?.first?.utf8Bytes == ("shared" + "Project winner").utf8.count)
+    #expect(report.skillBudgets?.first?.skills == 1)
+
+    try fixture.write(#"[plugins."github@curated"]"# + "\nenabled = false\n", at: config)
+    #expect(
+      try SkillGovernance.inspect(agents: [.codex], environment: fixture.environment).checks.isEmpty
+    )
+  }
+
+  @Test func claudeScopePrecedenceAndBudgetSkipInternalSkillsAndOpaqueSelfCollision() throws {
+    let fixture = try HostPluginFixture(variables: ["SLASH_COMMAND_TOOL_CHAR_BUDGET": "12"])
+    let claude = fixture.home.appendingPathComponent(".claude")
+    let local = fixture.project.appendingPathComponent(".claude")
+    let plugin = claude.appendingPathComponent("plugins/cache/work/vendor/1")
+    try fixture.skill(
+      path: plugin.appendingPathComponent("skills/vendor-name"), name: "vendor",
+      description: "Vendé")
+    try fixture.write(
+      """
+      {"plugins":{"vendor@work":[{"scope":"user","installPath":"\(plugin.path)"}]}}
+      """, at: claude.appendingPathComponent("plugins/installed_plugins.json"))
+    try fixture.write(
+      #"{"enabledPlugins":{"vendor@work":false}}"#,
+      at: claude.appendingPathComponent("settings.json"))
+    try fixture.write(
+      #"{"enabledPlugins":{"vendor@work":true}}"#,
+      at: local.appendingPathComponent("settings.local.json"))
+    let opaque = local.appendingPathComponent("skills/generated")
+    try fixture.write(
+      #"{"name":"generated"}"#, at: opaque.appendingPathComponent(".claude-plugin/plugin.json"))
+    try fixture.skill(path: opaque, name: "both", description: "Root")
+    try fixture.skill(
+      path: opaque.appendingPathComponent("skills/another-name"), name: "both",
+      description: "Child")
+    try fixture.skill(
+      path: local.appendingPathComponent("skills/internal"), name: "private",
+      description: "Excluded", extra: "metadata: {internal: true}\n")
+
+    let report = try SkillGovernance.inspect(
+      agents: [.claudeCode], environment: fixture.environment)
+    #expect(report.checks.compactMap(\.collision).isEmpty)
+    #expect(report.checks.map(\.id) == ["skill-listing-budget"])
+    let budget = try #require(report.skillBudgets?.first)
+    #expect(budget.skills == 3)
+    #expect(budget.advisoryThreshold == 12)
+    #expect(
+      budget.utf8Bytes
+        == ("both" + "Root" + "generated:both" + "Child" + "vendor:vendor" + "Vendé").utf8.count)
+    #expect(budget.estimate.contains("Estimated"))
+  }
+
+  @Test func unverifiedReadbackDoesNotInventAnEffectivePluginState() throws {
+    let fixture = try HostPluginFixture()
+    try fixture.declare(
+      """
+      components:
+        - {kind: hostPlugin, name: github, pluginId: github@curated, agents: [codex]}
+      """)
+    try fixture.write(
+      "[bad config", at: fixture.project.appendingPathComponent(".codex/config.toml"))
+    let report = try SkillGovernance.inspect(agents: [.codex], environment: fixture.environment)
+    #expect(report.hostPlugins.first?.drift == .unverified)
+    #expect(report.hostPlugins.first?.effectiveEnabled == nil)
+    #expect(report.hostPlugins.first?.installed == nil)
+    #expect(report.checks.map(\.id) == ["host-plugin-unverified"])
+    #expect(report.skillBudgets == nil)
+  }
+
+  @Test func emptyScopesOmitBudgetFromCodableGovernanceReport() throws {
+    let fixture = try HostPluginFixture()
+    let report = try SkillGovernance.inspect(environment: fixture.environment)
+    #expect(report.checks.isEmpty)
+    #expect(!report.recoveryPending)
+    #expect(
+      !String(decoding: try JSONEncoder().encode(report), as: UTF8.self).contains("skillBudgets"))
+  }
+}
+
+extension SkillGovernanceTests {
+  @Test func claudeUsesManifestNamespaceAndHonorsDisabledDefault() throws {
+    let fixture = try HostPluginFixture()
+    let claude = fixture.home.appendingPathComponent(".claude")
+    let bundle = claude.appendingPathComponent("plugins/cache/work/marketplace-id/1")
+    try fixture.write(
+      #"{"name":"tools","defaultEnabled":false}"#,
+      at: bundle.appendingPathComponent(".claude-plugin/plugin.json"))
+    try fixture.skill(
+      path: bundle.appendingPathComponent("skills/review"), name: "review",
+      description: "Plugin review")
+    try fixture.write(
+      #"{"plugins":{"marketplace-id@work":[{"scope":"user","installPath":"\#(bundle.path)"}]}}"#,
+      at: claude.appendingPathComponent("plugins/installed_plugins.json"))
+    let standalone = fixture.project.appendingPathComponent(".claude/skills")
+    try fixture.skill(
+      path: standalone.appendingPathComponent("review"), name: "review", description: "Standalone")
+    let agents: [AgentID] = [.claudeCode]
+    let disabled = try HostPluginExecutor.inspect(agents: agents, environment: fixture.environment)
+    #expect(disabled.first?.name == "tools")
+    #expect(disabled.first?.effectiveEnabled == false)
+    let before = try SkillGovernance.inspect(agents: agents, environment: fixture.environment)
+    #expect(before.skillBudgets?.first?.skills == 1)
+
+    try fixture.write(
+      #"{"enabledPlugins":{"marketplace-id@work":true}}"#,
+      at: claude.appendingPathComponent("settings.json"))
+    let enabled = try SkillGovernance.inspect(agents: agents, environment: fixture.environment)
+    #expect(enabled.checks.compactMap(\.collision).isEmpty)
+    #expect(enabled.skillBudgets?.first?.skills == 2)
+    #expect(
+      enabled.skillBudgets?.first?.utf8Bytes
+        == ("review" + "Standalone" + "tools:review" + "Plugin review").utf8.count)
+
+    try fixture.skill(
+      path: standalone.appendingPathComponent("exact"), name: "tools:review", description: "Exact")
+    let exact = try SkillGovernance.inspect(agents: agents, environment: fixture.environment)
+    #expect(exact.checks.compactMap(\.collision).contains(.divergentTarget))
+    #expect(exact.skillBudgets?.first?.skills == 2)
+  }
+
+  @Test(arguments: [nil, true] as [Bool?])
+  func claudeMarketplaceDefaultPrecedesManifestAndPlansEnable(_ manifestDefault: Bool?) async throws
+  {
+    let fixture = try HostPluginFixture()
+    let claude = fixture.home.appendingPathComponent(".claude")
+    let bundle = claude.appendingPathComponent("plugins/cache/work/review/1")
+    let catalog = claude.appendingPathComponent("plugins/marketplaces/work")
+    let manifest =
+      #"{"name":"tools""# + (manifestDefault == true ? #","defaultEnabled":true"# : "") + "}"
+    try fixture.write(manifest, at: bundle.appendingPathComponent(".claude-plugin/plugin.json"))
+    try fixture.skill(
+      path: bundle.appendingPathComponent("skills/review"), name: "review", description: "Review")
+    try fixture.write(
+      #"{"plugins":{"review@work":[{"scope":"user","installPath":"\#(bundle.path)"}]}}"#,
+      at: claude.appendingPathComponent("plugins/installed_plugins.json"))
+    try fixture.write(
+      #"{"work":{"source":{"source":"github","repo":"team/work","path":"catalogs/marketplace.json"},"installLocation":"\#(catalog.path)"}}"#,
+      at: claude.appendingPathComponent("plugins/known_marketplaces.json"))
+    try fixture.write(
+      #"{"name":"work","plugins":[{"name":"review","defaultEnabled":false}]}"#,
+      at: catalog.appendingPathComponent("catalogs/marketplace.json"))
+    try fixture.declare(
+      """
+      components:
+        - {kind: hostPlugin, name: review, pluginId: review@work, agents: [claude-code]}
+      """, scope: .user)
+    let inventory = try HostPluginExecutor.inspect(
+      scope: .user, agents: [.claudeCode], environment: fixture.environment)
+    #expect(inventory.first?.installed == true)
+    #expect(inventory.first?.explicitEnabled == nil)
+    #expect(inventory.first?.effectiveEnabled == false)
+    let doctor = try SkillGovernance.inspect(
+      scope: .user, agents: [.claudeCode], environment: fixture.environment)
+    #expect(doctor.skillBudgets == nil)
+    let runner = RecordingHostRunner { _, _ in .failed }
+    let preview = try await HostPluginExecutor.sync(
+      scope: .user, agents: [.claudeCode], environment: fixture.environment, runner: runner)
+    #expect(preview.first?.status.drift == .enablement)
+    #expect(
+      preview.first?.preview.commands == [
+        ["claude", "plugin", "enable", "review@work", "--scope", "user"]
+      ])
+    #expect(await runner.calls.isEmpty)
+  }
+
+  @Test func antigravityIncludesPersonalInventoryAndRecursivelyInheritedExcludes() throws {
+    let fixture = try HostPluginFixture()
+    let personal = fixture.home.appendingPathComponent(".gemini/config")
+    try fixture.write(
+      #"{"entries":[{"path":"external/review"}]}"#,
+      at: personal.appendingPathComponent("plugins.json"))
+    let bundle = personal.appendingPathComponent("external/review")
+    try fixture.write(#"{"name":"personal"}"#, at: bundle.appendingPathComponent("plugin.json"))
+    try fixture.skill(
+      path: bundle.appendingPathComponent("skills/review"), name: "review",
+      description: "Personal")
+    let agents: [AgentID] = [.antigravity]
+    let user = try HostPluginExecutor.inspect(
+      scope: .user, agents: agents, environment: fixture.environment)
+    #expect(user.first?.installed == true)
+    #expect(user.first?.effectiveEnabled == true)
+    #expect(user.first?.locations.map(\.path) == [bundle.path])
+
+    try fixture.write(
+      #"{"inherits":[{"path":"parent.json"}]}"#,
+      at: fixture.project.appendingPathComponent(".agents/plugins.json"))
+    try fixture.write(
+      #"{"inherits":[{"path":"ancestor.json"}]}"#,
+      at: fixture.project.appendingPathComponent("parent.json"))
+    try fixture.write(
+      #"{"exclude":["review"]}"#, at: fixture.project.appendingPathComponent("ancestor.json"))
+    try fixture.declare(
+      """
+      components:
+        - {kind: hostPlugin, name: review, pluginId: review, agents: [antigravity]}
+      """)
+    let project = try SkillGovernance.inspect(agents: agents, environment: fixture.environment)
+    #expect(project.hostPlugins.first?.effectiveEnabled == false)
+    #expect(project.hostPlugins.first?.drift == .unsupported)
+    #expect(project.skillBudgets == nil)
+  }
+}

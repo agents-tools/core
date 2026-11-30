@@ -1,5 +1,6 @@
 import AgentsCore
 import Foundation
+import NativeDocuments
 
 extension Expansion {
   func plugin(
@@ -40,16 +41,7 @@ extension Expansion {
         dependencies: dependencies + [view.snapshot])
       return
     }
-    let profiles: [(SourceImportProfile, String)] = [
-      (.claudePluginV1, ".claude-plugin/plugin.json"),
-      (.cursorPluginV1, ".cursor-plugin/plugin.json"),
-      (.geminiExtensionV1, "gemini-extension.json"),
-    ]
-    let entries = try profiles.compactMap { profile, suffix -> (SourceImportProfile, String)? in
-      let document = container == "." ? suffix : container + "/" + suffix
-      let file = try view.resource(document)
-      return FileManager.default.fileExists(atPath: file.path) ? (profile, document) : nil
-    }
+    let entries = try PluginManifestSelection.entries(in: view, container: container)
     guard entries.count == 1, let (profile, document) = entries.first else {
       throw LinkError.invalid("plugin requires one supported native container manifest", chain)
     }
@@ -258,5 +250,56 @@ extension Expansion {
         tools: tools, agents: agents, condition: condition, native: native)
     default: return declaration
     }
+  }
+}
+
+enum PluginManifestSelection {
+  static func entries(
+    in view: SourceSnapshot, container: String
+  ) throws -> [(SourceImportProfile, String)] {
+    func path(_ suffix: String) -> String { container == "." ? suffix : container + "/" + suffix }
+    let limits = SourceImportLimits()
+    let budget = try NativeImportBudget(limits)
+    func document(_ relative: String, ignoringMalformed: Bool = false) throws -> NativeDocument? {
+      guard let bytes = try ImportInput.optionalBytes(in: view, document: relative, limits: limits)
+      else {
+        return nil
+      }
+      try budget.document(bytes, path: relative)
+      do {
+        return try NativeDocument(bytes: bytes, format: .json, budget: budget.parser)
+      } catch NativeDocumentError.invalidDocument where ignoringMalformed {
+        return nil
+      }
+    }
+    let claude = path(".claude-plugin/plugin.json")
+    let portable = path("plugin.json")
+    var entries: [(SourceImportProfile, String)] = []
+    for (profile, suffix) in [
+      (SourceImportProfile.claudePluginV1, ".claude-plugin/plugin.json"),
+      (.cursorPluginV1, ".cursor-plugin/plugin.json"),
+      (.geminiExtensionV1, "gemini-extension.json"),
+    ] {
+      let relative = path(suffix)
+      if FileManager.default.fileExists(atPath: try view.resource(relative).path) {
+        entries.append((profile, relative))
+      }
+    }
+    if let root = try document(portable, ignoringMalformed: true),
+      try root.read(.init(keys: ["$schema"]))?.value == .string(AgentPluginManifest.schema)
+    {
+      if entries.contains(where: { $0.0 == .claudePluginV1 }) {
+        let native = try document(claude)
+        if let lhs = try native?.read(.init(keys: ["name"]))?.value,
+          let rhs = try root.read(.init(keys: ["name"]))?.value, lhs != rhs
+        {
+          throw CoreError.invalidSource(
+            "Claude and Agent Plugins manifests declare different names")
+        }
+      } else {
+        entries.append((.agentPluginV1, portable))
+      }
+    }
+    return entries
   }
 }

@@ -101,6 +101,17 @@ extension StateStore {
     return MaterializationTarget(url: url.standardizedFileURL, path: path, scope: directory)
   }
 
+  /// A stale receipt still owns the file and must block independent settings writers.
+  func hasMaterializationReceipt(for target: MaterializationTarget) throws -> Bool {
+    if let route = try TransactionPaths(store: self).coordinationRoute(for: target.path),
+      try TransactionLockContext.current(self)?.absentRoot(for: route) != nil
+    {
+      return false
+    }
+    return try materializationReceipts(for: target.path).records.targets[
+      materializationReceiptKey(for: target.path)] != nil
+  }
+
   /// Inspects the last local generation under the caller's scope lock, without exposing bytes.
   package func materializationReceipt(for target: MaterializationTarget) throws
     -> MaterializationReceipt?
@@ -125,6 +136,16 @@ extension StateStore {
       nativeArrays: record.nativeArrays)
   }
 
+  // Codex receipt publication and the vendor's unlocked settings command must be exclusive.
+  func excludeHostCommands(for path: String, at url: URL, createParent: Bool = true) throws {
+    let route = NativeTargetRoute.targetRoute(path)
+    guard route == .codexMCPUser || route == .codexMCPProject else { return }
+    guard let context = TransactionLockContext.current(self), context.writable else {
+      throw CoreError.invalidState("private Codex publication requires a held scope writer")
+    }
+    try context.excludeCodexHostCommands(at: url, createParent: createParent)
+  }
+
   /// Under the caller's scope lock, preparation never calls a provider or renderer.
   package func preparePrivateMaterialization(
     _ target: MaterializationTarget, changingAccess: Bool = false,
@@ -133,6 +154,9 @@ extension StateStore {
     guard target.scope.path == directory.path,
       try TransactionPaths(store: self).path(for: target.url) == target.path
     else { throw CoreError.invalidState("materialization target belongs to another scope") }
+    if TransactionLockContext.current(self)?.writable == true {
+      try excludeHostCommands(for: target.path, at: target.url, createParent: false)
+    }
     if let route = try TransactionPaths(store: self).coordinationRoute(for: target.path),
       try TransactionLockContext.current(self)?.absentRoot(for: route) != nil
     {

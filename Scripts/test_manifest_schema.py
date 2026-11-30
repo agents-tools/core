@@ -2,6 +2,7 @@
 """Guard the bundled schema compiler's accepted validation semantics."""
 import copy
 import importlib.util
+import json
 import unittest
 from pathlib import Path
 
@@ -55,6 +56,23 @@ class SchemaCompilerTests(unittest.TestCase):
             self.assertIn(expected, swift)
         for expected in ['`2`', 'at most 3 items', 'at most 4 properties', 'at most 0 properties', 'integer ≥ 5']:
             self.assertIn(expected, help_text)
+
+    def test_host_plugin_recipients_are_required_and_bounded_by_selector(self):
+        schema = json.loads((Path(__file__).parents[1] /
+                             'Sources/AgentsManifest/Resources/agents.schema.json').read_text())
+        marketplace = schema['$defs']['component_hostPluginID']
+        bundle = schema['$defs']['component_hostPluginBundle']
+        self.assertIn('agents', marketplace['required'])
+        self.assertIn('agents', bundle['required'])
+        self.assertEqual(marketplace['properties']['agents']['minItems'], 1)
+        self.assertEqual(marketplace['properties']['agents']['maxItems'], 1)
+        self.assertEqual(bundle['properties']['agents']['minItems'], 1)
+        swift, help_text = compiler.compile_schema(schema)
+        self.assertIn('minimum: 1, maximum: 1)', swift)
+        self.assertIn('exactly 1 item', help_text)
+        with self.assertRaises(ValueError):
+            compiler.emit({'type': 'array', 'items': {'type': 'string'},
+                           'minItems': 2, 'maxItems': 1}, {})
 
     def test_validation_siblings_are_not_discarded(self):
         for shape in [{'$ref': '#/$defs/string'}, {'oneOf': [{'type': 'string'}]},

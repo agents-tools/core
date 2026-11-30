@@ -387,6 +387,20 @@ enum YAMLConstruction {
       fields = [
         "name": .string(name), "patterns": strings(patterns), "purpose": .string(purpose.rawValue),
       ]
+    case .hostPlugin(let value):
+      fields = [
+        "name": .string(value.name), "agents": agents(value.agents),
+        "enabled": .boolean(value.enabled), "claudeScope": text(value.claudeScope?.rawValue),
+      ]
+      switch value.selector {
+      case .marketplace(let pluginId, let marketplace):
+        fields["pluginId"] = .string(pluginId)
+        fields["marketplace"] = text(marketplace)
+      case .bundle(let source, let path):
+        fields["source"] = .string(source)
+        fields["path"] = .string(path)
+      }
+      return record("hostPlugin", fields)
     case .plugin(
       let name, let path, let source, let mode, let select, let exclude, let a, let c, let n):
       kind = "plugin"

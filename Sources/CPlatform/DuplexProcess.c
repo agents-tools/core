@@ -1,5 +1,6 @@
 #define _GNU_SOURCE 1
 #include "CPlatform.h"
+#include <limits.h>
 #include <spawn.h>
 #include <string.h>
 #if defined(__APPLE__)
@@ -15,12 +16,33 @@
 
 int platform_duplex_spawn(pid_t *pid, const char *executable, char *const argv[],
                           char *const environment[], const char *directory,
-                          int directory_descriptor, int descriptors[3]) {
+                          int directory_descriptor, const int inherited_fds[],
+                          size_t inherited_count, int descriptors[3]) {
   struct sigaction childAction;
   if (sigaction(SIGCHLD, NULL, &childAction) < 0) return errno;
   if (childAction.sa_handler == SIG_IGN || (childAction.sa_flags & SA_NOCLDWAIT)) return EINVAL;
+  if (inherited_count > INT_MAX - 3 || inherited_count > SIZE_MAX / sizeof(int) ||
+      (inherited_count && !inherited_fds)) return EINVAL;
+  for (size_t i = 0; i < inherited_count; i++) {
+    if (inherited_fds[i] < 0) return EINVAL;
+    if (fcntl(inherited_fds[i], F_GETFD) < 0) return errno;
+  }
+
+  // Sources must sit above every destination, so dup2 cannot overwrite a later
+  // source and always clears CLOEXEC on its destination in the child only.
+  int first_temporary = 3 + (int)inherited_count;
+  int *inherited_sources = inherited_count ? malloc(inherited_count * sizeof(int)) : NULL;
+  if (inherited_count && !inherited_sources) return ENOMEM;
+  size_t duplicated = 0;
   int pipes[6] = {-1,-1,-1,-1,-1,-1};
   int result = 0;
+  for (; duplicated < inherited_count; duplicated++) {
+    int source;
+    do { source = fcntl(inherited_fds[duplicated], F_DUPFD_CLOEXEC, first_temporary); }
+    while (source < 0 && errno == EINTR);
+    if (source < 0) { result = errno; goto cleanup; }
+    inherited_sources[duplicated] = source;
+  }
   for (int i = 0; i < 6; i += 2) {
 #if defined(__APPLE__)
     if (pipe(&pipes[i]) < 0) { result = errno; goto cleanup; }
@@ -31,8 +53,8 @@ int platform_duplex_spawn(pid_t *pid, const char *executable, char *const argv[]
     if (pipe2(&pipes[i], O_CLOEXEC) < 0) { result = errno; goto cleanup; }
 #endif
     for (int j = i; j < i + 2; j++) {
-      if (pipes[j] < 3) {
-        int replacement = fcntl(pipes[j], F_DUPFD_CLOEXEC, 3);
+      if (pipes[j] < first_temporary) {
+        int replacement = fcntl(pipes[j], F_DUPFD_CLOEXEC, first_temporary);
         if (replacement < 0) { result = errno; goto cleanup; }
         close(pipes[j]); pipes[j] = replacement;
       }
@@ -68,8 +90,11 @@ int platform_duplex_spawn(pid_t *pid, const char *executable, char *const argv[]
   CHECK(posix_spawn_file_actions_adddup2(&actions, pipes[0], 0));
   CHECK(posix_spawn_file_actions_adddup2(&actions, pipes[3], 1));
   CHECK(posix_spawn_file_actions_adddup2(&actions, pipes[5], 2));
+  for (size_t i = 0; i < inherited_count; i++) {
+    CHECK(posix_spawn_file_actions_adddup2(&actions, inherited_sources[i], 3 + (int)i));
+  }
 #if !defined(__APPLE__)
-  CHECK(posix_spawn_file_actions_addclosefrom_np(&actions, 3));
+  CHECK(posix_spawn_file_actions_addclosefrom_np(&actions, first_temporary));
 #endif
   // Parent ends are nonblocking; child standard streams retain ordinary blocking I/O.
   for (int i = 0; i < 3; i++) {
@@ -92,6 +117,8 @@ destroy:
 #undef CHECK
 cleanup:
   for (int i = 0; i < 6; i++) if (pipes[i] >= 0) close(pipes[i]);
+  for (size_t i = 0; i < duplicated; i++) close(inherited_sources[i]);
+  free(inherited_sources);
   return result;
 }
 

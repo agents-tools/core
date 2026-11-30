@@ -145,7 +145,7 @@ package enum AgentRegistry {
       return projectSkillsDirectory(for: agent, environment: environment).standardizedFileURL.path
         == canonical
     case .user:
-      return agent != .antigravity
+      return agent != .antigravity && agent != .codex
         && usesUniversalProjectSkillsDirectory(for: agent, environment: environment)
     }
   }
@@ -157,6 +157,25 @@ package enum AgentRegistry {
       return canonicalSkillsDirectory(scope: scope, environment: environment)
     }
     return skillsDirectory(for: agent, scope: scope, environment: environment)
+  }
+
+  package static func skillRootKey(for agent: AgentID, scope: InstallScope) -> String {
+    "skills-" + (scope == .user && agent == .codex ? "codex-private" : agent.rawValue)
+  }
+
+  package static func skillRoot(
+    _ key: String, scope: InstallScope, environment: RuntimeEnvironment
+  ) -> (agent: AgentID, directory: URL)? {
+    if scope == .user && key == "skills-codex-private" {
+      return (.codex, userSkillsDirectory(for: .codex, environment: environment))
+    }
+    guard key.hasPrefix("skills-"), let agent = AgentID(rawValue: String(key.dropFirst(7))),
+      agent.supportsSkills
+    else { return nil }
+    if scope == .user && agent == .codex {
+      return (agent, canonicalSkillsDirectory(scope: scope, environment: environment))
+    }
+    return (agent, installSkillsDirectory(for: agent, scope: scope, environment: environment))
   }
 
   package static func projectSkillsDirectory(for agent: AgentID, environment: RuntimeEnvironment)
@@ -205,14 +224,12 @@ package enum AgentRegistry {
     for agent: AgentID, environment: RuntimeEnvironment
   ) -> [URL] {
     switch agent {
-    case .codex, .cursor, .geminiCLI, .opencode:
+    case .codex, .cursor, .geminiCLI, .opencode, .antigravity:
       return [
         userSkillsDirectory(for: agent, environment: environment),
         environment.homeDirectory.appendingPathComponent(".agents/skills"),
       ]
     case .claudeCode:
-      return [userSkillsDirectory(for: agent, environment: environment)]
-    case .antigravity:
       return [userSkillsDirectory(for: agent, environment: environment)]
     }
   }

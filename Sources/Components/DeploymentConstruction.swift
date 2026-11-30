@@ -3,6 +3,61 @@ import AgentsInstructions
 import Foundation
 
 package enum DeploymentConstruction {
+  package static func retargetLegacyCodexSkills(
+    _ previous: ResolvedLedger, scope: InstallScope,
+    selecting: (LedgerDeployment) throws -> Bool
+  ) throws -> ResolvedLedger {
+    guard scope == .user else { return previous }
+    var next = previous
+    for index in next.deployments.indices {
+      let deployment = next.deployments[index]
+      if isCodexSkill(deployment, root: "skills-codex"), try selecting(deployment) {
+        next.deployments[index].target.root = AgentRegistry.skillRootKey(for: .codex, scope: scope)
+        next.deployments[index].target.path = PathSafety.sanitizeName(deployment.target.path)
+      }
+    }
+    return next
+  }
+
+  private static func isCodexSkill(_ deployment: LedgerDeployment, root: String) -> Bool {
+    deployment.route == "agents/skill@1" && deployment.target.kind == .registered
+      && deployment.target.root == root && deployment.recipients == [.codex]
+  }
+
+  package static func preserveUnselectedLegacyCodexSkills(
+    in next: inout ResolvedLedger, previous: ResolvedLedger, scope: InstallScope,
+    roots: [String: URL], selecting: (String, ResolvedLedger) throws -> Bool
+  ) throws {
+    guard scope == .user else { return }
+    var historical: [String: Set<LedgerLocation>] = [:]
+    for deployment in previous.deployments where isCodexSkill(deployment, root: "skills-codex") {
+      guard try !deployment.owners.contains(where: { try selecting($0, previous) }) else {
+        continue
+      }
+      for owner in deployment.owners {
+        let key = try LedgerImpact.identity(
+          previous.components[owner]!, ledger: previous, roots: roots)
+        historical[key, default: []].insert(deployment.target)
+      }
+    }
+    guard !historical.isEmpty else { return }
+    let root = AgentRegistry.skillRootKey(for: .codex, scope: scope)
+    for index in next.deployments.indices {
+      let deployment = next.deployments[index]
+      guard isCodexSkill(deployment, root: root),
+        try !deployment.owners.contains(where: { try selecting($0, next) })
+      else { continue }
+      let targets = try deployment.owners.reduce(into: Set<LedgerLocation>()) { targets, owner in
+        let key = try LedgerImpact.identity(next.components[owner]!, ledger: next, roots: roots)
+        targets.formUnion(historical[key] ?? [])
+      }
+      guard targets.count <= 1 else {
+        throw CoreError.invalidState("ambiguous historical target for an unselected Codex skill")
+      }
+      if let target = targets.first { next.deployments[index].target = target }
+    }
+  }
+
   package static func validateCopiedSkill(_ tree: URL) throws {
     guard let real = PathSafety.realPath(tree.path),
       let children = FileManager.default.enumerator(
@@ -235,6 +290,9 @@ package enum DeploymentConstruction {
     platform: DeclarationPlatform
   ) throws -> ResolvedLedger {
     var ledger = frozen.ledger
+    func portable(_ component: LinkedComponent) -> Bool {
+      component.origins.first?.pluginExpansion?.input.format == "native/agentPluginV1@1"
+    }
     for parent in linked.components where parent.key.kind == .plugin {
       guard case .declaration = parent.payload,
         let id = frozen.ledger.occurrences.first(where: { $0.id == parent.origins[0].occurrence })?
@@ -244,6 +302,9 @@ package enum DeploymentConstruction {
       else { continue }
       _ = record
       for agent in parent.recipients.sorted(by: { $0.rawValue < $1.rawValue }) {
+        if portable(parent), !NativeGeneratedPluginLayoutV1.supports(surface(agent), scope: scope) {
+          continue
+        }
         ledger.lowerings.append(
           try NativeGeneratedPluginLayoutV1.lower(
             parent, members: linked.components, frozen: frozen,
@@ -255,11 +316,12 @@ package enum DeploymentConstruction {
     for original in linked.components {
       guard case .declaration = original.payload else { continue }
       if original.key.kind == .plugin,
-        ledger.lowerings.contains(where: {
-          $0.format.hasSuffix("-generated-plugin@1")
-            && $0.layout.object?["occurrences"]?.array?.contains(
-              .init(integer: original.origins[0].occurrence)) == true
-        })
+        portable(original)
+          || ledger.lowerings.contains(where: {
+            $0.format.hasSuffix("-generated-plugin@1")
+              && $0.layout.object?["occurrences"]?.array?.contains(
+                .init(integer: original.origins[0].occurrence)) == true
+          })
       {
         continue
       }
@@ -332,7 +394,7 @@ package enum DeploymentConstruction {
         add(
           id: id, format: "agents/skill@1", inputs: [key], resources: record.resources,
           location: .init(
-            kind: .registered, root: "skills-" + agent.rawValue,
+            kind: .registered, root: AgentRegistry.skillRootKey(for: agent, scope: store.scope),
             path: PathSafety.sanitizeName(component.key.name)),
           agents: [agent], hash: resource.hash,
           layout: ["name": .init(id), "mode": record.payload.object!["mode"]!])

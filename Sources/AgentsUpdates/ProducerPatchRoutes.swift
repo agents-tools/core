@@ -66,7 +66,10 @@ struct ProducerPatchRoutes {
           continue
         }
         guard let agent = record.recipients.first, record.recipients == [agent],
-          record.target.kind == .registered, record.target.root == "skills-" + agent.rawValue,
+          record.target.kind == .registered, let root = record.target.root,
+          AgentRegistry.skillRoot(
+            root, scope: inputs.store.scope, environment: inputs.store.environment)?
+            .agent == agent,
           lowering.inputs == record.owners, lowering.resources.count == 1,
           let owner = ledger.components[record.owners[0]], owner.kind == "skills",
           owner.recipients.contains(agent), owner.resources == lowering.resources,
@@ -83,7 +86,8 @@ struct ProducerPatchRoutes {
           skip(reason)
           continue
         }
-        let target = try inputs.store.skillInstallationTarget(for: agent, named: record.target.path)
+        let target = try inputs.store.skillInstallationTarget(
+          for: agent, named: record.target.path, root: root)
         installations[target.url.path] = target
         routes.formUnion(target.footprint)
         // The recorded loader spelling is read with no-follow even if it has a coordination alias.

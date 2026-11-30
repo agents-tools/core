@@ -473,6 +473,10 @@ package final class FileTransaction {
 
   package func commit() throws {
     guard !requests.isEmpty else { return }
+    for request in requests where request.security.replacement == .privateMaterialization {
+      try store.excludeHostCommands(
+        for: request.path, at: request.evidence.physicalURL, createParent: false)
+    }
     let shared = try requests.filter {
       try TransactionPaths(store: store).coordinationRoute(for: $0.path) != nil
     }
@@ -502,6 +506,10 @@ package final class FileTransaction {
     for request in requests { try request.evidence.validate() }
     try validateOverlap()
     let session = try makeSession(directory)
+    for request in requests where request.security.replacement == .privateMaterialization {
+      try store.excludeHostCommands(
+        for: request.path, at: request.evidence.physicalURL, createParent: true)
+    }
     outcome.journalID = session.journal.id
     do {
       try session.persist(.created)

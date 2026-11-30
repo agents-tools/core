@@ -1,0 +1,64 @@
+import AgentsCore
+import Foundation
+
+public enum HostPluginDrift: String, Codable, Sendable {
+  case current, missing, enablement, unsupported, unverified
+}
+
+public enum HostPluginOutcome: String, Codable, Sendable {
+  case installed, enabled, disabled, unchanged, unsupported, cliUnavailable, authRequired, timeout,
+    failed
+}
+
+public struct HostPluginStatus: Codable, Equatable, Sendable {
+  public let agent: AgentID
+  public let scope: InstallScope
+  public let claudeScope: ClaudePluginScope?
+  public let name: String
+  public let pluginId: String?
+  public let desiredEnabled: Bool?
+  public let installed: Bool?
+  public let explicitEnabled: Bool?
+  public let effectiveEnabled: Bool?
+  public let locations: [URL]
+  public let drift: HostPluginDrift
+  public let diagnostic: String?
+}
+
+public struct HostPluginConfigurationChange: Codable, Equatable, Sendable {
+  public let file: URL
+  public let key: [String]
+  public let before: HostPluginConfigurationValue?
+  public let after: HostPluginConfigurationValue
+}
+
+/// The exact plugin-owned value changed by a sync plan.
+public enum HostPluginConfigurationValue: Codable, Equatable, Sendable {
+  case boolean(Bool)
+  case strings([String])
+  case appendPath(String)
+}
+
+public struct HostPluginPreview: Codable, Equatable, Sendable {
+  public let status: HostPluginStatus
+  /// Each array starts with the executable, followed by its arguments.
+  public let commands: [[String]]
+  public let configurationChanges: [HostPluginConfigurationChange]
+}
+
+public struct HostPluginSyncResult: Codable, Equatable, Sendable {
+  public let preview: HostPluginPreview
+  public let status: HostPluginStatus
+  /// Nil for a dry run.
+  public let outcome: HostPluginOutcome?
+  public let commandsRun: [[String]]
+  public let diagnostic: String?
+}
+
+public enum HostPluginCommandResult: Equatable, Sendable {
+  case success, cliUnavailable, authRequired, timeout, failed
+}
+
+public protocol HostPluginCommandRunner: Sendable {
+  func run(argv: [String], environment: RuntimeEnvironment) async -> HostPluginCommandResult
+}

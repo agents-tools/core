@@ -251,3 +251,123 @@ struct SourceCatalogTests {
   }
 
 }
+
+extension SourceCatalogTests {
+  @Test func portableManifestRecordsItsOwnAdapterAndMetadata() throws {
+    let fixture = try LinkFixture()
+    try fixture.write(
+      """
+      {"$schema":"\(AgentPluginManifest.schema)","name":"portable","version":"1.2.3",
+       "description":"One skill","author":{"name":"Example"},"keywords":["review"]}
+      """, to: "bundle/plugin.json", base: fixture.project)
+    try fixture.write(
+      "---\nname: review\ndescription: Review skill\n---\nBody\n",
+      to: "bundle/skills/review/SKILL.md", base: fixture.project)
+    let catalog = try inspect(fixture, path: "bundle")
+    let components = catalog.choices.filter {
+      if case .componentsPlugin = $0.unit { true } else { false }
+    }
+    #expect(components.count == 1)
+    let entry = try #require(components.first)
+    #expect(entry.origin.document == "bundle/plugin.json")
+    #expect(entry.graph?.components.filter { $0.key.kind == .skills }.count == 1)
+    #expect(
+      entry.graph?.components.first?.origins.first?.pluginExpansion?.input.format
+        == "native/agentPluginV1@1")
+
+    let proposal = try SourceImport.preview(
+      .init(
+        profile: .agentPluginV1, root: fixture.project, document: "bundle/plugin.json"))
+    #expect(proposal.packageMetadata?.name == "portable")
+    #expect(proposal.packageMetadata?.version == "1.2.3")
+    #expect(proposal.packageMetadata?.description == "One skill")
+    #expect(proposal.packageMetadata?.author == ["name": "Example"])
+    #expect(proposal.packageMetadata?.keywords == ["review"])
+  }
+
+  @Test func oversizedRootManifestFailsRecognitionEvenInADualManifestBundle() throws {
+    let fixture = try LinkFixture()
+    try fixture.write(
+      #"{"name":"same"}"#, to: "bundle/.claude-plugin/plugin.json", base: fixture.project)
+    try fixture.write(
+      #"{"$schema":"\#(AgentPluginManifest.schema)","name":"same"}"#,
+      to: "bundle/plugin.json", base: fixture.project)
+    let root = fixture.project.appendingPathComponent("bundle/plugin.json")
+    let handle = try FileHandle(forWritingTo: root)
+    try handle.truncate(atOffset: UInt64(SourceImportLimits().documentBytes + 1))
+    try handle.close()
+
+    do {
+      _ = try fixture.link(
+        """
+        version: 1
+        components: [{kind: plugin, name: test, path: bundle, source: ".", agents: [claude-code]}]
+        """)
+      Issue.record(
+        "An oversized manifest must fail admission even when a valid Claude manifest exists.")
+    } catch {
+      #expect(String(describing: error).lowercased().contains("limit"))
+    }
+  }
+
+  @Test(.enabled(if: geteuid() != 0, "Permission checks require an unprivileged user"))
+  func unreadableRootManifestRetainsThePermissionDiagnostic() throws {
+    let fixture = try LinkFixture()
+    try fixture.write("{}", to: "bundle/plugin.json", base: fixture.project)
+    let root = fixture.project.appendingPathComponent("bundle/plugin.json")
+    try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: root.path)
+    defer {
+      try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: root.path)
+    }
+    let snapshot = try ImportInput.snapshot(fixture.project)
+    #expect {
+      try PluginManifestSelection.entries(in: snapshot, container: "bundle")
+    } throws: { error in
+      guard case CoreError.invalidState(let reason) = error else { return false }
+      return reason.hasPrefix("permission denied:") && reason.contains(root.path)
+    }
+  }
+
+  @Test func arbitraryRootPluginJSONDoesNotProduceAPluginChoice() throws {
+    let fixture = try LinkFixture()
+    try fixture.write(
+      #"{"name":"not-portable"}"#, to: "bundle/plugin.json", base: fixture.project)
+    let catalog = try inspect(fixture, path: "bundle")
+    #expect(catalog.choices.isEmpty)
+    #expect(throws: LinkError.self) {
+      try fixture.link(
+        """
+        version: 1
+        components: [{kind: plugin, name: test, path: bundle, source: "."}]
+        """)
+    }
+  }
+
+  @Test(arguments: ["same", nil, "different"] as [String?])
+  func coalescesMatchingDualManifestsAndRejectsConflictingNames(_ portableName: String?) throws {
+    let fixture = try LinkFixture()
+    try fixture.write(
+      #"{"name":"same"}"#, to: "bundle/.claude-plugin/plugin.json", base: fixture.project)
+    let name = portableName.map { #","name":"\#($0)""# } ?? ""
+    try fixture.write(
+      #"{"$schema":"\#(AgentPluginManifest.schema)"\#(name)}"#,
+      to: "bundle/plugin.json", base: fixture.project)
+    let expression = """
+      version: 1
+      components: [{kind: plugin, name: test, path: bundle, source: ".", agents: [claude-code]}]
+      """
+    if portableName == "different" {
+      #expect(throws: (any Error).self) { try inspect(fixture, path: "bundle") }
+      #expect(throws: (any Error).self) { try fixture.link(expression) }
+    } else {
+      let catalog = try inspect(fixture, path: "bundle")
+      #expect(catalog.choices.count == 2)
+      #expect(
+        catalog.choices.allSatisfy { $0.origin.document == "bundle/.claude-plugin/plugin.json" })
+      let graph = try fixture.link(expression)
+      let expansion = graph.components.first?.origins.first?.pluginExpansion
+      #expect(expansion?.input.format == "native/claudePluginV1@1")
+      #expect(expansion?.document == "bundle/.claude-plugin/plugin.json")
+    }
+  }
+}

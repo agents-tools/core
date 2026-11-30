@@ -1,0 +1,143 @@
+import Foundation
+import Synchronization
+
+/// Settings edits use the native file's coordination and journal. Vendor commands run separately.
+package enum HostPluginConfigurationRoute {
+  case codex, antigravityProject
+
+  private final class CommandDescriptors: Sendable {
+    let values: Mutex<[Int32]>
+    init(_ descriptors: [Int32]) { values = Mutex(descriptors) }
+  }
+
+  @TaskLocal private static var commandDescriptors: CommandDescriptors?
+
+  /// Borrow the descriptors during spawn, including when a runner delegates work to a child task.
+  package static func withCodexCommandDescriptors<Result>(
+    _ body: ([Int32]) throws -> Result
+  ) rethrows -> Result {
+    guard let commandDescriptors else { return try body([]) }
+    return try commandDescriptors.values.withLock { try body($0) }
+  }
+
+  private func route(_ scope: InstallScope) -> NativeTargetRoute {
+    switch self {
+    case .codex: return scope == .user ? .codexMCPUser : .codexMCPProject
+    case .antigravityProject: return .antigravityPluginsProject
+    }
+  }
+
+  private func requireScope(_ store: StateStore) throws {
+    let route = route(store.scope)
+    guard route.permits(store.scope) else {
+      throw CoreError.unsupported("Plugin settings route requires project scope.")
+    }
+    guard store.scope == .project else { return }
+    let file = try route.physicalDirectory(store.environment).appendingPathComponent(route.basename)
+    try requireProjectAuthority(file, store: store)
+  }
+
+  private func requireProjectAuthority(_ file: URL, store: StateStore) throws {
+    guard store.scope == .project else { return }
+    let project = store.environment.projectDirectory.resolvingSymlinksInPath()
+    guard PathSafety.isContained(file, in: project),
+      try NativeTargetRoute.userRoute(at: file, environment: store.environment) == nil
+    else {
+      throw CoreError.unsupported(
+        "The project plugin settings resolve outside project authority. Use user scope for user settings."
+      )
+    }
+  }
+
+  private func checkedTarget(
+    _ store: StateStore, forMutation: Bool, expected: URL? = nil
+  ) throws -> MaterializationTarget {
+    try requireScope(store)
+    let target = try store.nativeTarget(for: route(store.scope))
+    try requireProjectAuthority(target.url, store: store)
+    if let expected, !expected.path.utf8.elementsEqual(target.url.path.utf8) {
+      throw CoreError.invalidState(
+        "Codex settings location changed while acquiring the host command lock")
+    }
+    if self == .codex, try store.hasMaterializationReceipt(for: target) {
+      do {
+        let live = try TargetPrecondition(target.url)
+        guard live.exists, try store.materializationReceipt(for: target) != nil else {
+          throw CoreError.invalidState("private settings or their receipt are missing")
+        }
+        try live.validate()
+      } catch {
+        throw CoreError.unsupported(
+          "A private MCP materialization receipt for \(store.scope.rawValue)-scope Codex settings no longer matches the live file. Reconcile the managed MCP settings and receipt before retrying host plugin sync."
+        )
+      }
+      if forMutation {
+        throw CoreError.unsupported(
+          "Codex settings contain a private MCP materialization. Reconcile it before syncing host plugins."
+        )
+      }
+    }
+    return target
+  }
+
+  package func validateScope(store: StateStore) throws {
+    try requireScope(store)
+  }
+
+  package func checkReceipt(store: StateStore, forMutation: Bool) throws {
+    try store.withReadLock(footprint: [route(store.scope)]) {
+      _ = try checkedTarget(store, forMutation: forMutation)
+    }
+  }
+
+  package static func withCodexCommandLocks<Result>(
+    stores: [StateStore], _ command: () async -> Result
+  ) async throws -> Result {
+    guard !TransactionLockContext.isHeld else {
+      throw CoreError.invalidState("host commands require an unlocked StateStore")
+    }
+    let settings = try stores.map { store in
+      try Self.codex.requireScope(store)
+      let route = Self.codex.route(store.scope)
+      return (
+        store, route,
+        try route.physicalDirectory(store.environment).appendingPathComponent(route.basename)
+      )
+    }
+    let targets = Set(settings.map { $0.2 }).sorted {
+      $0.path.utf8.lexicographicallyPrecedes($1.path.utf8)
+    }
+    let locks = try await CodexHostCommandLock.acquireForHost(targets)
+    defer { for lock in locks { lock.release() } }
+    try Task.checkCancellation()
+    for (store, route, expected) in settings {
+      try store.withReadLock(footprint: [route]) {
+        _ = try Self.codex.checkedTarget(store, forMutation: true, expected: expected)
+      }
+    }
+    try Task.checkCancellation()
+    let descriptors = CommandDescriptors(locks.map(\.fileDescriptor))
+    // An inherited task-local binding can live past this scope. Clear it before closing the FDs.
+    defer { descriptors.values.withLock { $0.removeAll() } }
+    return await $commandDescriptors.withValue(descriptors) {
+      await command()
+    }
+  }
+
+  package func edit(
+    store: StateStore, maximumFileBytes: Int,
+    checkpoint: @escaping (String) throws -> Void = { _ in },
+    transform: (Data?) throws -> Data?
+  ) throws {
+    try requireScope(store)
+    try store.withLock(footprint: [route(store.scope)]) {
+      let target = try checkedTarget(store, forMutation: true)
+      let before = try TargetPrecondition.readingFile(
+        target.url, maximumFileBytes: maximumFileBytes)
+      guard let after = try transform(before.bytes), after != before.bytes else { return }
+      let transaction = FileTransaction(store: store, checkpoint: checkpoint)
+      try transaction.replace(target.url, with: .data(after), expecting: before.evidence)
+      try transaction.commit()
+    }
+  }
+}

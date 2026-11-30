@@ -126,18 +126,29 @@ package enum NativeGeneratedPluginLayoutV1 {
       ]), platform: platform.rawValue, artifacts: [])
   }
 
-  static func recipe(_ input: ComponentRenderInput) throws -> (NativeComponentRoute, String) {
-    switch input.request.surface {
+  static func supports(_ surface: NativeClientSurface, scope: InstallScope) -> Bool {
+    container(surface, scope: scope) != nil
+  }
+
+  private static func container(_ surface: NativeClientSurface, scope: InstallScope)
+    -> (NativeComponentRoute, String)?
+  {
+    switch surface {
     case .claudeCode: return (.claudeSkillPlugin, ".claude-plugin/plugin.json")
-    case .cursorEditor where input.request.scope == .user:
+    case .cursorEditor where scope == .user:
       return (.cursorLocalPlugin, ".cursor-plugin/plugin.json")
-    case .geminiCLI where input.request.scope == .user:
-      return (.geminiExtension, "gemini-extension.json")
-    default:
+    case .geminiCLI where scope == .user: return (.geminiExtension, "gemini-extension.json")
+    default: return nil
+    }
+  }
+
+  static func recipe(_ input: ComponentRenderInput) throws -> (NativeComponentRoute, String) {
+    guard let recipe = container(input.request.surface, scope: input.request.scope) else {
       throw input.issue(
         ["scope"], .unverified,
         "generated native container registration is not established for this surface/scope")
     }
+    return recipe
   }
 
   static func selectedChildren(_ input: ComponentRenderInput, platform: String) throws
@@ -155,8 +166,11 @@ package enum NativeGeneratedPluginLayoutV1 {
       try input.budget.step()
       guard let owner = byID[parent], owner.component == input.component,
         let expansion = owner.pluginExpansion,
-        ["native/claudePluginV1@1", "native/cursorPluginV1@1", "native/geminiExtensionV1@1"]
-          .contains(expansion.input.format),
+        [
+          "native/agentPluginV1@1", "native/claudePluginV1@1", "native/cursorPluginV1@1",
+          "native/geminiExtensionV1@1",
+        ]
+        .contains(expansion.input.format),
         expansion.input.adapterVersion == "1"
       else {
         throw input.issue(

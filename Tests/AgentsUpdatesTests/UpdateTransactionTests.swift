@@ -252,6 +252,11 @@ private let committedPoints = [
 ].map(\.name)
 
 func launch(_ fixture: UpdateFixture, command: String, argument: String) throws -> Process {
+  try launch(
+    at: fixture.root, arguments: [command, argument, "--scope", fixture.store.scope.rawValue])
+}
+
+func launch(at root: URL, arguments: [String]) throws -> Process {
   var directory = Bundle(for: UpdateTestBundle.self).bundleURL
   while !FileManager.default.isExecutableFile(
     atPath: directory.appendingPathComponent("StateTestProcess").path),
@@ -259,10 +264,8 @@ func launch(_ fixture: UpdateFixture, command: String, argument: String) throws 
   { directory.deleteLastPathComponent() }
   let process = Process()
   process.executableURL = directory.appendingPathComponent("StateTestProcess")
-  process.arguments = [
-    fixture.root.path, command, argument, "--scope", fixture.store.scope.rawValue,
-  ]
-  let scratch = fixture.root.appendingPathComponent("process-temporary")
+  process.arguments = [root.path] + arguments
+  let scratch = root.appendingPathComponent("process-temporary")
   try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
   var environment = ProcessInfo.processInfo.environment
   environment["TMPDIR"] = scratch.path + "/"

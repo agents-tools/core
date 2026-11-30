@@ -197,3 +197,24 @@ private func writeDiscoverySkill(_ directory: URL, name: String) throws {
   ---
   """.write(to: directory.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
 }
+
+extension SkillDiscoveryTests {
+  @Test func discoversLocalMarketplaceObjectsAlongsideOrdinarySkills() throws {
+    let root = try temporaryDirectory()
+    defer { removeTemporaryDirectory(root) }
+    let marketplace = root.appendingPathComponent(".agents/plugins/marketplace.json")
+    try FileManager.default.createDirectory(
+      at: marketplace.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try """
+    {"name":"local","plugins":[
+      {"name":"review","source":{"source":"local","path":"./plugins/review"},
+       "skills":["./extras/technical"]}]}
+    """.write(to: marketplace, atomically: true, encoding: .utf8)
+    try writeDiscoverySkill(
+      root.appendingPathComponent("plugins/review/extras/technical"), name: "technical-review")
+    try writeDiscoverySkill(root.appendingPathComponent("skills/ordinary"), name: "ordinary")
+    let skills = try Discovery.discover(in: root)
+    #expect(skills.map(\.name).sorted() == ["ordinary", "technical-review"])
+    #expect(skills.first { $0.name == "technical-review" }?.pluginName == "review")
+  }
+}

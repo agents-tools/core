@@ -22,23 +22,22 @@ enum ImportInput {
   }
 
   static func bytes(_ input: SourceImportInput, limits: SourceImportLimits) throws -> Data {
+    let view = try snapshot(input.root)
+    guard let bytes = try optionalBytes(in: view, document: input.document, limits: limits) else {
+      throw ImportReadFailure.invalid
+    }
+    return bytes
+  }
+
+  static func optionalBytes(
+    in view: SourceSnapshot, document: String, limits: SourceImportLimits
+  ) throws -> Data? {
     guard limits.documentBytes >= 0, limits.documentBytes <= Int.max - 2,
       limits.depth > 0, limits.depth < Int.max, limits.nodes > 0, limits.nodes < Int.max
     else { throw ImportReadFailure.invalid }
-    let view = try snapshot(input.root)
-    let file = try view.resource(input.document)
-    let info = try FileManager.default.attributesOfItem(atPath: file.path)
-    guard info[.type] as? FileAttributeType == .typeRegular,
-      let size = (info[.size] as? NSNumber)?.intValue,
-      size <= limits.documentBytes
-    else { throw ImportReadFailure.invalid }
-    let handle = try FileHandle(forReadingFrom: file)
-    defer { try? handle.close() }
-    let bytes = try handle.read(upToCount: limits.documentBytes + 1) ?? Data()
-    guard bytes.count <= limits.documentBytes,
-      (try handle.read(upToCount: 1) ?? Data()).isEmpty
-    else { throw ImportReadFailure.invalid }
-    return bytes
+    return try TargetPrecondition.readingFile(
+      view.resource(document), maximumFileBytes: limits.documentBytes
+    ).bytes
   }
 
   static func snapshot(_ root: URL) throws -> SourceSnapshot {

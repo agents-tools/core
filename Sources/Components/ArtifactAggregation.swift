@@ -249,12 +249,49 @@ package final class ArtifactAggregation: PreparedEvidence {
         byPath.removeValue(forKey: path)
       }
     }
+    let privateCodex = Set(
+      ledger.deployments.filter {
+        $0.route == "agents/skill@1" && $0.target.root == "skills-codex-private"
+      }.map(\.target.path))
+    let migratingCodex = Set(
+      previous.deployments.compactMap { deployment -> String? in
+        guard store.scope == .user, deployment.route == "agents/skill@1",
+          deployment.target.root == "skills-codex"
+        else { return nil }
+        let name = PathSafety.sanitizeName(deployment.target.path)
+        return privateCodex.contains(name) ? name : nil
+      })
     for path in Set(byPath.keys).union(previousByPath.keys).sorted() where native[path] == nil {
       let url = URL(fileURLWithPath: path)
       let capture = try TargetPrecondition(url).capturingPublicationAccess()
       targets[path] = capture
       let old = previousByPath[path] ?? []
       let next = byPath[path] ?? []
+      if store.scope == .user, capture.exists,
+        let legacy = old.first(where: {
+          $0.route == "agents/skill@1" && $0.target.root == "skills-codex"
+        }),
+        privateCodex.contains(PathSafety.sanitizeName(legacy.target.path))
+      {
+        let observed = try Self.inspectDeployment(
+          legacy, ledger: previous, store: store, roots: roots)
+        let lowering = previous.lowerings.first { $0.deployments.contains(legacy.id) }
+        let mode = lowering?.layout.object?["mode"]?.text
+        let verifiedTarget: Bool
+        if mode == InstallMode.link.rawValue, let resource = lowering?.resources.first {
+          verifiedTarget = try PathSafety.matchesSymbolicLink(
+            at: url, destination: resourceDestination(resource, in: previous))
+        } else if mode == InstallMode.copy.rawValue {
+          verifiedTarget =
+            (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) == nil
+        } else {
+          verifiedTarget = mode == InstallMode.edit.rawValue
+        }
+        if observed.status != "current" || !verifiedTarget {
+          unownedSkills.append("legacy Codex skill could not be verified at \(path)")
+          continue
+        }
+      }
       if verifyPriorSkillLinks, capture.exists,
         let prior = old.first(where: { $0.route == "agents/skill@1" }),
         let lowering = previous.lowerings.first(where: { $0.deployments.contains(prior.id) }),
@@ -334,7 +371,13 @@ package final class ArtifactAggregation: PreparedEvidence {
         {
           resourceEvidence.append(try TargetPrecondition(URL(fileURLWithPath: resolved)))
         }
-        if old.isEmpty, FileManager.default.fileExists(atPath: path) {
+        let migratingIntoPrivateCodex =
+          deployment.target.root == "skills-codex-private"
+          && migratingCodex.contains(deployment.target.path)
+        if old.isEmpty,
+          FileManager.default.fileExists(atPath: path)
+            || (migratingIntoPrivateCodex && capture.exists)
+        {
           unownedSkills.append(
             "skill '\(ledger.components[deployment.owners[0]]!.name)' in \(store.scope.rawValue) scope has unmanaged content at \(path); move or remove it first"
           )
@@ -504,10 +547,11 @@ package final class ArtifactAggregation: PreparedEvidence {
     guard deployment.route == "agents/skill@1" else {
       return InstructionLocations.physical(try deployment.target.resolve(roots: roots))
     }
-    guard let agent = deployment.recipients.first else {
+    guard let agent = deployment.recipients.first, let root = deployment.target.root else {
       throw CoreError.invalidState("missing skill recipient")
     }
-    let target = try store.skillInstallationTarget(for: agent, named: deployment.target.path)
+    let target = try store.skillInstallationTarget(
+      for: agent, named: deployment.target.path, root: root)
     guard let admitted = skillTargets[target.url.path] else {
       throw CoreError.invalidState("skill installation was not admitted")
     }
@@ -569,19 +613,28 @@ package final class ArtifactAggregation: PreparedEvidence {
   }
 
   private func isSelected(_ id: String, in selected: ResolvedLedger) throws -> Bool {
+    try Self.selects(
+      id, in: selected, roots: roots, kinds: selectedKinds, names: selectedNames,
+      identities: selectedIdentities, retargetedInstructions: retargetedInstructions)
+  }
+
+  package static func selects(
+    _ id: String, in selected: ResolvedLedger, roots: [String: URL],
+    kinds: Set<DeclaredComponentKind>?, names: Set<String>, identities: Set<String>?,
+    retargetedInstructions: Set<String>
+  ) throws -> Bool {
     guard let c = selected.components[id] else { return false }
     if try retargetedInstructions.contains(
       LedgerImpact.identity(c, ledger: selected, roots: roots))
     {
       return true
     }
-    if let selectedIdentities {
-      return try selectedIdentities.contains(
-        LedgerImpact.identity(c, ledger: selected, roots: roots))
+    if let identities {
+      return try identities.contains(LedgerImpact.identity(c, ledger: selected, roots: roots))
     }
-    return (selectedKinds?.contains(DeclaredComponentKind(rawValue: c.kind)!) ?? true)
-      && (selectedNames.isEmpty
-        || selectedNames.contains(c.kind == "skills" ? PathSafety.sanitizeName(c.name) : c.name))
+    return (kinds?.contains(DeclaredComponentKind(rawValue: c.kind)!) ?? true)
+      && (names.isEmpty
+        || names.contains(c.kind == "skills" ? PathSafety.sanitizeName(c.name) : c.name))
   }
 
   private struct ComponentOutputEntry {
@@ -1060,9 +1113,6 @@ package final class ArtifactAggregation: PreparedEvidence {
     components: [ComponentOutputEntry] = [], oldComponents: [ComponentOutputEntry] = []
   ) throws {
     let url = URL(fileURLWithPath: path)
-    let capture = try TargetPrecondition.readingFile(url)
-    targets[path] = try capture.evidence.capturingPublicationAccess()
-    fingerprints.append(try capture.evidence.displayEvidence(includeContent: false))
     let old = try previous.lowerings.filter { $0.format.hasSuffix("-mcp@1") }.compactMap {
       lowering -> NativeMCPContribution? in
       let c = try MCPLayoutV1.contribution(lowering, ledger: previous)
@@ -1079,6 +1129,31 @@ package final class ArtifactAggregation: PreparedEvidence {
       let target = contributions.first?.2 ?? components.first?.target ?? oldComponents.first?.target
         ?? priorTarget
     else { return }
+    func componentBindings(_ entries: [ComponentOutputEntry]) -> Bool {
+      entries.contains { entry in
+        switch entry.output.content {
+        case .member(_, let value): !value.bindings.isEmpty
+        case .hook(let hook): !hook.value.bindings.isEmpty
+        case .generatedLSPPlugin(_, _, let value): !value.bindings.isEmpty
+        default: false
+        }
+      }
+    }
+    let recordedOldBindings =
+      old.contains { $0.bindings.contains { !$0.reference } } || componentBindings(oldComponents)
+    let sensitiveBindings =
+      recordedOldBindings
+      || contributions.contains { $0.1.bindings.contains { !$0.reference } }
+      || componentBindings(components)
+    let sensitive = try sensitiveBindings || store.materializationReceipt(for: target) != nil
+    let privatePlan =
+      try sensitive
+      ? store.preparePrivateMaterialization(
+        target, changingAccess: changingAccess,
+        requiringReceiptForExistingTarget: recordedOldBindings) : nil
+    let capture = try TargetPrecondition.readingFile(url)
+    targets[path] = try capture.evidence.capturingPublicationAccess()
+    fingerprints.append(try capture.evidence.displayEvidence(includeContent: false))
     let format =
       components.first?.output.route.documentFormat ?? oldComponents.first?.output.route
       .documentFormat
@@ -1249,28 +1324,6 @@ package final class ArtifactAggregation: PreparedEvidence {
     var desired = try keyed(desiredItems)
     var prior = try keyed(oldItems)
     let keys = Set(desired.keys).union(prior.keys).sorted()
-    func componentBindings(_ entries: [ComponentOutputEntry]) -> Bool {
-      entries.contains { entry in
-        switch entry.output.content {
-        case .member(_, let value): !value.bindings.isEmpty
-        case .hook(let hook): !hook.value.bindings.isEmpty
-        case .generatedLSPPlugin(_, _, let value): !value.bindings.isEmpty
-        default: false
-        }
-      }
-    }
-    let recordedOldBindings =
-      old.contains { $0.bindings.contains { !$0.reference } } || componentBindings(oldComponents)
-    let sensitiveBindings =
-      recordedOldBindings
-      || contributions.contains { $0.1.bindings.contains { !$0.reference } }
-      || componentBindings(components)
-    let sensitive = try sensitiveBindings || store.materializationReceipt(for: target) != nil
-    let privatePlan =
-      try sensitive
-      ? store.preparePrivateMaterialization(
-        target, changingAccess: changingAccess,
-        requiringReceiptForExistingTarget: recordedOldBindings) : nil
     let receiptArrays = try store.materializationReceipt(for: target)?.nativeArrays ?? []
     let authority = previous.nativeAuthorities?.first {
       (try? $0.target.resolve(roots: roots).path) == path

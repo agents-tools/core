@@ -222,7 +222,16 @@ final class UpdatePlan {
         request.selectedIdentities = try MarketplaceGraphChange.deploymentIdentities(
           from: previous, to: next, roots: roots)
       } else {
-        next = previous
+        let names = Set(request.names)
+        next = try DeploymentConstruction.retargetLegacyCodexSkills(previous, scope: store.scope) {
+          deployment in
+          try deployment.owners.contains { owner in
+            try ArtifactAggregation.selects(
+              owner, in: previous, roots: roots, kinds: request.kinds, names: names,
+              identities: request.selectedIdentities, retargetedInstructions: retargetedInstructions
+            )
+          }
+        }
       }
       try MarketplaceGraphChange.validateHosted(
         next.marketplaceGraph, objects: next.contentObjects, policy: sourcePolicy.effective,
@@ -457,9 +466,18 @@ final class UpdatePlan {
       let complete = try DeploymentConstruction.complete(
         native, linked: linked, store: store, previous: previous, platform: platform, roots: roots,
         session: session)
+      var desired = complete.ledger
+      let names = Set(request.names)
+      try DeploymentConstruction.preserveUnselectedLegacyCodexSkills(
+        in: &desired, previous: previous, scope: store.scope, roots: roots
+      ) { owner, ledger in
+        try ArtifactAggregation.selects(
+          owner, in: ledger, roots: roots, kinds: request.kinds, names: names,
+          identities: request.selectedIdentities, retargetedInstructions: retargetedInstructions)
+      }
       if marketplaceLock == nil {
         let required = try SkillLifecycle.installationTargets(previous, store: store).merging(
-          SkillLifecycle.installationTargets(complete.ledger, store: store),
+          SkillLifecycle.installationTargets(desired, store: store),
           uniquingKeysWith: { _, next in next })
         guard Set(required.keys).isSubset(of: Set(installations.keys)) else {
           throw RequiredRoutes(routes: routes, installations: required)
@@ -474,7 +492,7 @@ final class UpdatePlan {
       try checkpoint("plan.skills")
       let roots = store.ledgerRoots(recordedIn: previous)
       return try LedgerReplay.withPreparedLowerings(
-        complete.ledger, store: store, roots: roots, limits: .standard,
+        desired, store: store, roots: roots, limits: .standard,
         sourcePolicy: sourcePolicy.effective,
         requireRecordedTransport: organization.evaluator.requiresRecordedGitOrigin,
         acquisitions: session.acquisitions
@@ -841,7 +859,9 @@ final class UpdatePlan {
         )
         try store.stageDeclaration(declarationChange, in: transaction, prepared: baseline)
         // Empty scopes need no lock file; a declaration edit always accompanies first deployment.
-        if try store.declarationBytes(prepared: baseline) != nil || declarationChange != nil {
+        if try store.declarationBytes(prepared: baseline) != nil || declarationChange != nil
+          || previous.deployments != next.deployments
+        {
           try store.stageLedger(
             producing: { self.aggregation.ledger }, limits: .standard, transaction: transaction,
             prepared: baseline)
@@ -1201,6 +1221,7 @@ final class UpdatePlan {
 extension ComponentDeclaration {
   fileprivate var selectedAgents: [AgentID]? {
     switch self {
+    case .hostPlugin(let value): value.agents
     case .skills(_, let s): s.agents
     case .instructions(let s): s.agents
     case .mcpServer(_, _, let a, _, _, _), .hook(_, _, _, _, _, let a, _, _),
@@ -1242,6 +1263,9 @@ extension ComponentDeclaration {
       return .permissions(name: n, rules: r, agents: agents, condition: c, native: v)
     case .ignore(let n, let p, let u, _, let c, let v):
       return .ignore(name: n, patterns: p, purpose: u, agents: agents, condition: c, native: v)
+    case .hostPlugin(var value):
+      value.agents = agents
+      return .hostPlugin(value)
     case .plugin(let n, let p, let s, let m, let select, let exclude, _, let c, let v):
       return .plugin(
         name: n, path: p, source: s, mode: m, select: select, exclude: exclude, agents: agents,

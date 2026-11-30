@@ -393,6 +393,17 @@ private struct Projection {
         name: name, patterns: strings(r["patterns"]),
         purpose: IgnorePurposeDeclaration(rawValue: r["purpose"]!.string!)!, agents: agents,
         condition: condition, native: native)
+    case "hostPlugin":
+      let selector: HostPluginSelector
+      if let id = r["pluginId"]?.string {
+        selector = .marketplace(pluginId: id, marketplace: r["marketplace"]?.string)
+      } else {
+        selector = .bundle(source: r["source"]!.string!, path: r["path"]!.string!)
+      }
+      return .hostPlugin(
+        .init(
+          name: name, selector: selector, agents: agents!, enabled: r["enabled"] == .boolean(true),
+          claudeScope: r["claudeScope"]?.string.flatMap(ClaudePluginScope.init(rawValue:))))
     case "plugin":
       return .plugin(
         name: name, path: r["path"]!.string!, source: r["source"]!.string!,

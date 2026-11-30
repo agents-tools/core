@@ -23,6 +23,7 @@ enum FixedNativeTargetRoute: String, Codable, Sendable, CaseIterable {
   case claudeSettingsUser = "claude.settings.user"
   case codexHooksProject = "codex.hooks.project"
   case codexHooksUser = "codex.hooks.user"
+  case antigravityPluginsProject = "antigravity.plugins.project"
   case antigravityHooksProject = "antigravity.hooks.project"
   case antigravityHooksUser = "antigravity.hooks.user"
   case cursorHooksProject = "cursor.hooks.project"
@@ -59,6 +60,7 @@ enum FixedNativeTargetRoute: String, Codable, Sendable, CaseIterable {
     case .claudeSettingsProject, .claudeSettingsUser: "settings.json"
     case .codexHooksProject, .codexHooksUser, .cursorHooksProject, .cursorHooksUser: "hooks.json"
     case .antigravityHooksProject, .antigravityHooksUser: "hooks.json"
+    case .antigravityPluginsProject: "plugins.json"
     case .antigravityMCPProject, .antigravityMCPUser: "mcp_config.json"
     case .geminiIgnoreProject: ".geminiignore"
     case .cursorIgnoreProject: ".cursorignore"
@@ -128,7 +130,7 @@ enum FixedNativeTargetRoute: String, Codable, Sendable, CaseIterable {
         return root
       }
       return try home().appendingPathComponent(".codex")
-    case .antigravityMCPProject, .antigravityHooksProject:
+    case .antigravityMCPProject, .antigravityHooksProject, .antigravityPluginsProject:
       return try Self.absoluteDirectory(environment.projectDirectory).appendingPathComponent(
         ".agents")
     case .antigravityMCPUser, .antigravityHooksUser:
@@ -258,6 +260,7 @@ package struct NativeTargetRoute: RawRepresentable, Hashable, Codable, Sendable 
   package static let codexMCPUser = Self(.codexMCPUser)
   package static let antigravityMCPProject = Self(.antigravityMCPProject)
   package static let antigravityMCPUser = Self(.antigravityMCPUser)
+  package static let antigravityPluginsProject = Self(.antigravityPluginsProject)
   package static let antigravityHooksProject = Self(.antigravityHooksProject)
   package static let antigravityHooksUser = Self(.antigravityHooksUser)
   package static let geminiMCPProject = Self(.geminiMCPProject)
@@ -369,7 +372,7 @@ package struct NativeTargetRoute: RawRepresentable, Hashable, Codable, Sendable 
     throws -> NativeRootAuthority
   {
     switch fixed {
-    case .antigravityMCPProject, .antigravityHooksProject:
+    case .antigravityMCPProject, .antigravityHooksProject, .antigravityPluginsProject:
       return .init(loader: environment.projectDirectory, descendants: [".agents"])
     case .antigravityMCPUser, .antigravityHooksUser:
       return .init(loader: environment.homeDirectory, descendants: [".gemini", "config"])
@@ -939,7 +942,7 @@ struct AbsentSharedRoot {
   }
 }
 
-/// Synchronous, thread-confined admission. There is no lock acquisition inside a transaction.
+/// Synchronous, thread-confined admission for scope and shared-resource locks.
 final class TransactionLockContext {
   private static let threadKey = "agents.core.transaction-lock-context"
   let scopeURL: URL
@@ -959,6 +962,20 @@ final class TransactionLockContext {
   private var scopeDirectory: DirectoryHandle?
   private var scopeDescriptor: Int32?
   private var scopeLockIdentity: FileObjectIdentity?
+  private var codexCommandLocks: [Data: CodexHostCommandLock] = [:]
+
+  /// The scope owns these leases through commit and recovery. Acquisition must never
+  /// wait because host commands take the same lock before entering a scope read.
+  func excludeCodexHostCommands(at target: URL, createParent: Bool = true) throws {
+    let key = Data(target.path.utf8)
+    guard codexCommandLocks[key] == nil else { return }
+    try requireWriterScope()
+    if createParent {
+      codexCommandLocks[key] = try CodexHostCommandLock.acquire(for: target)
+    } else if let lock = try CodexHostCommandLock.acquireIfParentExists(for: target) {
+      codexCommandLocks[key] = lock
+    }
+  }
 
   init(
     store: StateStore, resources: [SharedResource], writable: Bool, requestedShared: Bool,
@@ -996,7 +1013,10 @@ final class TransactionLockContext {
       throw CoreError.invalidState("nested scope operations cannot acquire transaction locks")
     }
     Thread.current.threadDictionary[Self.threadKey] = self
-    defer { Thread.current.threadDictionary.removeObject(forKey: Self.threadKey) }
+    defer {
+      codexCommandLocks.removeAll()
+      Thread.current.threadDictionary.removeObject(forKey: Self.threadKey)
+    }
     return try body()
   }
 
@@ -1187,7 +1207,8 @@ extension StateStore {
     }
     var installationResolver = SkillInstallationTargetResolver(store: self)
     for target in installations {
-      let current = try installationResolver.target(for: target.agent, named: target.name)
+      let current = try installationResolver.target(
+        for: target.agent, named: target.name, root: target.ledgerRoot)
       guard current.scope.path.utf8.elementsEqual(target.scope.path.utf8),
         current.url.path.utf8.elementsEqual(target.url.path.utf8),
         current.footprint == target.footprint
@@ -1399,7 +1420,8 @@ extension StateStore {
     }
     var installationResolver = SkillInstallationTargetResolver(store: self)
     for target in context.installations {
-      let current = try installationResolver.target(for: target.agent, named: target.name)
+      let current = try installationResolver.target(
+        for: target.agent, named: target.name, root: target.ledgerRoot)
       guard current.url.path.utf8.elementsEqual(target.url.path.utf8),
         current.footprint == target.footprint
       else { throw CoreError.invalidState("installation authority changed during admission") }

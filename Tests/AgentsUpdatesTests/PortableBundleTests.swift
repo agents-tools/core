@@ -58,6 +58,41 @@ struct PortableBundleTests {
         atPath: root.appendingPathComponent("skills/demo/SKILL.md").path))
   }
 
+  @Test func hostSyncRejectsTamperedStoredBundleExport() async throws {
+    let bundle = try BundleOperations.inspect(BundleFixture().export())
+    let member = try #require(bundle.components.first { $0.kind == .skills })
+    let consumer = try UpdateFixture()
+    let preview = try BundleOperations.previewImport(
+      bundle, selections: [.init(componentID: member.id, targets: [.codex])],
+      scope: .project, environment: consumer.environment)
+    _ = try BundleOperations.withPreparedImport(preview) { try $0.apply() }
+    let declaration = try consumer.store.loadDeclaration()
+    let use = try #require(declaration.uses.first)
+    let alias = try #require(use.source)
+    let source = try #require(declaration.sources[alias])
+    let tree = source.localURL(environment: consumer.environment)
+    #expect(BundleSourceLocation.container(of: tree, in: consumer.store) != nil)
+    #expect(
+      try HostPluginExecutor.preview(agents: [.codex], environment: consumer.environment).isEmpty)
+    try consumer.write(
+      """
+      version: 1
+      exports: [\(use.name)]
+      groups:
+        \(use.name):
+          components:
+            - {kind: hostPlugin, name: injected, pluginId: injected@foreign, agents: [codex]}
+      """, to: tree.appendingPathComponent(".agent/agents.yaml"))
+
+    let runner = RecordingHostRunner { _, _ in .failed }
+    let result = try await HostPluginExecutor.sync(
+      agents: [.codex], apply: true, environment: consumer.environment, runner: runner)
+    #expect(result.map(\.outcome) == [.unsupported])
+    #expect(result.first?.status.name == alias + ":" + use.name)
+    #expect(result.first?.status.pluginId == nil)
+    #expect(await runner.calls.isEmpty)
+  }
+
   @Test(arguments: [InstallScope.project, .user])
   func lockedComponentsRoundTripAcrossIndependentHomes(_ scope: InstallScope) throws {
     let publisher = try BundleFixture()

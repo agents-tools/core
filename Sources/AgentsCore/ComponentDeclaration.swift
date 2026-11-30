@@ -158,9 +158,37 @@ public enum PluginModeDeclaration: String, Equatable, Sendable {
   case components
 }
 
+public enum ClaudePluginScope: String, Codable, Equatable, Sendable {
+  case user, project, local
+}
+
+public enum HostPluginSelector: Equatable, Sendable {
+  case marketplace(pluginId: String, marketplace: String? = nil)
+  case bundle(source: String, path: String)
+}
+
+public struct HostPluginDeclaration: Equatable, Sendable {
+  public var name: String
+  public var selector: HostPluginSelector
+  public var agents: [AgentID]
+  public var enabled: Bool
+  public var claudeScope: ClaudePluginScope?
+
+  public init(
+    name: String, selector: HostPluginSelector, agents: [AgentID], enabled: Bool = true,
+    claudeScope: ClaudePluginScope? = nil
+  ) {
+    self.name = name
+    self.selector = selector
+    self.agents = agents
+    self.enabled = enabled
+    self.claudeScope = claudeScope
+  }
+}
+
 public enum DeclaredComponentKind: String, CaseIterable, Codable, Hashable, Sendable {
   case skills, instructions, mcpServer, hook, subagent, command, lspServer, permissions, ignore,
-    plugin
+    plugin, hostPlugin
 }
 
 public enum ComponentReferenceDeclaration: Equatable, Sendable {
@@ -323,6 +351,8 @@ public enum ComponentDeclaration: Equatable, Sendable {
     agents: [AgentID]? = nil, condition: DeclarationCondition? = nil,
     native: NativeConfiguration = [:])
 
+  case hostPlugin(HostPluginDeclaration)
+
   public var kind: DeclaredComponentKind {
     switch self {
     case .skills: .skills
@@ -335,6 +365,7 @@ public enum ComponentDeclaration: Equatable, Sendable {
     case .permissions: .permissions
     case .ignore: .ignore
     case .plugin: .plugin
+    case .hostPlugin: .hostPlugin
     }
   }
 }
