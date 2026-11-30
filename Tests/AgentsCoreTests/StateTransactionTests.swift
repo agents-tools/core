@@ -987,3 +987,73 @@ extension StateTransactionTests {
     #expect(try Data(contentsOf: config) == concurrent + toggle)
   }
 }
+
+extension StateTransactionTests {
+  @Test func hostTogglePreservesInPlaceEditsAfterExchange() throws {
+    let fixture = try TransactionFixture()
+    let store = fixture.store
+    let config = fixture.root.appendingPathComponent(".codex/config.toml")
+    try FileManager.default.createDirectory(
+      at: config.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let original = Data("model = 'first'\n".utf8)
+    let concurrent = Data("model = 'concurrent'\n".utf8)
+    let displaced = Data("model = 'also concurrent'\n".utf8)
+    try original.write(to: config)
+    let originalHandle = try FileHandle(forUpdating: config)
+    defer { try? originalHandle.close() }
+    var exchanged = false
+    #expect(throws: (any Error).self) {
+      try HostPluginConfigurationRoute.codex.edit(
+        store: store, maximumFileBytes: 4096,
+        checkpoint: { point in
+          guard point == TransactionCheckpoint.publication(0, .exchanged).name else { return }
+          exchanged = true
+          let current = try FileHandle(forWritingTo: config)
+          defer { try? current.close() }
+          try current.truncate(atOffset: 0)
+          try current.write(contentsOf: concurrent)
+          try originalHandle.truncate(atOffset: 0)
+          try originalHandle.write(contentsOf: displaced)
+        },
+        transform: { _ in Data("[plugins.'demo@test']\nenabled = false\n".utf8) })
+    }
+    #expect(exchanged)
+    #expect(try Data(contentsOf: config) == concurrent)
+    let diagnostic = FileTransaction.recoveryDiagnostic(store: store)
+    #expect(diagnostic.requiresOwner)
+    #expect(throws: CoreError.recoveryPending(diagnostic.message)) { try store.loadLedger() }
+    #expect(throws: CoreError.self) { try store.withLock {} }
+    #expect(try Data(contentsOf: config) == concurrent)
+    try originalHandle.seek(toOffset: 0)
+    #expect(try originalHandle.readToEnd() == displaced)
+    let files = try #require(
+      FileManager.default.enumerator(
+        at: fixture.root, includingPropertiesForKeys: [.isRegularFileKey]))
+    #expect(files.compactMap { $0 as? URL }.contains { (try? Data(contentsOf: $0)) == displaced })
+  }
+
+  @Test func interruptedHostToggleRestoresDisplacedSettingsFromJournal() throws {
+    let fixture = try TransactionFixture()
+    let store = fixture.store
+    let config = fixture.root.appendingPathComponent(".codex/config.toml")
+    try FileManager.default.createDirectory(
+      at: config.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let original = Data("model = 'first'\n".utf8)
+    try original.write(to: config)
+    let child = try stateTestProcess(
+      root: fixture.root,
+      arguments: ["host-toggle-publication", TransactionCheckpoint.publication(0, .exchanged).name])
+    defer { terminateProcess(child) }
+    try ProcessWait.marker(
+      fixture.root.appendingPathComponent("ready"), child: child, root: fixture.root)
+    try ProcessWait.stopped(child, root: fixture.root)
+    #expect(try Data(contentsOf: config) != original)
+    terminateProcess(child)
+    #expect(throws: pendingRecovery) { try store.loadLedger() }
+    #expect(throws: CoreError.transactionRecovered(store.directory.path)) { try store.withLock {} }
+    #expect(try Data(contentsOf: config) == original)
+    #expect(
+      !FileManager.default.fileExists(
+        atPath: store.directory.appendingPathComponent("transaction.json").path))
+  }
+}

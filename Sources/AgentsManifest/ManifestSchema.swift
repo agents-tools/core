@@ -263,14 +263,14 @@ enum ManifestSchema {
     "component_hostPluginID": .object(
       [
         "kind": .constant("hostPlugin"), "name": .string,
-        "agents": .array(.named("agent"), maximum: 10000), "enabled": .boolean,
+        "agents": .array(.named("agent"), minimum: 1, maximum: 1), "enabled": .boolean,
         "claudeScope": .enumeration(["user", "project", "local"]), "pluginId": .string,
         "marketplace": .string,
       ], required: ["kind", "name", "agents", "pluginId"], maximum: nil),
     "component_hostPluginBundle": .object(
       [
         "kind": .constant("hostPlugin"), "name": .string,
-        "agents": .array(.named("agent"), maximum: 10000), "enabled": .boolean,
+        "agents": .array(.named("agent"), minimum: 1, maximum: 10000), "enabled": .boolean,
         "claudeScope": .enumeration(["user", "project", "local"]), "source": .string,
         "path": .string,
       ], required: ["kind", "name", "agents", "source", "path"], maximum: nil),

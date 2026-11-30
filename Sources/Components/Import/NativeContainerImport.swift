@@ -485,7 +485,9 @@ enum NativeContainerImport {
             source: "native-input",
             .init(
               select: .names([content.skill.name]), path: preservationPath,
-              agents: [NativeImportInput.agent(input.profile)], condition: content.skill.condition)),
+              agents: input.profile == .agentPluginV1
+                ? nil : [NativeImportInput.agent(input.profile)],
+              condition: content.skill.condition)),
           selector: .skill(name: content.skill.name),
           origin: .init(document: file, pointer: "/frontmatter"), container: root,
           profile: input.profile, into: &diagnostics, admission: admission)

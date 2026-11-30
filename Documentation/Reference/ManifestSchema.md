@@ -609,7 +609,7 @@ Declare a plugin for explicit host synchronization.
 | --- | --- | --- | --- |
 | `kind` | yes | `hostPlugin` | Selects a plugin managed by an explicit host synchronization. |
 | `name` | yes | string | Symbolic name of the declaration. |
-| `agents` | yes | sequence of agent (at most 10000 items) | Explicit recipients. A marketplace ID requires one recipient. A bundle requires at least one. |
+| `agents` | yes | sequence of agent (exactly 1 item) | One explicit recipient for the marketplace plugin. |
 | `enabled` |  | boolean | Desired host enablement. Omission defaults to true. |
 | `claudeScope` |  | `user` / `project` / `local` | Claude Code scope. Omission uses the selected agents scope. |
 | `pluginId` | yes | string | Host plugin ID. |
@@ -623,7 +623,7 @@ Declare a plugin for explicit host synchronization.
 | --- | --- | --- | --- |
 | `kind` | yes | `hostPlugin` | Selects a plugin managed by an explicit host synchronization. |
 | `name` | yes | string | Symbolic name of the declaration. |
-| `agents` | yes | sequence of agent (at most 10000 items) | Explicit recipients. A marketplace ID requires one recipient. A bundle requires at least one. |
+| `agents` | yes | sequence of agent (1 to 10000 items) | One or more explicit recipients for the bundle. |
 | `enabled` |  | boolean | Desired host enablement. Omission defaults to true. |
 | `claudeScope` |  | `user` / `project` / `local` | Claude Code scope. Omission uses the selected agents scope. |
 | `source` | yes | string | Source alias containing the plugin bundle. |

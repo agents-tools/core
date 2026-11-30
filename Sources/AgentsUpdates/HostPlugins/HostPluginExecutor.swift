@@ -51,6 +51,7 @@ public enum HostPluginExecutor {
       .map { plan($0, locations: locations).preview }
   }
 
+  /// Cancellation reconciles any in-flight command and returns the targets already attempted.
   public static func sync(
     scope: InstallScope = .project, agents: [AgentID]? = nil, apply: Bool = false,
     environment: RuntimeEnvironment = .init(),
@@ -68,22 +69,22 @@ public enum HostPluginExecutor {
 
     var result: [HostPluginSyncResult] = []
     for target in targets {
-      try Task.checkCancellation()
+      if Task.isCancelled { break }
       result.append(await applyTarget(target, locations: locations, runner: runner))
     }
     return result
   }
 
-  private enum CommandRole {
+  private enum CommandRole: Sendable {
     case marketplace, validate, install, toggle
   }
 
-  private struct Command {
+  private struct Command: Sendable {
     let role: CommandRole
     let argv: [String]
   }
 
-  private struct Plan {
+  private struct Plan: Sendable {
     let preview: HostPluginPreview
     let commands: [Command]
     let edits: [HostPluginConfigurationChange]
@@ -92,7 +93,6 @@ public enum HostPluginExecutor {
   private static func plan(
     _ target: HostPluginTarget, locations: HostPluginLocations
   ) -> Plan {
-    let enabled = target.declaration.enabled
     var observed: ObservedHostPlugin?
     func report(
       _ drift: HostPluginDrift, _ reason: String? = nil, commands: [Command] = [],
@@ -100,7 +100,7 @@ public enum HostPluginExecutor {
     ) -> Plan {
       let status = HostPluginStatus(
         agent: target.agent, scope: target.scope, claudeScope: target.claudeScope,
-        name: target.declaration.name, pluginId: target.id, desiredEnabled: enabled,
+        name: target.name, pluginId: target.id, desiredEnabled: target.enabled,
         installed: observed?.installed, explicitEnabled: observed?.explicit,
         effectiveEnabled: observed?.effective, locations: observed?.locations ?? [],
         drift: drift, diagnostic: reason)
@@ -110,25 +110,71 @@ public enum HostPluginExecutor {
         commands: commands, edits: edits)
     }
     if let issue = target.issue { return report(issue.0, issue.1) }
-    guard let id = target.id else { return report(.unverified, "Host plugin ID is unavailable.") }
+    guard let id = target.id, let enabled = target.enabled else {
+      return report(.unverified, "Host plugin declaration could not be resolved.")
+    }
 
     do {
+      let store = StateStore(scope: target.scope, environment: locations.environment)
+      if target.agent == .codex {
+        try HostPluginConfigurationRoute.codex.validateScope(store: store)
+      }
       let inventory = try locations.inventory(
-        agent: target.agent, scope: target.scope, claudeScope: target.claudeScope)
+        agent: target.agent, scope: target.scope, claudeScope: target.claudeScope,
+        verifyMarketplace: target.marketplaceSource != nil)
       observed = inventory.plugins[id] ?? .init(id: id, name: id, installed: false)
-      if target.agent == .antigravity, target.scope == .project, target.bundle != nil,
-        observed?.projectRegistered != true
-      {
-        observed?.installed = false
+      var needsMarketplace = false
+      if let source = target.marketplaceSource, let catalog = target.marketplaceName {
+        let registrations = inventory.marketplaces[catalog]
+        let origins = (registrations ?? []) + (inventory.declaredMarketplaces[catalog] ?? [])
+        guard
+          origins.allSatisfy({ origin in
+            origin.map { sameMarketplace($0, as: source) } ?? false
+          })
+        else {
+          return report(
+            .unsupported,
+            "Marketplace '\(catalog)' has different or unverifiable provenance. Reconcile its registration with the declared source."
+          )
+        }
+        if registrations != nil {
+          needsMarketplace = false
+        } else if observed?.installed == true {
+          return report(
+            .unverified, "The installed plugin's marketplace source could not be verified.")
+        } else {
+          needsMarketplace = true
+        }
       }
 
-      if target.agent == .antigravity, enabled {
-        if target.scope == .project, observed?.globalDisabled == true {
-          return report(
-            .unsupported, "Project scope cannot re-enable a globally disabled Antigravity plugin.")
+      if target.agent == .antigravity {
+        if target.scope == .project, let bundle = target.bundle {
+          if let registered = observed?.projectBundle {
+            guard let intended = PathSafety.realPath(bundle.path),
+              PathSafety.realPath(registered.path) == intended
+            else {
+              return report(
+                .unsupported,
+                "A different Antigravity project bundle already uses directory name '\(id)'.")
+            }
+          } else {
+            observed?.installed = false
+          }
         }
-        if observed?.manifestDisabled == true {
-          return report(.unsupported, "The Antigravity plugin manifest disables the plugin.")
+        if enabled {
+          if target.scope == .project, observed?.globalDisabled == true {
+            return report(
+              .unsupported, "Project scope cannot re-enable a globally disabled Antigravity plugin."
+            )
+          }
+          if inventory.inheritedExclusions.contains(id) {
+            return report(
+              .unsupported,
+              "The Antigravity plugin is excluded by a personal or inherited discovery manifest.")
+          }
+          if target.manifestDisabled || observed?.manifestDisabled == true {
+            return report(.unsupported, "The Antigravity plugin manifest disables the plugin.")
+          }
         }
       }
 
@@ -136,6 +182,14 @@ public enum HostPluginExecutor {
       let toggle =
         observed?.effective != enabled || observed?.explicit.map { $0 != enabled } == true
       if !missing && !toggle { return report(.current) }
+      if target.agent == .codex {
+        if toggle { try HostPluginConfigurationRoute.codex.checkEditable(store: store) }
+        // Codex CLI installation and marketplace registration write user settings.
+        if missing, target.scope == .project {
+          try HostPluginConfigurationRoute.codex.checkEditable(
+            store: StateStore(scope: .user, environment: locations.environment))
+        }
+      }
       var commands: [Command] = []
       var changes: [HostPluginConfigurationChange] = []
       var edits: [HostPluginConfigurationChange] = []
@@ -156,9 +210,7 @@ public enum HostPluginExecutor {
       switch target.agent {
       case .codex:
         if missing {
-          if let source = target.marketplaceSource, let catalog = target.marketplaceName,
-            !inventory.marketplaces.contains(catalog)
-          {
+          if needsMarketplace, let source = target.marketplaceSource {
             command(.marketplace, ["codex", "plugin", "marketplace", "add", source])
           }
           command(.install, ["codex", "plugin", "add", id, "--json"])
@@ -174,9 +226,7 @@ public enum HostPluginExecutor {
         let scope = target.claudeScope!
         let args = ["--scope", scope.rawValue]
         if missing {
-          if let source = target.marketplaceSource, let catalog = target.marketplaceName,
-            !inventory.marketplaces.contains(catalog)
-          {
+          if needsMarketplace, let source = target.marketplaceSource {
             command(.marketplace, ["claude", "plugin", "marketplace", "add", source])
           }
           command(.install, ["claude", "plugin", "install", id] + args)
@@ -194,7 +244,7 @@ public enum HostPluginExecutor {
           if let bundle = target.bundle {
             command(.validate, ["agy", "plugin", "validate", bundle.path])
             selector = bundle.path
-          } else if case .marketplace(let raw, _) = target.declaration.selector {
+          } else if case .marketplace(let raw, _)? = target.selector {
             selector = raw
           } else {
             return report(
@@ -240,9 +290,27 @@ public enum HostPluginExecutor {
         missing
         ? (observed?.installed == nil ? .unverified : .missing) : .enablement
       return report(drift, commands: commands, changes: changes, edits: edits)
+    } catch CoreError.unsupported(let reason) {
+      return report(.unsupported, reason)
     } catch {
       return report(.unverified, "Host plugin inventory could not be read.")
     }
+  }
+
+  private static func sameMarketplace(_ observed: String, as expected: String) -> Bool {
+    if observed.hasPrefix("/") || expected.hasPrefix("/") {
+      guard observed.hasPrefix("/"), expected.hasPrefix("/"),
+        let physical = PathSafety.realPath(observed)
+      else { return false }
+      return PathSafety.realPath(expected) == physical
+    }
+    func origin(_ value: String) -> SourceOrigin? {
+      let path = value.split(separator: "/", omittingEmptySubsequences: false)
+      let shorthand = path.count == 2 && !path[0].contains(".") && !value.contains("@")
+      return try? .git(shorthand ? "https://github.com/" + value : value)
+    }
+    guard let actual = origin(observed) else { return observed == expected }
+    return actual == origin(expected)
   }
 
   private static func applyTarget(
@@ -270,6 +338,10 @@ public enum HostPluginExecutor {
         }
         ran.append(command.argv)
         let result = await runner.run(argv: command.argv, environment: locations.environment)
+        if Task.isCancelled {
+          current = await Task.detached { plan(target, locations: locations) }.value
+          return finish(.failed, "Host plugin synchronization was cancelled.")
+        }
         current = plan(target, locations: locations)
         switch result {
         case .success:
@@ -294,6 +366,9 @@ public enum HostPluginExecutor {
             installed = true
           }
           continue
+        } catch CoreError.unsupported(let reason) {
+          current = plan(target, locations: locations)
+          return finish(.unsupported, reason)
         } catch {
           current = plan(target, locations: locations)
           return finish(.failed, "Host plugin settings could not be edited.")
@@ -303,7 +378,7 @@ public enum HostPluginExecutor {
         return finish(.failed, "Host readback could not verify the declared plugin state.")
       }
       if installed { return finish(.installed) }
-      if edited || !ran.isEmpty { return finish(target.declaration.enabled ? .enabled : .disabled) }
+      if edited || !ran.isEmpty { return finish(target.enabled == true ? .enabled : .disabled) }
       return finish(.unchanged)
     }
     return finish(.failed, "Host plugin synchronization was cancelled.")
@@ -345,7 +420,7 @@ public enum HostPluginExecutor {
           let id = target.id!
           let before = try HostPluginDocuments.strings(existing?.value)
           var after = before.filter { $0 != id }
-          if !target.declaration.enabled { after.append(id) }
+          if target.enabled == false { after.append(id) }
           if before != after {
             edits.append(
               .put(

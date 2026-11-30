@@ -4,14 +4,16 @@ import Foundation
 
 package enum DeploymentConstruction {
   package static func retargetLegacyCodexSkills(
-    _ previous: ResolvedLedger, scope: InstallScope
-  ) -> ResolvedLedger {
+    _ previous: ResolvedLedger, scope: InstallScope,
+    selecting: (LedgerDeployment) throws -> Bool
+  ) throws -> ResolvedLedger {
     guard scope == .user else { return previous }
     var next = previous
     for index in next.deployments.indices {
       let deployment = next.deployments[index]
       if deployment.route == "agents/skill@1", deployment.target.kind == .registered,
-        deployment.target.root == "skills-codex", deployment.recipients == [.codex]
+        deployment.target.root == "skills-codex", deployment.recipients == [.codex],
+        try selecting(deployment)
       {
         next.deployments[index].target.root = AgentRegistry.skillRootKey(for: .codex, scope: scope)
         next.deployments[index].target.path = PathSafety.sanitizeName(deployment.target.path)
@@ -252,6 +254,9 @@ package enum DeploymentConstruction {
     platform: DeclarationPlatform
   ) throws -> ResolvedLedger {
     var ledger = frozen.ledger
+    func portable(_ component: LinkedComponent) -> Bool {
+      component.origins.first?.pluginExpansion?.input.format == "native/agentPluginV1@1"
+    }
     for parent in linked.components where parent.key.kind == .plugin {
       guard case .declaration = parent.payload,
         let id = frozen.ledger.occurrences.first(where: { $0.id == parent.origins[0].occurrence })?
@@ -261,6 +266,9 @@ package enum DeploymentConstruction {
       else { continue }
       _ = record
       for agent in parent.recipients.sorted(by: { $0.rawValue < $1.rawValue }) {
+        if portable(parent), !NativeGeneratedPluginLayoutV1.supports(surface(agent), scope: scope) {
+          continue
+        }
         ledger.lowerings.append(
           try NativeGeneratedPluginLayoutV1.lower(
             parent, members: linked.components, frozen: frozen,
@@ -272,11 +280,12 @@ package enum DeploymentConstruction {
     for original in linked.components {
       guard case .declaration = original.payload else { continue }
       if original.key.kind == .plugin,
-        ledger.lowerings.contains(where: {
-          $0.format.hasSuffix("-generated-plugin@1")
-            && $0.layout.object?["occurrences"]?.array?.contains(
-              .init(integer: original.origins[0].occurrence)) == true
-        })
+        portable(original)
+          || ledger.lowerings.contains(where: {
+            $0.format.hasSuffix("-generated-plugin@1")
+              && $0.layout.object?["occurrences"]?.array?.contains(
+                .init(integer: original.origins[0].occurrence)) == true
+          })
       {
         continue
       }

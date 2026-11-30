@@ -222,7 +222,16 @@ final class UpdatePlan {
         request.selectedIdentities = try MarketplaceGraphChange.deploymentIdentities(
           from: previous, to: next, roots: roots)
       } else {
-        next = DeploymentConstruction.retargetLegacyCodexSkills(previous, scope: store.scope)
+        let names = Set(request.names)
+        next = try DeploymentConstruction.retargetLegacyCodexSkills(previous, scope: store.scope) {
+          deployment in
+          try deployment.owners.contains { owner in
+            try ArtifactAggregation.selects(
+              owner, in: previous, roots: roots, kinds: request.kinds, names: names,
+              identities: request.selectedIdentities, retargetedInstructions: retargetedInstructions
+            )
+          }
+        }
       }
       try MarketplaceGraphChange.validateHosted(
         next.marketplaceGraph, objects: next.contentObjects, policy: sourcePolicy.effective,

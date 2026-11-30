@@ -285,6 +285,49 @@ extension SourceCatalogTests {
     #expect(proposal.packageMetadata?.keywords == ["review"])
   }
 
+  @Test func oversizedRootManifestFailsRecognitionEvenInADualManifestBundle() throws {
+    let fixture = try LinkFixture()
+    try fixture.write(
+      #"{"name":"same"}"#, to: "bundle/.claude-plugin/plugin.json", base: fixture.project)
+    try fixture.write(
+      #"{"$schema":"\#(AgentPluginManifest.schema)","name":"same"}"#,
+      to: "bundle/plugin.json", base: fixture.project)
+    let root = fixture.project.appendingPathComponent("bundle/plugin.json")
+    let handle = try FileHandle(forWritingTo: root)
+    try handle.truncate(atOffset: UInt64(SourceImportLimits().documentBytes + 1))
+    try handle.close()
+
+    do {
+      _ = try fixture.link(
+        """
+        version: 1
+        components: [{kind: plugin, name: test, path: bundle, source: ".", agents: [claude-code]}]
+        """)
+      Issue.record(
+        "An oversized manifest must fail admission even when a valid Claude manifest exists.")
+    } catch {
+      #expect(String(describing: error).lowercased().contains("limit"))
+    }
+  }
+
+  @Test(.enabled(if: geteuid() != 0, "Permission checks require an unprivileged user"))
+  func unreadableRootManifestRetainsThePermissionDiagnostic() throws {
+    let fixture = try LinkFixture()
+    try fixture.write("{}", to: "bundle/plugin.json", base: fixture.project)
+    let root = fixture.project.appendingPathComponent("bundle/plugin.json")
+    try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: root.path)
+    defer {
+      try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: root.path)
+    }
+    let snapshot = try ImportInput.snapshot(fixture.project)
+    #expect {
+      try PluginManifestSelection.entries(in: snapshot, container: "bundle")
+    } throws: { error in
+      guard case CoreError.invalidState(let reason) = error else { return false }
+      return reason.hasPrefix("permission denied:") && reason.contains(root.path)
+    }
+  }
+
   @Test func arbitraryRootPluginJSONDoesNotProduceAPluginChoice() throws {
     let fixture = try LinkFixture()
     try fixture.write(

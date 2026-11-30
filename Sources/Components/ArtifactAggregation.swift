@@ -613,19 +613,28 @@ package final class ArtifactAggregation: PreparedEvidence {
   }
 
   private func isSelected(_ id: String, in selected: ResolvedLedger) throws -> Bool {
+    try Self.selects(
+      id, in: selected, roots: roots, kinds: selectedKinds, names: selectedNames,
+      identities: selectedIdentities, retargetedInstructions: retargetedInstructions)
+  }
+
+  package static func selects(
+    _ id: String, in selected: ResolvedLedger, roots: [String: URL],
+    kinds: Set<DeclaredComponentKind>?, names: Set<String>, identities: Set<String>?,
+    retargetedInstructions: Set<String>
+  ) throws -> Bool {
     guard let c = selected.components[id] else { return false }
     if try retargetedInstructions.contains(
       LedgerImpact.identity(c, ledger: selected, roots: roots))
     {
       return true
     }
-    if let selectedIdentities {
-      return try selectedIdentities.contains(
-        LedgerImpact.identity(c, ledger: selected, roots: roots))
+    if let identities {
+      return try identities.contains(LedgerImpact.identity(c, ledger: selected, roots: roots))
     }
-    return (selectedKinds?.contains(DeclaredComponentKind(rawValue: c.kind)!) ?? true)
-      && (selectedNames.isEmpty
-        || selectedNames.contains(c.kind == "skills" ? PathSafety.sanitizeName(c.name) : c.name))
+    return (kinds?.contains(DeclaredComponentKind(rawValue: c.kind)!) ?? true)
+      && (names.isEmpty
+        || names.contains(c.kind == "skills" ? PathSafety.sanitizeName(c.name) : c.name))
   }
 
   private struct ComponentOutputEntry {

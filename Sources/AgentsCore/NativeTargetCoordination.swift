@@ -23,6 +23,7 @@ enum FixedNativeTargetRoute: String, Codable, Sendable, CaseIterable {
   case claudeSettingsUser = "claude.settings.user"
   case codexHooksProject = "codex.hooks.project"
   case codexHooksUser = "codex.hooks.user"
+  case antigravityPluginsProject = "antigravity.plugins.project"
   case antigravityHooksProject = "antigravity.hooks.project"
   case antigravityHooksUser = "antigravity.hooks.user"
   case cursorHooksProject = "cursor.hooks.project"
@@ -59,6 +60,7 @@ enum FixedNativeTargetRoute: String, Codable, Sendable, CaseIterable {
     case .claudeSettingsProject, .claudeSettingsUser: "settings.json"
     case .codexHooksProject, .codexHooksUser, .cursorHooksProject, .cursorHooksUser: "hooks.json"
     case .antigravityHooksProject, .antigravityHooksUser: "hooks.json"
+    case .antigravityPluginsProject: "plugins.json"
     case .antigravityMCPProject, .antigravityMCPUser: "mcp_config.json"
     case .geminiIgnoreProject: ".geminiignore"
     case .cursorIgnoreProject: ".cursorignore"
@@ -128,7 +130,7 @@ enum FixedNativeTargetRoute: String, Codable, Sendable, CaseIterable {
         return root
       }
       return try home().appendingPathComponent(".codex")
-    case .antigravityMCPProject, .antigravityHooksProject:
+    case .antigravityMCPProject, .antigravityHooksProject, .antigravityPluginsProject:
       return try Self.absoluteDirectory(environment.projectDirectory).appendingPathComponent(
         ".agents")
     case .antigravityMCPUser, .antigravityHooksUser:
@@ -258,6 +260,7 @@ package struct NativeTargetRoute: RawRepresentable, Hashable, Codable, Sendable 
   package static let codexMCPUser = Self(.codexMCPUser)
   package static let antigravityMCPProject = Self(.antigravityMCPProject)
   package static let antigravityMCPUser = Self(.antigravityMCPUser)
+  package static let antigravityPluginsProject = Self(.antigravityPluginsProject)
   package static let antigravityHooksProject = Self(.antigravityHooksProject)
   package static let antigravityHooksUser = Self(.antigravityHooksUser)
   package static let geminiMCPProject = Self(.geminiMCPProject)
@@ -369,7 +372,7 @@ package struct NativeTargetRoute: RawRepresentable, Hashable, Codable, Sendable 
     throws -> NativeRootAuthority
   {
     switch fixed {
-    case .antigravityMCPProject, .antigravityHooksProject:
+    case .antigravityMCPProject, .antigravityHooksProject, .antigravityPluginsProject:
       return .init(loader: environment.projectDirectory, descendants: [".agents"])
     case .antigravityMCPUser, .antigravityHooksUser:
       return .init(loader: environment.homeDirectory, descendants: [".gemini", "config"])

@@ -8,7 +8,7 @@ indirect enum YAMLRule: Sendable {
   case constant(String)
   case enumeration([String])
   case named(String)
-  case array(YAMLRule, maximum: Int?)
+  case array(YAMLRule, minimum: Int = 0, maximum: Int?)
   case dictionary(YAMLRule, maximum: Int?)
   case object([String: YAMLRule], required: [String], maximum: Int?)
   case oneOf([YAMLRule])
@@ -115,8 +115,11 @@ final class YAMLValidation {
         if let maximum, integer > maximum { throw fail("integer exceeds its maximum") }
       default: break
       }
-    case .array(let item, let maximum):
+    case .array(let item, let minimum, let maximum):
       guard let items = node.items else { throw fail("expected a sequence") }
+      guard items.count >= minimum else {
+        throw fail("sequence has fewer than minItems: \(minimum)")
+      }
       if let maximum, items.count > maximum { throw fail("sequence exceeds maxItems: \(maximum)") }
       for node in items { try check(node, item) }
     case .dictionary(let value, let maximum):

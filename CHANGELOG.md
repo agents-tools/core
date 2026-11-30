@@ -31,9 +31,9 @@ publication follows the [release checklist](Documentation/Reference/Release.md).
 
 - Route new user-scope Codex skill deployments to `$CODEX_HOME/skills`
   (`~/.codex/skills`) under a dedicated `skills-codex-private` ledger root while
-  preserving historical `skills-codex` ledger/journal semantics for safe
-  ownership-checked migration without taking over unmanaged private destinations
-  or removing shared leaves owned by other agents.
+  preserving historical ledger and journal paths. Selected deployments migrate
+  after ownership and destination checks. Unselected deployments retain their
+  recorded paths, and leaves shared with other agents retain their ownership.
 - Include `~/.agents/skills` in `AgentRegistry.nativeUserScanDirectories` for
   Antigravity.
 

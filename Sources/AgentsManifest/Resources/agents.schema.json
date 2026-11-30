@@ -1766,8 +1766,9 @@
           "items": {
             "$ref": "#/$defs/agent"
           },
-          "maxItems": 10000,
-          "description": "Explicit recipients. A marketplace ID requires one recipient. A bundle requires at least one."
+          "minItems": 1,
+          "maxItems": 1,
+          "description": "One explicit recipient for the marketplace plugin."
         },
         "enabled": {
           "type": "boolean",
@@ -1816,8 +1817,9 @@
           "items": {
             "$ref": "#/$defs/agent"
           },
+          "minItems": 1,
           "maxItems": 10000,
-          "description": "Explicit recipients. A marketplace ID requires one recipient. A bundle requires at least one."
+          "description": "One or more explicit recipients for the bundle."
         },
         "enabled": {
           "type": "boolean",

@@ -373,3 +373,44 @@ extension PrivateNativeCompositionTests {
     #expect(try Data(contentsOf: manifest) == changed)
   }
 }
+
+extension PrivateNativeCompositionTests {
+  @Test func hostToggleLeavesCodexPrivateMCPReceiptAndSettingsIntact() async throws {
+    let fixture = try HostPluginFixture()
+    let config = fixture.home.appendingPathComponent(".codex/config.toml")
+    try fixture.write(#"[plugins."github@curated"]"# + "\nenabled = true\n", at: config)
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: config.path)
+    try fixture.codexBundle("curated/github/1")
+    try fixture.declare(
+      """
+      components:
+        - kind: mcpServer
+          name: service
+          agents: [codex]
+          transport:
+            kind: stdio
+            executable: fixture-mcp
+            environment: {TOKEN: {secret: token}}
+        - {kind: hostPlugin, name: github, pluginId: github@curated, enabled: false, agents: [codex]}
+      """, scope: .user)
+    let provider = NativeBindings()
+    _ = try UpdateOperations.withPreparedUpdate(
+      scope: .user, environment: fixture.environment, bindingProvider: provider
+    ) { try $0.apply() }
+    let before = try Data(contentsOf: config)
+    #expect(String(decoding: before, as: UTF8.self).contains(provider.secret))
+    let preview = try HostPluginExecutor.preview(scope: .user, environment: fixture.environment)
+    #expect(preview.first?.status.drift == .unsupported)
+    #expect(preview.first?.configurationChanges.isEmpty == true)
+    let runner = RecordingHostRunner { _, _ in .failed }
+    let result = try await HostPluginExecutor.sync(
+      scope: .user, apply: true, environment: fixture.environment, runner: runner)
+    #expect(result.first?.outcome == .unsupported)
+    #expect(result.first?.diagnostic?.contains("private MCP materialization") == true)
+    #expect(await runner.calls.isEmpty)
+    #expect(try Data(contentsOf: config) == before)
+    let inspection = try UpdateOperations.inspect(scope: .user, environment: fixture.environment)
+    #expect(inspection.deployments.first?.privateMaterialization == true)
+    #expect(inspection.deployments.first?.status == .current)
+  }
+}

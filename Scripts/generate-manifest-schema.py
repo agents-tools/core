@@ -93,11 +93,15 @@ def emit(value, definitions, *, root=False):
             bounds += ', maximum: ' + integer(value['maximum'], 'maximum')
         return '.integer(' + bounds + ')'
     if kind == 'array':
-        allow({'type', 'items', 'maxItems'})
+        allow({'type', 'items', 'minItems', 'maxItems'})
         if 'items' not in value:
             raise ValueError('arrays require an item shape')
+        minimum = integer(value['minItems'], 'minItems', 0) if 'minItems' in value else None
         maximum = integer(value['maxItems'], 'maxItems', 0) if 'maxItems' in value else 'nil'
-        return '.array(' + emit(value['items'], definitions) + ', maximum: ' + maximum + ')'
+        if minimum is not None and maximum != 'nil' and int(minimum) > int(maximum):
+            raise ValueError('minItems cannot exceed maxItems')
+        bounds = (', minimum: ' + minimum if minimum is not None else '') + ', maximum: ' + maximum
+        return '.array(' + emit(value['items'], definitions) + bounds + ')'
     if kind == 'object':
         allow({'type', 'properties', 'required', 'additionalProperties', 'maxProperties'})
         maximum = integer(value['maxProperties'], 'maxProperties', 0) if 'maxProperties' in value else 'nil'
@@ -135,7 +139,14 @@ def describe(value):
     kind = value['type']
     if kind == 'array':
         shape = 'sequence of ' + describe(value['items'])
-        return shape + (f" (at most {value['maxItems']} items)" if 'maxItems' in value else '')
+        minimum = value.get('minItems')
+        maximum = value.get('maxItems')
+        if minimum is not None and maximum is not None:
+            return shape + (f" (exactly {minimum} {'item' if minimum == 1 else 'items'})" if minimum == maximum
+                            else f" ({minimum} to {maximum} items)")
+        if minimum is not None:
+            return shape + f" (at least {minimum} items)"
+        return shape + (f" (at most {maximum} items)" if maximum is not None else '')
     if kind == 'object':
         shape = ('name → ' + describe(value['additionalProperties'])
                  if isinstance(value['additionalProperties'], dict) else 'mapping')

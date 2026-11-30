@@ -264,6 +264,12 @@ if arguments[2].hasPrefix("acquisition-") {
 } else if arguments[2] == "watch-recover" {
   do { try store.withLock(checkpoint: { try stop($0) }, {}) } catch CoreError.transactionRecovered {
   }
+} else if arguments[2] == "host-toggle-publication" {
+  try HostPluginConfigurationRoute.codex.edit(
+    store: store, maximumFileBytes: 4096, checkpoint: { try stop($0) },
+    transform: { before in
+      (before ?? Data()) + Data("[plugins.'demo@test']\nenabled = false\n".utf8)
+    })
 } else if arguments[2] == "legacy-codex-publication" {
   var environment = store.environment
   environment.environment["CODEX_HOME"] = root.appendingPathComponent("codex-override").path

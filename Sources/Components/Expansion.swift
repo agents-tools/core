@@ -550,7 +550,9 @@ final class Expansion {
         condition: effective,
         recipients: effective.recipients(
           requested: overrides[name]?.agents ?? selection.agents
-            ?? context.declaration.defaultAgents,
+            ?? (pluginFrame?.input.format == "native/agentPluginV1@1"
+              ? pluginFrame?.recipients.sorted { $0.rawValue < $1.rawValue } : nil)
+              ?? context.declaration.defaultAgents,
           scope: linking.store.scope, platform: linking.platform), chatGPT: false,
         resources: [resource], chain: chain, position: position,
         dependencies: dependencies + [view.snapshot])

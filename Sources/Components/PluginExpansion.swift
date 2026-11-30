@@ -258,12 +258,19 @@ enum PluginManifestSelection {
     in view: SourceSnapshot, container: String
   ) throws -> [(SourceImportProfile, String)] {
     func path(_ suffix: String) -> String { container == "." ? suffix : container + "/" + suffix }
-    func document(_ relative: String) throws -> NativeDocument? {
-      guard let bytes = try FileSystem.readUnlessDenied(at: view.resource(relative)) else {
+    let limits = SourceImportLimits()
+    let budget = try NativeImportBudget(limits)
+    func document(_ relative: String, ignoringMalformed: Bool = false) throws -> NativeDocument? {
+      guard let bytes = try ImportInput.optionalBytes(in: view, document: relative, limits: limits)
+      else {
         return nil
       }
-      return try NativeDocument(
-        bytes: bytes, format: .json, budget: NativeImportBudget(.init()).parser)
+      try budget.document(bytes, path: relative)
+      do {
+        return try NativeDocument(bytes: bytes, format: .json, budget: budget.parser)
+      } catch NativeDocumentError.invalidDocument where ignoringMalformed {
+        return nil
+      }
     }
     let claude = path(".claude-plugin/plugin.json")
     let portable = path("plugin.json")
@@ -278,7 +285,7 @@ enum PluginManifestSelection {
         entries.append((profile, relative))
       }
     }
-    if let root = try? document(portable),
+    if let root = try document(portable, ignoringMalformed: true),
       try root.read(.init(keys: ["$schema"]))?.value == .string(AgentPluginManifest.schema)
     {
       if entries.contains(where: { $0.0 == .claudePluginV1 }) {

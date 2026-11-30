@@ -312,3 +312,355 @@ final class HostPluginFixture: Sendable {
       at: path.appendingPathComponent("SKILL.md"))
   }
 }
+
+extension HostPluginExecutorTests {
+  @Test func projectCodexSymlinkCannotToggleUserSettings() async throws {
+    let fixture = try HostPluginFixture()
+    try fixture.declare(
+      """
+      components:
+        - {kind: hostPlugin, name: github, pluginId: github@curated, enabled: false, agents: [codex]}
+      """)
+    let userConfig = fixture.home.appendingPathComponent(".codex/config.toml")
+    try fixture.write(#"[plugins."github@curated"]"# + "\nenabled = true\n", at: userConfig)
+    try fixture.codexBundle("curated/github/1")
+    try FileManager.default.createSymbolicLink(
+      at: fixture.project.appendingPathComponent(".codex"),
+      withDestinationURL: userConfig.deletingLastPathComponent())
+    let before = try Data(contentsOf: userConfig)
+    let preview = try HostPluginExecutor.preview(environment: fixture.environment)
+    #expect(preview.first?.status.drift == .unsupported)
+    #expect(preview.first?.configurationChanges.isEmpty == true)
+    let runner = RecordingHostRunner { _, _ in .failed }
+    let result = try await HostPluginExecutor.sync(
+      apply: true, environment: fixture.environment, runner: runner)
+    #expect(result.first?.outcome == .unsupported)
+    #expect(result.first?.diagnostic?.contains("project authority") == true)
+    #expect(await runner.calls.isEmpty)
+    #expect(try Data(contentsOf: userConfig) == before)
+  }
+
+  @Test(arguments: [AgentID.codex, .claudeCode])
+  func rejectsForeignMarketplaceAndUsesVerifiedBundleOrigin(_ agent: AgentID) async throws {
+    let fixture = try HostPluginFixture()
+    try fixture.declare(
+      """
+      sources: {pack: {path: ./pack}}
+      components:
+        - {kind: hostPlugin, name: review, source: pack, path: review, agents: [\(agent.rawValue)]}
+      """)
+    let pack = fixture.project.appendingPathComponent("pack")
+    let foreign = fixture.project.appendingPathComponent("unrelated")
+    try FileManager.default.createDirectory(at: foreign, withIntermediateDirectories: true)
+    try fixture.write(
+      #"{"name":"work","plugins":[{"name":"review","source":"./review"}]}"#,
+      at: pack.appendingPathComponent(
+        agent == .codex ? ".agents/plugins/marketplace.json" : ".claude-plugin/marketplace.json"))
+    try fixture.write(
+      #"{"name":"review"}"#, at: pack.appendingPathComponent("review/plugin.json"))
+    let registration = fixture.home.appendingPathComponent(
+      agent == .codex ? ".codex/config.toml" : ".claude/plugins/known_marketplaces.json")
+    func registrationText(_ path: URL) -> String {
+      agent == .codex
+        ? "[marketplaces.work]\nsource_type = 'local'\nsource = '\(path.path)'\n"
+        : #"{"work":{"source":{"source":"directory","path":"\#(path.path)"}}}"#
+    }
+    let foreignRegistration = registrationText(foreign)
+    try fixture.write(foreignRegistration, at: registration)
+    let runner = RecordingHostRunner { _, _ in .failed }
+    let result = try await HostPluginExecutor.sync(
+      apply: true, environment: fixture.environment, runner: runner)
+    #expect(result.first?.outcome == .unsupported)
+    #expect(result.first?.diagnostic?.contains("provenance") == true)
+    #expect(await runner.calls.isEmpty)
+
+    let alias = fixture.project.appendingPathComponent("same-producer")
+    try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: pack)
+    try fixture.write(registrationText(alias), at: registration)
+    let preview = try HostPluginExecutor.preview(environment: fixture.environment)
+    let host = agent == .codex ? "codex" : "claude"
+    #expect(preview.first?.status.drift == .missing)
+    #expect(
+      preview.first?.commands.first?.prefix(3) == [
+        host, "plugin", agent == .codex ? "add" : "install",
+      ])
+
+    try FileManager.default.removeItem(at: registration)
+    let add = [host, "plugin", "marketplace", "add", pack.path]
+    let registrationRunner = RecordingHostRunner { argv, _ in
+      guard argv == add else { return .failed }
+      do {
+        try fixture.write(foreignRegistration, at: registration)
+        return .success
+      } catch { return .failed }
+    }
+    let readback = try await HostPluginExecutor.sync(
+      apply: true, environment: fixture.environment, runner: registrationRunner)
+    #expect(readback.first?.outcome == .unsupported)
+    #expect(await registrationRunner.calls == [add])
+  }
+
+  @Test func claudeDetectsForeignMarketplaceDeclaredInProjectSettings() async throws {
+    let fixture = try HostPluginFixture()
+    try fixture.declare(
+      """
+      components:
+        - {kind: hostPlugin, name: review, pluginId: review@work, marketplace: https://github.com/team/work.git, agents: [claude-code]}
+      """, scope: .user)
+    try fixture.write(
+      #"{"work":{"source":{"source":"github","repo":"team/work"}}}"#,
+      at: fixture.home.appendingPathComponent(".claude/plugins/known_marketplaces.json"))
+    try fixture.write(
+      #"{"extraKnownMarketplaces":{"work":{"source":{"source":"github","repo":"other/work"}}}}"#,
+      at: fixture.project.appendingPathComponent(".claude/settings.json"))
+    let runner = RecordingHostRunner { _, _ in .failed }
+    let result = try await HostPluginExecutor.sync(
+      scope: .user, apply: true, environment: fixture.environment, runner: runner)
+    #expect(result.first?.outcome == .unsupported)
+    #expect(result.first?.diagnostic?.contains("provenance") == true)
+    #expect(await runner.calls.isEmpty)
+  }
+
+  @Test(arguments: [false, true])
+  func codexDetectsForeignDiscoveredMarketplaceDuringUserSync(_ personal: Bool) async throws {
+    let fixture = try HostPluginFixture()
+    let bundle = fixture.project.appendingPathComponent("pack/review")
+    let catalog = #"{"name":"work","plugins":[{"name":"review","source":"./review"}]}"#
+    try fixture.write(
+      catalog, at: fixture.project.appendingPathComponent("pack/.agents/plugins/marketplace.json"))
+    try fixture.write(#"{"name":"review"}"#, at: bundle.appendingPathComponent("plugin.json"))
+    let root = personal ? fixture.home : fixture.project
+    try fixture.write(catalog, at: root.appendingPathComponent(".agents/plugins/marketplace.json"))
+    try fixture.declare(
+      """
+      sources: {pack: {path: "\(bundle.deletingLastPathComponent().path)"}}
+      components:
+        - {kind: hostPlugin, name: review, source: pack, path: review, agents: [codex]}
+      """, scope: .user)
+
+    let runner = RecordingHostRunner { _, _ in .failed }
+    let result = try await HostPluginExecutor.sync(
+      scope: .user, apply: true, environment: fixture.environment, runner: runner)
+    #expect(result.first?.outcome == .unsupported)
+    #expect(result.first?.diagnostic?.contains("provenance") == true)
+    #expect(await runner.calls.isEmpty)
+  }
+
+  @Test func antigravityProjectBundleRequiresTheDeclaredPhysicalPath() async throws {
+    let fixture = try HostPluginFixture()
+    try fixture.declare(
+      """
+      components:
+        - {kind: hostPlugin, name: review, source: ".", path: wanted/review, agents: [antigravity]}
+      """)
+    let wanted = fixture.project.appendingPathComponent("wanted/review")
+    let wrong = fixture.project.appendingPathComponent("wrong/review")
+    for bundle in [wanted, wrong] {
+      try fixture.write(#"{"name":"review"}"#, at: bundle.appendingPathComponent("plugin.json"))
+    }
+    let registry = fixture.project.appendingPathComponent(".agents/plugins.json")
+    let foreign = #"{"entries":[{"path":"wrong/review"}]}"#
+    try fixture.write(foreign, at: registry)
+    let runner = RecordingHostRunner { _, _ in .failed }
+    let blocked = try await HostPluginExecutor.sync(
+      apply: true, environment: fixture.environment, runner: runner)
+    #expect(blocked.first?.outcome == .unsupported)
+    #expect(try String(contentsOf: registry, encoding: .utf8) == foreign)
+
+    let alias = fixture.project.appendingPathComponent("alias")
+    try FileManager.default.createDirectory(at: alias, withIntermediateDirectories: true)
+    try FileManager.default.createSymbolicLink(
+      at: alias.appendingPathComponent("review"), withDestinationURL: wanted)
+    try fixture.write(#"{"entries":[{"path":"alias/review"}]}"#, at: registry)
+    let verified = try await HostPluginExecutor.sync(
+      apply: true, environment: fixture.environment, runner: runner)
+    #expect(verified.first?.outcome == .unchanged)
+    #expect(await runner.calls.isEmpty)
+  }
+
+  @Test func resolvesActiveLocalExportedHostPlugins() throws {
+    let fixture = try HostPluginFixture()
+    try fixture.declare(
+      """
+      sources: {pack: {path: ./pack}}
+      uses:
+        - {group: active, source: pack}
+        - {group: inactive, source: pack, condition: {scopes: [user]}}
+      """)
+    try fixture.write(
+      """
+      version: 1
+      exports: [active, inactive]
+      groups:
+        active:
+          components:
+            - {kind: hostPlugin, name: local-review, source: ".", path: review, agents: [antigravity]}
+        inactive:
+          components:
+            - {kind: hostPlugin, name: inactive-review, pluginId: inactive, agents: [antigravity]}
+      """,
+      at: fixture.project.appendingPathComponent("pack/.agent/agents.yaml"))
+    try fixture.write(
+      #"{"name":"review"}"#, at: fixture.project.appendingPathComponent("pack/review/plugin.json"))
+    let preview = try HostPluginExecutor.preview(
+      agents: [.antigravity], environment: fixture.environment)
+    #expect(preview.map(\.status.name) == ["local-review"])
+    #expect(preview.first?.configurationChanges.first?.after == .appendPath("pack/review"))
+    #expect(
+      try HostPluginExecutor.preview(
+        agents: [.codex], environment: fixture.environment
+      ).isEmpty)
+  }
+
+  @Test func unavailableActiveExportIsReportedWithoutRunningCommands() async throws {
+    let fixture = try HostPluginFixture()
+    try fixture.declare(
+      """
+      sources: {remote: {url: https://example.invalid/pack.git}}
+      uses: [{source: remote, group: exported, condition: {agents: [codex]}}]
+      """)
+    let runner = RecordingHostRunner { _, _ in .failed }
+    let result = try await HostPluginExecutor.sync(
+      apply: true, environment: fixture.environment, runner: runner)
+    #expect(result.map(\.status.name) == ["remote:exported"])
+    #expect(result.first?.status.pluginId == nil)
+    #expect(result.first?.status.desiredEnabled == nil)
+    #expect(result.first?.outcome == .unsupported)
+    #expect(await runner.calls.isEmpty)
+  }
+
+  @Test func conflictingDeclarationsAreRejectedBeforeHostMutation() async throws {
+    let fixture = try HostPluginFixture()
+    try fixture.declare(
+      """
+      components:
+        - {kind: hostPlugin, name: first, pluginId: review@work, agents: [claude-code]}
+        - {kind: hostPlugin, name: second, pluginId: review@work, agents: [claude-code], enabled: false, claudeScope: project}
+      """)
+    let before = try FileHash.folderHash(fixture.root)
+    let runner = RecordingHostRunner { _, _ in .failed }
+    let result = try await HostPluginExecutor.sync(
+      apply: true, environment: fixture.environment, runner: runner)
+    #expect(result.map(\.outcome) == [.unsupported, .unsupported])
+    #expect(result.allSatisfy { $0.diagnostic?.contains("conflicting enabled states") == true })
+    #expect(await runner.calls.isEmpty)
+    #expect(try FileHash.folderHash(fixture.root) == before)
+  }
+
+  @Test func antigravityDisabledSourceDoesNotWriteProjectRegistry() async throws {
+    let fixture = try HostPluginFixture()
+    try fixture.declare(
+      """
+      components:
+        - {kind: hostPlugin, name: review, source: ".", path: bundles/review, agents: [antigravity]}
+      """)
+    try fixture.write(
+      #"{"name":"review","disabled":true}"#,
+      at: fixture.project.appendingPathComponent("bundles/review/plugin.json"))
+    let runner = RecordingHostRunner { _, _ in .failed }
+    let preview = try HostPluginExecutor.preview(environment: fixture.environment)
+    #expect(preview.first?.status.drift == .unsupported)
+    #expect(preview.first?.configurationChanges.isEmpty == true)
+    let result = try await HostPluginExecutor.sync(
+      apply: true, environment: fixture.environment, runner: runner)
+    #expect(result.first?.outcome == .unsupported)
+    #expect(await runner.calls.isEmpty)
+    #expect(
+      !FileManager.default.fileExists(
+        atPath: fixture.project.appendingPathComponent(".agents/plugins.json").path))
+  }
+
+  @Test func antigravityProjectShadowOfDisabledGlobalPluginAgreesWithDoctor() async throws {
+    let fixture = try HostPluginFixture()
+    try fixture.declare(
+      """
+      components:
+        - {kind: hostPlugin, name: review, source: ".", path: .agents/plugins/review, agents: [antigravity]}
+      """)
+    let local = fixture.project.appendingPathComponent(".agents/plugins/review")
+    try fixture.write(#"{"name":"local"}"#, at: local.appendingPathComponent("plugin.json"))
+    try fixture.skill(
+      path: local.appendingPathComponent("skills/check"), name: "check", description: "Local")
+    try fixture.write(
+      #"{"name":"global","disabled":true}"#,
+      at: fixture.home.appendingPathComponent(".gemini/config/plugins/review/plugin.json"))
+    let runner = RecordingHostRunner { _, _ in .failed }
+    let result = try await HostPluginExecutor.sync(
+      apply: true, environment: fixture.environment, runner: runner)
+    let report = try SkillGovernance.inspect(
+      agents: [.antigravity], environment: fixture.environment)
+    #expect(result.first?.outcome == .unsupported)
+    #expect(result.first?.status == report.hostPlugins.first)
+    #expect(result.first?.status.effectiveEnabled == false)
+    #expect(report.skillBudgets == nil)
+    #expect(await runner.calls.isEmpty)
+  }
+
+  @Test func cancellationRetainsCompletedResultsAndReconcilesTheInFlightCommand() async throws {
+    let fixture = try HostPluginFixture()
+    try fixture.declare(
+      """
+      components:
+        - {kind: hostPlugin, name: first, pluginId: existing@work, agents: [claude-code]}
+        - {kind: hostPlugin, name: running, pluginId: second@work, agents: [codex]}
+        - {kind: hostPlugin, name: unstarted, pluginId: third@work, agents: [codex]}
+      """, scope: .user)
+    let first = fixture.home.appendingPathComponent(".claude/plugins/cache/existing")
+    try fixture.write(
+      #"{"name":"existing"}"#, at: first.appendingPathComponent(".claude-plugin/plugin.json"))
+    try fixture.write(
+      #"{"plugins":{"existing@work":[{"scope":"user","installPath":"\#(first.path)"}]}}"#,
+      at: fixture.home.appendingPathComponent(".claude/plugins/installed_plugins.json"))
+    let runner = CancellationHostRunner(fixture: fixture)
+    let task = Task {
+      try await HostPluginExecutor.sync(
+        scope: .user, apply: true, environment: fixture.environment, runner: runner)
+    }
+    await runner.waitForCommand()
+    task.cancel()
+    await runner.finishCommand()
+    let result = try await task.value
+    #expect(result.map(\.status.name) == ["first", "running"])
+    #expect(result.map(\.outcome) == [.unchanged, .failed])
+    #expect(result.last?.status.installed == true)
+    #expect(result.last?.diagnostic?.contains("cancelled") == true)
+    #expect(await runner.calls == [["codex", "plugin", "add", "second@work", "--json"]])
+  }
+}
+
+private actor CancellationHostRunner: HostPluginCommandRunner {
+  let fixture: HostPluginFixture
+  private(set) var calls: [[String]] = []
+  private var started: CheckedContinuation<Void, Never>?
+  private var release: CheckedContinuation<Void, Never>?
+
+  init(fixture: HostPluginFixture) { self.fixture = fixture }
+
+  func waitForCommand() async {
+    guard calls.isEmpty else { return }
+    await withCheckedContinuation { started = $0 }
+  }
+
+  func finishCommand() {
+    release?.resume()
+    release = nil
+  }
+
+  func run(argv: [String], environment: RuntimeEnvironment) async -> HostPluginCommandResult {
+    calls.append(argv)
+    if calls.count == 1 {
+      await withCheckedContinuation {
+        release = $0
+        started?.resume()
+        started = nil
+      }
+    }
+    do {
+      try fixture.codexBundle("work/second/1")
+      try fixture.write(
+        #"[plugins."second@work"]"# + "\nenabled = true\n",
+        at: fixture.home.appendingPathComponent(".codex/config.toml"))
+      return .success
+    } catch { return .failed }
+  }
+}

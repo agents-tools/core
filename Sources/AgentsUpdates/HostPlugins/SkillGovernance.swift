@@ -159,7 +159,10 @@ public enum SkillGovernance {
     let opaqueClaudeRoot: Bool
 
     func name(for agent: AgentID) -> String {
-      agent == .antigravity ? namespace + ":" + content.skill.name : content.skill.name
+      if agent == .antigravity || agent == .claudeCode {
+        return namespace + ":" + content.skill.name
+      }
+      return content.skill.name
     }
   }
 

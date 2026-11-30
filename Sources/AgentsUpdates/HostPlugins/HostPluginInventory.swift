@@ -10,17 +10,20 @@ struct ObservedHostPlugin {
   var effective: Bool?
   var locations: [URL] = []
   var globalDisabled = false
-  var projectRegistered = false
+  var projectBundle: URL?
   var manifestDisabled = false
 }
 
 struct HostPluginInventory {
   var plugins: [String: ObservedHostPlugin] = [:]
-  var marketplaces: Set<String> = []
+  /// A record with an unknown origin still reserves the host's marketplace name.
+  var marketplaces: [String: [String?]] = [:]
+  var declaredMarketplaces: [String: [String?]] = [:]
   var exclusions: [String] = []
+  var inheritedExclusions: Set<String> = []
 }
 
-struct HostPluginLocations {
+struct HostPluginLocations: Sendable {
   let environment: RuntimeEnvironment
   var project: URL { environment.projectDirectory }
   var codexUser: URL {
@@ -47,26 +50,41 @@ struct HostPluginLocations {
     }
   }
 
-  func inventory(agent: AgentID, scope: InstallScope, claudeScope: ClaudePluginScope? = nil)
-    throws -> HostPluginInventory
-  {
+  func inventory(
+    agent: AgentID, scope: InstallScope, claudeScope: ClaudePluginScope? = nil,
+    verifyMarketplace: Bool = false
+  ) throws -> HostPluginInventory {
     switch agent {
-    case .codex: return try codex(scope)
+    case .codex: return try codex(scope, verifyMarketplace: verifyMarketplace)
     case .claudeCode:
-      return try claude(claudeScope ?? (scope == .user ? .user : .project), scope: scope)
+      return try claude(
+        claudeScope ?? (scope == .user ? .user : .project), scope: scope,
+        verifyMarketplace: verifyMarketplace)
     case .antigravity: return try antigravity(scope)
     default: return .init()
     }
   }
 
-  private func codex(_ scope: InstallScope) throws -> HostPluginInventory {
+  private func codex(_ scope: InstallScope, verifyMarketplace: Bool) throws -> HostPluginInventory {
     let user = try HostPluginDocuments.read(codexConfig(.user), format: .toml)
+    // The install command runs from the project even when its requested settings scope is user.
     let local =
-      scope == .project
+      scope == .project || verifyMarketplace
       ? try HostPluginDocuments.read(codexConfig(.project), format: .toml) : nil
     let globalEntries = try HostPluginDocuments.fields(user?.hostValue(["plugins"]))
-    let localEntries = try HostPluginDocuments.fields(local?.hostValue(["plugins"]))
-    let marketplaceEntries = try HostPluginDocuments.fields(user?.hostValue(["marketplaces"]))
+    let localEntries = try HostPluginDocuments.fields(
+      scope == .project ? local?.hostValue(["plugins"]) : nil)
+    var result = HostPluginInventory()
+    for document in [user, local] {
+      let registrations = try HostPluginDocuments.fields(document?.hostValue(["marketplaces"]))
+      for (name, value) in registrations {
+        let fields = try HostPluginDocuments.fields(value)
+        let type = fields["source_type"]?.hostString
+        let origin = fields["source"]?.hostString
+        result.marketplaces[name, default: []].append(
+          (type == "local" || type == "git") && fields["ref_name"] == nil ? origin : nil)
+      }
+    }
     var cache: [String: URL] = [:]
     let cacheRoot = codexUser.appendingPathComponent("plugins/cache")
     for marketplace in try HostPluginDocuments.directory(cacheRoot)
@@ -82,16 +100,20 @@ struct HostPluginLocations {
         }
       }
     }
+    let catalogPath = ".agents/plugins/marketplace.json"
+    let personal = try HostMarketplace.read(at: environment.homeDirectory, manifest: catalogPath)
+    let workspace =
+      scope == .project || verifyMarketplace
+      ? try HostMarketplace.read(at: project, manifest: catalogPath) : nil
+    for catalog in [personal, workspace].compactMap({ $0 }) {
+      result.marketplaces[catalog.name, default: []].append(catalog.root.path)
+    }
     var catalogBundles: [String: URL] = [:]
-    if scope == .project,
-      let catalog = try HostMarketplace.read(
-        at: project, manifest: ".agents/plugins/marketplace.json")
-    {
+    if scope == .project {
       for id in localEntries.keys {
-        if let bundle = try catalog.localBundle(for: id) { catalogBundles[id] = bundle }
+        if let bundle = try workspace?.localBundle(for: id) { catalogBundles[id] = bundle }
       }
     }
-    var result = HostPluginInventory(marketplaces: Set(marketplaceEntries.keys))
     for id in Set(cache.keys).union(globalEntries.keys).union(localEntries.keys).sorted() {
       let global = try HostPluginDocuments.fields(globalEntries[id])
       let project = try HostPluginDocuments.fields(localEntries[id])
@@ -117,26 +139,35 @@ struct HostPluginLocations {
     return false
   }
 
-  private func claude(_ selection: ClaudePluginScope, scope: InstallScope) throws
-    -> HostPluginInventory
-  {
+  private func claude(
+    _ selection: ClaudePluginScope, scope: InstallScope, verifyMarketplace: Bool
+  ) throws -> HostPluginInventory {
     let registry = try HostPluginDocuments.read(
       claudeUser.appendingPathComponent("plugins/installed_plugins.json"))
     let entries = try HostPluginDocuments.fields(registry?.hostValue(["plugins"]))
-    let scopes: [ClaudePluginScope] =
-      scope == .user && selection == .user
-      ? [.user] : [.user, .project, .local]
+    let levels: [ClaudePluginScope] = [.user, .project, .local]
+    let scopes = scope == .user && selection == .user ? [.user] : levels
+    var result = HostPluginInventory()
     var settings: [ClaudePluginScope: [String: NativeValue]] = [:]
-    for level in scopes {
+    for level in verifyMarketplace ? levels : scopes {
       let document = try HostPluginDocuments.read(
         claudeSettings(level), format: .jsonc(trailingCommas: true))
-      settings[level] = try HostPluginDocuments.fields(document?.hostValue(["enabledPlugins"]))
+      if scopes.contains(level) {
+        settings[level] = try HostPluginDocuments.fields(document?.hostValue(["enabledPlugins"]))
+      }
+      if verifyMarketplace {
+        let declared = try HostPluginDocuments.fields(
+          document?.hostValue(["extraKnownMarketplaces"]))
+        for (name, value) in declared {
+          try result.declaredMarketplaces[name, default: []].append(claudeMarketplaceOrigin(value))
+        }
+      }
     }
     let market = try HostPluginDocuments.read(
       claudeUser.appendingPathComponent("plugins/known_marketplaces.json"))
-    var result = HostPluginInventory(
-      marketplaces: Set(
-        try HostPluginDocuments.fields(market?.hostValue([])).keys))
+    for (name, value) in try HostPluginDocuments.fields(market?.hostValue([])) {
+      try result.marketplaces[name, default: []].append(claudeMarketplaceOrigin(value))
+    }
     let ids = settings.values.reduce(into: Set(entries.keys)) { $0.formUnion($1.keys) }
     for id in ids.sorted() {
       let installations = try HostPluginDocuments.list(entries[id]).map {
@@ -160,52 +191,85 @@ struct HostPluginLocations {
         installations.filter { $0.0 == level }.compactMap(\.1).sorted { $0.path < $1.path }
       }.filter(Self.isDirectory)
       let explicit = try HostPluginDocuments.boolean(settings[selection]?[id])
-      let effective = try scopes.reversed().lazy.compactMap {
+      let configured = try scopes.reversed().lazy.compactMap {
         try HostPluginDocuments.boolean(settings[$0]?[id])
       }.first
       let installed =
         selected.isEmpty ? false : selected.contains { $0.1.map(Self.isDirectory) == true }
+      let manifest = try locations.first.flatMap {
+        try HostPluginDocuments.read($0.appendingPathComponent(".claude-plugin/plugin.json"))
+      }
+      let name =
+        try manifest?.hostValue(["name"])?.hostString
+        ?? String(id.split(separator: "@").first ?? Substring(id))
+      let defaultEnabled = try HostPluginDocuments.boolean(manifest?.hostValue(["defaultEnabled"]))
       result.plugins[id] = .init(
-        id: id, name: String(id.split(separator: "@").first ?? Substring(id)),
-        installed: installed, explicit: explicit,
-        effective: locations.isEmpty ? nil : (effective ?? true), locations: locations)
+        id: id, name: name, installed: installed, explicit: explicit,
+        effective: locations.isEmpty ? nil : (configured ?? defaultEnabled ?? true),
+        locations: locations)
     }
     return result
+  }
+
+  private func claudeMarketplaceOrigin(_ record: NativeValue) throws -> String? {
+    let fields = try HostPluginDocuments.fields(record)
+    let source = try HostPluginDocuments.fields(fields["source"])
+    switch source["source"]?.hostString {
+    case "directory":
+      return source["path"]?.hostString.flatMap { $0.hasPrefix("/") ? $0 : nil }
+    case "file":
+      guard let path = source["path"]?.hostString, path.hasPrefix("/") else { return nil }
+      let file = URL(fileURLWithPath: path)
+      guard file.lastPathComponent == "marketplace.json",
+        file.deletingLastPathComponent().lastPathComponent == ".claude-plugin"
+      else { return nil }
+      return file.deletingLastPathComponent().deletingLastPathComponent().path
+    case "git", "url":
+      return source["ref"] == nil ? source["url"]?.hostString : nil
+    case "github":
+      return source["ref"] == nil ? source["repo"]?.hostString : nil
+    default: return nil
+    }
   }
 
   private func antigravity(_ scope: InstallScope) throws -> HostPluginInventory {
     let config = try HostPluginDocuments.read(antigravityUser.appendingPathComponent("config.json"))
     let settings = try HostPluginDocuments.fields(config?.hostValue(["plugins"]))
-    let user = try antigravityBundles(at: antigravityUser.appendingPathComponent("plugins"))
-    var project: [String: (name: String, url: URL, disabled: Bool)] = [:]
+    var user = try antigravityBundles(at: antigravityUser.appendingPathComponent("plugins"))
+    var discovery = AntigravityDiscoveryTraversal()
+    let personal = try antigravityEntries(
+      in: antigravityUser.appendingPathComponent("plugins.json"),
+      base: antigravityUser, depth: 0, traversal: &discovery)
+    user.merge(personal.bundles) { first, _ in first }
+    var project: [String: AntigravityBundle] = [:]
     var exclusions: [String] = []
+    var inheritedExclusions = personal.exclusions
     if scope == .project {
-      let manifest = try HostPluginDocuments.read(antigravityProject)
-      exclusions = try HostPluginDocuments.strings(manifest?.hostValue(["exclude"]))
       project = try antigravityBundles(at: self.project.appendingPathComponent(".agents/plugins"))
-      var visited = Set<String>()
-      for (id, bundle) in try antigravityEntries(
-        in: antigravityProject, base: self.project, depth: 0, visited: &visited)
-      where project[id] == nil {
-        project[id] = bundle
-      }
+      let discoveries = try antigravityEntries(
+        in: antigravityProject, base: self.project, depth: 0, traversal: &discovery)
+      project.merge(discoveries.bundles) { first, _ in first }
+      exclusions = discoveries.ownExclusions
+      inheritedExclusions.formUnion(discoveries.inheritedExclusions)
     }
-    var result = HostPluginInventory(exclusions: exclusions)
+    var result = HostPluginInventory(
+      exclusions: exclusions, inheritedExclusions: inheritedExclusions)
     for id in Set(user.keys).union(project.keys).union(settings.keys).sorted() {
       let global = user[id]
       let local = project[id]
       let entry = try HostPluginDocuments.fields(settings[id])
       let toggle = try HostPluginDocuments.boolean(entry["enabled"])
-      let excluded = exclusions.contains(id)
+      let excluded = exclusions.contains(id) || inheritedExclusions.contains(id)
+      let globalDisabled = global?.disabled == true || toggle == false
       let bundle = local ?? global
       let disabled = bundle?.disabled == true
       result.plugins[id] = .init(
         id: id, name: bundle?.name ?? id, installed: bundle != nil,
         explicit: scope == .user ? toggle : (excluded ? false : nil),
-        effective: bundle == nil ? nil : !excluded && !disabled && toggle != false,
+        effective: bundle == nil ? nil : !excluded && !disabled && !globalDisabled,
         locations: bundle.map { [$0.url] } ?? [],
-        globalDisabled: global?.disabled == true || toggle == false,
-        projectRegistered: local != nil,
+        globalDisabled: globalDisabled,
+        projectBundle: local?.url,
         manifestDisabled: disabled)
     }
     return result
@@ -243,21 +307,40 @@ struct HostPluginLocations {
     return nil
   }
 
+  private struct AntigravityDiscoveries {
+    var bundles: [String: AntigravityBundle] = [:]
+    var ownExclusions: [String] = []
+    var inheritedExclusions: Set<String> = []
+    var exclusions: Set<String> { inheritedExclusions.union(ownExclusions) }
+  }
+
+  private struct AntigravityDiscoveryTraversal {
+    var active = Set<String>()
+    var read: [[String]: AntigravityDiscoveries] = [:]
+  }
+
   private func antigravityEntries(
-    in file: URL, base: URL, depth: Int, visited: inout Set<String>
-  ) throws -> [String: AntigravityBundle] {
+    in file: URL, base: URL, depth: Int, traversal: inout AntigravityDiscoveryTraversal
+  ) throws -> AntigravityDiscoveries {
     guard depth < 16 else {
       throw CoreError.invalidState("plugin discovery inheritance is too deep")
     }
-    guard visited.insert(file.resolvingSymlinksInPath().path).inserted,
-      let manifest = try HostPluginDocuments.read(file)
-    else { return [:] }
+    let filePath = file.resolvingSymlinksInPath().path
+    let key = [filePath, base.path]
+    if let cached = traversal.read[key] { return cached }
+    guard traversal.active.insert(filePath).inserted else { return .init() }
+    defer { traversal.active.remove(filePath) }
+    guard let manifest = try HostPluginDocuments.read(file) else {
+      traversal.read[key] = .init()
+      return .init()
+    }
     func resolved(_ text: String) -> URL {
       text.hasPrefix("/")
         ? URL(fileURLWithPath: text).standardizedFileURL
         : base.appendingPathComponent(text).standardizedFileURL
     }
-    var result: [String: AntigravityBundle] = [:]
+    var result = AntigravityDiscoveries(
+      ownExclusions: try HostPluginDocuments.strings(manifest.hostValue(["exclude"])))
     for key in ["entries", "inherits"] {
       for entry in try HostPluginDocuments.list(manifest.hostValue([key])) {
         let fields = try HostPluginDocuments.fields(entry)
@@ -270,21 +353,24 @@ struct HostPluginLocations {
           let parent = source.deletingLastPathComponent()
           let root =
             parent.lastPathComponent == ".agents" ? parent.deletingLastPathComponent() : parent
-          candidates = try antigravityEntries(
-            in: source, base: root, depth: depth + 1, visited: &visited)
+          let inherited = try antigravityEntries(
+            in: source, base: root, depth: depth + 1, traversal: &traversal)
+          candidates = inherited.bundles
+          result.inheritedExclusions.formUnion(inherited.exclusions)
         } else if let bundle = try antigravityBundle(at: source) {
           candidates = [source.lastPathComponent: bundle]
         } else {
           candidates = try antigravityBundles(at: source)
         }
         for (id, bundle) in candidates
-        where result[id] == nil
+        where result.bundles[id] == nil
           && (include.isEmpty || include.contains(id)) && !exclude.contains(id)
         {
-          result[id] = bundle
+          result.bundles[id] = bundle
         }
       }
     }
+    traversal.read[key] = result
     return result
   }
 }

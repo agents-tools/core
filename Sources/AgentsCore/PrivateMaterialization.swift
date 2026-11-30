@@ -101,6 +101,17 @@ extension StateStore {
     return MaterializationTarget(url: url.standardizedFileURL, path: path, scope: directory)
   }
 
+  /// A stale receipt still owns the file and must block independent settings writers.
+  func hasMaterializationReceipt(for target: MaterializationTarget) throws -> Bool {
+    if let route = try TransactionPaths(store: self).coordinationRoute(for: target.path),
+      try TransactionLockContext.current(self)?.absentRoot(for: route) != nil
+    {
+      return false
+    }
+    return try materializationReceipts(for: target.path).records.targets[
+      materializationReceiptKey(for: target.path)] != nil
+  }
+
   /// Inspects the last local generation under the caller's scope lock, without exposing bytes.
   package func materializationReceipt(for target: MaterializationTarget) throws
     -> MaterializationReceipt?

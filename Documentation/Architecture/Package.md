@@ -448,7 +448,9 @@ keys retain the adapter's complete family effects, fixed contributions, requirem
 and separate producer selection claims. The Agent Plugins 1.0 manifest schema
 identifies a portable root `plugin.json`. When a bundle also has a Claude
 manifest, components mode uses the Claude document once and validates agreement
-between the declared names. Captured content and paths remain source-
+between the declared names. Portable skills inherit the plugin declaration’s
+recipients and use standalone skill routes on hosts without a generated
+container for the selected scope. Captured content and paths remain source-
 relative; borrowed extraction URLs never escape. Empty selection yields no addition.
 Destination-bound composition, pin protection and publication remain in AgentsUpdates;
 the package catalog does not create update requests.
@@ -459,22 +461,28 @@ the package catalog does not create update requests.
 and NativeDocuments to observe host installations and report exact command
 arguments and settings changes. `sync(apply: true)` executes vendor commands
 outside scope and shared-resource locks. It observes host state after each
-command, including failures and timeouts. Codex toggles use fresh TOML bytes
-under the existing Codex config coordination routes. Antigravity project
-registration edits the workspace discovery manifest under the project lock.
-Claude Code uses host commands with its selected user, project, or local scope.
+command, including failures, timeouts, and cancellation of an in-flight
+command. Cancellation preserves completed results. Codex and Antigravity
+project settings changes use recoverable native file publication. Codex uses
+the existing config coordination routes and defers to any private MCP
+materialization receipt on the same file. Project settings edits require a
+physical destination within project authority. Claude Code uses host commands
+with its selected user, project, or local scope.
 
 The manifest's `hostPlugin` declaration takes explicit recipients and either
 a marketplace ID or one source-backed bundle. Source-backed inspection reads a
-local checkout and uses the host's catalog identity where required. Host
-installation and enablement are reconciled with the vendor's records.
+local checkout, including active exported groups from local producers, and
+verifies the host marketplace origin or registered project bundle path before
+reconciling an existing registration. Conflicting enablement declarations for
+one host, scope and plugin ID are surfaced before execution.
 The combined update graph continues to freeze and replay `kind: plugin`
 through its existing resource and transaction path.
 
 `SkillGovernance.inspect` compares declared host plugin state with observed
 installation and enablement, and checks the merged project and user scan roots
 against effectively enabled plugin skills. Collisions report parsed names and
-physical file identity. Its advisory budgets estimate the UTF-8 bytes of
+physical file identity, with host-visible plugin namespaces for Antigravity and
+Claude Code. Its advisory budgets estimate the UTF-8 bytes of
 deduplicated names and descriptions, excluding per-skill framing and host
 built-ins. The default advisory threshold is 8,000. Claude Code can supply a
 threshold through `SLASH_COMMAND_TOOL_CHAR_BUDGET`. The optional budgets are
