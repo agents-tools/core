@@ -178,8 +178,8 @@ continue to use `CoreError.commandFailed`; process launch errors retain their
 underlying platform error.
 
 `OwnedDuplexProcess` takes explicit argv, cwd, environment and PATH. Its CPlatform
-spawn closes nonstandard child descriptors and creates a separate process group;
-it never inherits transaction locks. The owner closes stdin, waits a finite grace,
+spawn closes nonstandard child descriptors except explicitly inherited descriptors
+and creates a separate process group; it never inherits transaction locks. The owner closes stdin, waits a finite grace,
 signals TERM/KILL while the unreaped leader reserves its identity, and confirms
 reap with nonblocking waits. It refuses auto-reaping SIGCHLD configurations and
 reports ownership loss or unconfirmed cleanup. Darwin inspects only the reserved
