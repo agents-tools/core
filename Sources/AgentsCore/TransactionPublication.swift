@@ -48,15 +48,18 @@ extension TransactionSession {
     let entry = journal.entries[index]
     let parent = parents[index]
     let container = try self.container(entry.container)
-    if let preimage = entry.preimage { try parent.synchronize(entry.name, as: preimage) }
+    if let preimage = entry.preimage {
+      try parent.synchronize(entry.name, as: preimage, streaming: entry.streamingPreimage)
+    }
     try emit(.stage(index, .preimageSynced))
     let staging = TransactionSlot.staging(for: entry)
     var staged: FileSnapshot?
+    var workIdentity: FileObjectIdentity?
     if source != nil || entry.security.replacement == .privateMaterialization {
       let sealed = try construct(
         source, expectation: expectation, named: staging.name(index), index: index,
         container: container, parent: parent, privateData: privateData, privateTree: privateTree,
-        previousReceipt: previousReceipt)
+        previousReceipt: previousReceipt, workIdentity: &workIdentity)
       try emit(.stage(index, .constructed))
       let capture = try FileSnapshot.capture(staging.name(index), from: container)
       try verify(source, sealed, capture: capture)
@@ -64,6 +67,7 @@ extension TransactionSession {
         throw conflict(index, "missing constructed object")
       }
       staged = snapshot
+      stagedSizes[index] = capture.size
       if entry.security.replacement == .privateMaterialization {
         journal.entries[index].security.stagedAccess = try container.requirePrivateAccess(
           staging.name(index))
@@ -72,6 +76,9 @@ extension TransactionSession {
       }
     } else {
       try emit(.stage(index, .constructed))
+    }
+    if let workIdentity {
+      try container.remove(TransactionSlot.work.name(index), identity: workIdentity)
     }
     for slot in TransactionSlot.objectSlots where entry.action == .delete || slot != staging {
       guard try container.info(slot.name(index)) == nil else {
@@ -88,7 +95,7 @@ extension TransactionSession {
     _ source: FileTransaction.Source?, expectation: FileTransaction.Expectation,
     named name: String, index: Int, container: DirectoryHandle, parent: DirectoryHandle,
     privateData: (() throws -> PrivateMaterializationResult)?, privateTree: PrivateTree?,
-    previousReceipt: MaterializationReceipts.Record?
+    previousReceipt: MaterializationReceipts.Record?, workIdentity: inout FileObjectIdentity?
   ) throws -> FileTransaction.Expectation {
     let entry = journal.entries[index]
     var expectation = expectation
@@ -155,7 +162,8 @@ extension TransactionSession {
       try copy(url, named: name, index: index, container: container)
     case .prepared(let produce):
       let work = TransactionSlot.work.name(index)
-      try container.makeDirectory(work, syncParent: false)
+      let directory = try container.makeDirectory(work, syncParent: false)
+      workIdentity = try directory.objectIdentity
       try emit(.stage(index, .workCreated))
       let root = container.url.appendingPathComponent(work)
       let url = try produce(root)
@@ -246,6 +254,7 @@ extension TransactionSession {
     }
     // A stale preparation cancels from ready; rechecking after the intent narrows the race.
     try requirePreimage(index)
+    if entry.progress == .skipped { return }
     try advance(index, to: .publishing)
     try requirePreimage(index)
     try emit(.publication(index, .validated))
@@ -281,8 +290,8 @@ extension TransactionSession {
       try entry.security.validateObject(preimage, named: entry.name, in: parents[index])
     }
     guard
-      try FileSnapshot.read(journal.entries[index].name, from: parents[index])
-        == journal.entries[index].preimage
+      try FileSnapshot.read(entry.name, from: parents[index], streaming: entry.streamingPreimage)
+        == entry.preimage
     else {
       throw conflict(index, "preparation is stale; prepare again")
     }

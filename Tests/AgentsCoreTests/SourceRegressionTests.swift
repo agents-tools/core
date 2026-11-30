@@ -163,16 +163,19 @@ struct SourceRegressionTests {
     let source = SourceDeclaration(
       kind: .local, location: repo.path, requirement: .branch("master"))
     let first = try cache.resolve(source)
-    let tree = try cache.materialize(
-      sourceID: source.identity(environment: environment), source: LockedSource(kind: .local),
-      revision: first.revision)
     try Data("B".utf8).write(to: repo.appendingPathComponent("content"))
     try ProcessRunner.run(
       "/usr/bin/env", arguments: ["git", "-C", repo.path, "commit", "-am", "B"])
     let second = try cache.resolve(source)
     #expect(second.revision == (try gitHead(repo)))
     #expect(second.revision != first.revision)
-    #expect(try String(contentsOf: tree.appendingPathComponent("content"), encoding: .utf8) == "A")
+    try cache.withSnapshot(
+      sourceID: source.identity(environment: environment), source: .init(kind: .local),
+      revision: first.revision
+    ) { tree throws in
+      #expect(
+        try String(contentsOf: tree.appendingPathComponent("content"), encoding: .utf8) == "A")
+    }
   }
 
   @Test(arguments: [
@@ -199,11 +202,13 @@ struct SourceRegressionTests {
       kind: .local, location: root.appendingPathComponent("repo").path, requirement: requirement)
     let pin = try cache.resolve(source)
     #expect(pin.version == expected)
-    let tree = try cache.materialize(
+    try cache.withSnapshot(
       sourceID: source.identity(environment: cache.store.environment),
-      source: LockedSource(kind: .local), revision: pin.revision)
-    #expect(
-      try String(contentsOf: tree.appendingPathComponent("content"), encoding: .utf8) == expected)
+      source: .init(kind: .local), revision: pin.revision
+    ) { tree throws in
+      #expect(
+        try String(contentsOf: tree.appendingPathComponent("content"), encoding: .utf8) == expected)
+    }
   }
 
   @Test(arguments: ["1.0.0-alpha.1", "1.5.0-alpha.1", "2.0.0-alpha.1"])

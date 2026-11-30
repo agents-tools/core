@@ -15,6 +15,10 @@ public struct StateStore: Sendable {
       ? environment.projectDirectory.appendingPathComponent(".agent")
       : environment.homeDirectory.appendingPathComponent(".agents")
   }
+  var physicalDirectory: URL {
+    let base = scope == .project ? environment.projectDirectory : environment.homeDirectory
+    return base.resolvingSymlinksInPath().appendingPathComponent(directory.lastPathComponent)
+  }
   public var declarationURL: URL { directory.appendingPathComponent(Self.declarationFileName) }
   public var resolvedURL: URL { directory.appendingPathComponent(Self.resolvedFileName) }
   public var watchURL: URL { directory.appendingPathComponent(Self.watchFileName) }
@@ -120,9 +124,6 @@ public struct StateStore: Sendable {
       _ = try readLedger()
       _ = try readWatch()
     }
-    let base = scope == .project ? environment.projectDirectory : environment.homeDirectory
-    let physicalDirectory = base.resolvingSymlinksInPath().appendingPathComponent(
-      directory.lastPathComponent)
     func locked(_ body: (Int32) throws -> T) throws -> T {
       if let context = TransactionLockContext.current(self),
         let root = context.projectRootDirectory

@@ -243,7 +243,7 @@ static int copy_xattrs(int source, int destination, const char *sourceLink,
 }
 #endif
 
-int platform_copy_metadata(int source, int destination, mode_t mode) {
+int platform_copy_metadata(int source, int destination, mode_t mode, bool durable) {
 #if defined(__APPLE__)
   if (fcopyfile(source, destination, NULL, COPYFILE_METADATA) < 0) return -1;
 #else
@@ -256,11 +256,11 @@ int platform_copy_metadata(int source, int destination, mode_t mode) {
   if (futimens(destination, times) < 0) return -1;
 #endif
   if (fchmod(destination, mode & 07777) < 0) return -1;
-  return platform_sync(destination);
+  return durable ? platform_sync(destination) : 0;
 }
 
 int platform_copy_link_metadata(int sourceDirectory, const char *source,
-                                int destinationDirectory, const char *destination) {
+                                int destinationDirectory, const char *destination, bool durable) {
 #if defined(__APPLE__)
   int origin = openat(sourceDirectory, source, O_RDONLY | O_SYMLINK | O_CLOEXEC);
   if (origin < 0) return -1;
@@ -268,7 +268,7 @@ int platform_copy_link_metadata(int sourceDirectory, const char *source,
   int result = -1;
   struct stat info;
   if (target >= 0 && fstat(origin, &info) == 0) {
-    result = platform_copy_metadata(origin, target, info.st_mode);
+    result = platform_copy_metadata(origin, target, info.st_mode, durable);
   }
   int error = errno;
   close(origin);
@@ -276,6 +276,7 @@ int platform_copy_link_metadata(int sourceDirectory, const char *source,
   errno = error;
   return result;
 #else
+  (void)durable;
   // /proc/self/fd keeps both parent paths anchored to the pinned descriptors;
   // l*xattr and AT_SYMLINK_NOFOLLOW operate on the links, never their targets.
   char origin[64 + NAME_MAX], target[64 + NAME_MAX];
@@ -472,7 +473,7 @@ failed:;
 
 int platform_spawn(pid_t *pid, const char *executable, char *const argv[],
                    char *const environment[], const char *directory, int lock,
-                   bool inheritInput, int output, int error) {
+                   int input, int output, int error) {
   posix_spawn_file_actions_t actions;
   posix_spawnattr_t attributes;
   int result = posix_spawn_file_actions_init(&actions);
@@ -482,11 +483,13 @@ int platform_spawn(pid_t *pid, const char *executable, char *const argv[],
 #define CHECK(call) do { result = (call); if (result != 0) goto done; } while (0)
 #if defined(__APPLE__)
   CHECK(posix_spawnattr_setflags(&attributes, POSIX_SPAWN_CLOEXEC_DEFAULT));
-  if (inheritInput) CHECK(posix_spawn_file_actions_addinherit_np(&actions, STDIN_FILENO));
+  if (input == STDIN_FILENO) CHECK(posix_spawn_file_actions_addinherit_np(&actions, STDIN_FILENO));
 #else
-  if (inheritInput) CHECK(posix_spawn_file_actions_adddup2(&actions, STDIN_FILENO, STDIN_FILENO));
+  if (input == STDIN_FILENO) CHECK(posix_spawn_file_actions_adddup2(&actions, STDIN_FILENO, STDIN_FILENO));
 #endif
-  if (!inheritInput) {
+  if (input > STDIN_FILENO) {
+    CHECK(posix_spawn_file_actions_adddup2(&actions, input, STDIN_FILENO));
+  } else if (input < 0) {
     CHECK(posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0));
   }
   // The _np spelling is required on macOS 15 and glibc 2.34.

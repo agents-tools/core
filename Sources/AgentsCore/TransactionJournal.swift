@@ -33,7 +33,7 @@ struct TransactionJournal: Codable {
     if finalized {
       let terminalProgress: Set<Progress> =
         phase == .committed
-        ? [.applied] : [.queued, .ready, .restored, .cancelled]
+        ? [.applied, .skipped] : [.queued, .ready, .restored, .cancelled, .skipped]
       guard entries.allSatisfy({ terminalProgress.contains($0.progress) }) else {
         throw CoreError.invalidState("finalized transaction contradicts its terminal outcome")
       }
@@ -81,11 +81,14 @@ struct TransactionJournal: Codable {
     case restored
     /// Original modes are restored; publication did not consume private staging.
     case cancelled
+    /// Deferred ledger evidence matched its preimage, so no replacement was constructed.
+    case skipped
 
     var permitsDirectoryWrite: Bool { self == .publishing || self == .restoring }
   }
 
   struct Conflict: Codable {
+    static let reasonBytes = 1024
     let reason: String
     /// Scope-relative destinations and container locations, never executable input paths.
     let locations: [String]
@@ -106,6 +109,14 @@ struct TransactionJournal: Codable {
     var coordination: Int?
     var coordinationRoot: String?
     var name: String { String(path.split(separator: "/").last!) }
+
+    var streamingPreimage: FileObjectIdentity? {
+      guard TransactionPaths.isMaterializedPin(path), let preimage, preimage.identity.isDirectory,
+        security.preimage == .ordinary, security.preimageAccess == nil,
+        security.preimageTreeAccess == nil
+      else { return nil }
+      return preimage.identity
+    }
   }
 
   struct Container: Codable {
@@ -201,7 +212,8 @@ struct TransactionLayout {
     case externalTo(FileObjectIdentity)
 
     func matches(
-      _ name: String, from parent: DirectoryHandle, permittingDirectoryWrite: Bool = false
+      _ name: String, from parent: DirectoryHandle, permittingDirectoryWrite: Bool = false,
+      streamingPreimage: FileObjectIdentity? = nil
     ) throws -> Bool {
       switch self {
       case .any: return true
@@ -212,7 +224,10 @@ struct TransactionLayout {
         guard try parent.info(name).map(FileObjectIdentity.init) == expected.identity else {
           return false
         }
-        return try FileSnapshot.read(name, from: parent).map {
+        return try FileSnapshot.read(
+          name, from: parent,
+          streaming: expected.identity == streamingPreimage ? streamingPreimage : nil
+        ).map {
           expected.matches($0, permittingDirectoryWrite: permittingDirectoryWrite)
         } == true
       }
@@ -222,7 +237,9 @@ struct TransactionLayout {
   let target: Target
   let objects: [TransactionSlot: FileSnapshot]
 
-  static func expected(_ entry: TransactionJournal.Entry) -> [Self] {
+  static func expected(_ entry: TransactionJournal.Entry, checkingSkippedPreimage: Bool = true)
+    -> [Self]
+  {
     let prepared: Self
     let installed: Self
     let reverted: Self
@@ -249,6 +266,9 @@ struct TransactionLayout {
     switch entry.progress {
     case .queued: return [Self(kind: .construction, target: .any, objects: [:])]
     case .ready, .cancelled: return [prepared]
+    case .skipped:
+      let target: Target = checkingSkippedPreimage ? .object(entry.preimage!) : .any
+      return [Self(kind: .prepared, target: target, objects: [:])]
     case .publishing:
       // A deletion has no slot object before its rename, so only the target can tell a
       // prepared deletion from an installed one.

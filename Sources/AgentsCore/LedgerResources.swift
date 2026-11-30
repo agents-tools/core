@@ -7,6 +7,24 @@ package enum LedgerResources {
   package static func captureLockedGit(
     _ resource: LedgerResource, snapshotRoot: URL
   ) throws -> (entries: [LedgerEntry], support: [LedgerEntry], objects: [String: Data]) {
+    if resource.support.contains(where: { $0.kind == .symlink })
+      || resource.entries.first?.kind == .symlink
+    {
+      let file = try PathSafety.resolvedChild(base: snapshotRoot, subpath: resource.path)
+      let captured = try Self.capture(
+        file, embed: true, limits: .standard, sourceRoot: snapshotRoot)
+      func coordinates(_ entries: [LedgerEntry]) -> [LedgerEntry] {
+        entries.map { original in
+          var entry = original
+          entry.object = nil
+          return entry
+        }
+      }
+      guard captured.hash == resource.hash, coordinates(captured.entries) == resource.entries,
+        coordinates(captured.support) == resource.support
+      else { throw CoreError.invalidState("locked resource changed: " + resource.path) }
+      return (captured.entries, captured.support, captured.objects)
+    }
     let root = try DirectoryHandle.readDirectory(at: snapshotRoot)
     var limits = LedgerLimits.standard
     var objects: [String: Data] = [:]
@@ -82,10 +100,11 @@ package enum LedgerResources {
       let source = ledger.sources[resource.source], source.kind == .local,
       let sourceLocation = source.location
     else { throw CoreError.invalidState("live edit skill needs a recorded local source") }
-    let authored = try location.resolve(roots: roots).standardizedFileURL
-    let root = try sourceLocation.resolve(roots: roots).standardizedFileURL
-    guard let sourcePath = PathSafety.realPath(root.path),
-      let directoryPath = PathSafety.realPath(authored.path)
+    let authoredPath = try location.authoredPath(roots: roots)
+    let sourceSpelling = try sourceLocation.authoredPath(roots: roots)
+    let authored = URL(fileURLWithPath: authoredPath)
+    guard let sourcePath = PathSafety.realPath(sourceSpelling),
+      let directoryPath = PathSafety.realPath(authoredPath)
     else { throw CoreError.notFound("live edit skill source: \(authored.path)") }
     guard
       sourcePath == "/" || directoryPath.utf8.elementsEqual(sourcePath.utf8)
@@ -93,7 +112,7 @@ package enum LedgerResources {
     else {
       throw CoreError.unsafePath(
         "Live edit source \(authored.path) resolves outside its recorded source directory "
-          + "\(root.path). Point the source alias inside that directory and retry.")
+          + "\(sourceSpelling). Point the source alias inside that directory and retry.")
     }
     var directory: ObjCBool = false
     guard FileManager.default.fileExists(atPath: directoryPath, isDirectory: &directory),
@@ -117,6 +136,44 @@ package enum LedgerResources {
     var isDirectory: ObjCBool = false
     guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
       throw CoreError.notFound("locked resource")
+    }
+    let selected = url.deletingLastPathComponent().resolvingSymlinksInPath()
+      .appendingPathComponent(url.lastPathComponent)
+    let root = sourceRoot?.resolvingSymlinksInPath()
+    func coordinate(_ path: String) throws -> LedgerEntry? {
+      guard let root else { return nil }
+      let file = try PathSafety.resolvedChild(base: root, subpath: path)
+      var info = stat()
+      guard lstat(file.path, &info) == 0 else {
+        if errno == ENOENT { return nil }
+        throw FileSystem.posixError(
+          errno, at: file, otherwise: .unsafePath("cannot inspect support"))
+      }
+      switch info.st_mode & S_IFMT {
+      case S_IFDIR: return .init(path: path, kind: .directory, executable: false)
+      case S_IFLNK:
+        let link = try FileManager.default.destinationOfSymbolicLink(atPath: file.path)
+        return .init(path: path, kind: .symlink, link: link, executable: false)
+      case S_IFREG:
+        return .init(path: path, kind: .file, executable: info.st_mode & 0o111 != 0)
+      default: throw CoreError.invalidState("unsupported locked resource entry at " + path)
+      }
+    }
+    if let sourceRoot, let root, url.path != sourceRoot.path {
+      let spelling = PathSafety.relativePath(
+        url.deletingLastPathComponent().path, to: sourceRoot.path)
+      var visited: [LedgerEntry] = []
+      _ = try walkResourcePath(spelling, lookup: coordinate) { entry, throughLink in
+        if entry.kind == .symlink || throughLink { visited.append(entry) }
+      }
+      if visited.contains(where: { $0.kind == .symlink }) {
+        for entry in visited {
+          let file = try PathSafety.resolvedChild(base: root, subpath: entry.path)
+          if !PathSafety.isContained(file, in: selected) {
+            support[entry.path] = entry
+          }
+        }
+      }
     }
     func collect(_ file: URL, path: String, supporting: Bool = false) throws {
       if supporting {
@@ -148,59 +205,19 @@ package enum LedgerResources {
       } else if type == .typeSymbolicLink {
         let link = try FileManager.default.destinationOfSymbolicLink(atPath: file.path)
         append(.init(path: path, kind: .symlink, link: link, executable: false))
-        if let sourceRoot {
-          // Resolve components in filesystem order: an intermediate link changes the meaning
-          // of a following "..". Freeze every supporting link as well as the final target.
-          var resolved = file.deletingLastPathComponent()
-          enum Step {
-            case part(String)
-            case finish(String)
-          }
-          var pending: [Step] = link.split(separator: "/").reversed().map { .part(String($0)) }
-          var followed: Set<String> = [file.path]
-          guard !link.hasPrefix("/") else { throw CoreError.unsafePath("absolute resource link") }
-          while let step = pending.popLast() {
-            guard case .part(let part) = step else {
-              if case .finish(let path) = step { followed.remove(path) }
-              continue
+        if let root {
+          let spelling = PathSafety.relativePath(file.path, to: root.path)
+          let relative = try walkResourcePath(spelling, lookup: coordinate) { entry, throughLink in
+            guard entry.kind == .symlink || (entry.kind == .directory && throughLink) else {
+              return
             }
-            if part == "." { continue }
-            if part == ".." {
-              resolved.deleteLastPathComponent()
-            } else {
-              resolved.appendPathComponent(part)
-            }
-            guard PathSafety.isContained(resolved, in: sourceRoot) else {
-              throw CoreError.unsafePath("resource link escapes source snapshot")
-            }
-            let info = try FileManager.default.attributesOfItem(atPath: resolved.path)
-            if info[.type] as? FileAttributeType == .typeSymbolicLink {
-              guard followed.insert(resolved.path).inserted else {
-                throw CoreError.unsafePath("resource link cycle")
-              }
-              if !PathSafety.isContained(resolved, in: url) {
-                try collect(
-                  resolved, path: PathSafety.relativePath(resolved.path, to: sourceRoot.path),
-                  supporting: true)
-              }
-              let next = try FileManager.default.destinationOfSymbolicLink(atPath: resolved.path)
-              guard !next.hasPrefix("/") else {
-                throw CoreError.unsafePath("absolute resource link")
-              }
-              pending.append(.finish(resolved.path))
-              resolved.deleteLastPathComponent()
-              pending += next.split(separator: "/").reversed().map { .part(String($0)) }
+            let traversed = try PathSafety.resolvedChild(base: root, subpath: entry.path)
+            if !PathSafety.isContained(traversed, in: selected) {
+              support[entry.path] = support[entry.path] ?? entry
             }
           }
-          if !PathSafety.isContained(resolved, in: url) {
-            let relative = PathSafety.relativePath(resolved.path, to: sourceRoot.path)
-            let parts = relative.split(separator: "/")
-            for count in 1..<parts.count {
-              let ancestor = parts.prefix(count).joined(separator: "/")
-              if support[ancestor] == nil {
-                support[ancestor] = .init(path: ancestor, kind: .directory, executable: false)
-              }
-            }
+          let resolved = try PathSafety.resolvedChild(base: root, subpath: relative)
+          if !PathSafety.isContained(resolved, in: selected) {
             try collect(resolved, path: relative, supporting: true)
           }
         }
@@ -240,7 +257,7 @@ package enum LedgerResources {
         throw CoreError.invalidState("unsupported locked resource entry")
       }
     }
-    try collect(url, path: ".")
+    try collect(selected, path: ".")
     let hash =
       try "sha256:"
       + (isDirectory.boolValue

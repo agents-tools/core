@@ -66,7 +66,7 @@ struct ImportNativeExecutableLifecycleTests {
         ledger, store: f.store, roots: f.store.ledgerRoots, limits: .standard
       ) { _, resources, _ in
         let programID = try #require(record.resources.first)
-        let program = try #require(resources[programID])
+        let program = try #require(resources.files[programID])
         #expect(try String(contentsOf: program, encoding: .utf8) == "Frozen executable bytes\n")
         let mode =
           try FileManager.default.attributesOfItem(atPath: program.resolvingSymlinksInPath().path)[
@@ -79,7 +79,7 @@ struct ImportNativeExecutableLifecycleTests {
         }
         if gemini {
           #expect(record.resources.count == 2)
-          let directory = try #require(resources[record.resources[1]])
+          let directory = try #require(resources.files[record.resources[1]])
           #expect(
             try String(contentsOf: directory.appendingPathComponent("config.txt"), encoding: .utf8)
               == "Working directory support")

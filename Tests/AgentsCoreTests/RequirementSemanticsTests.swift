@@ -131,13 +131,13 @@ struct RequirementSemanticsTests {
       LockedSource.self,
       from: Data(#"{"kind":"local","requirement":{"from":"v1.2.0","to":"2.0.0"}}"#.utf8))
     let newDescriptor = LockedSource(kind: .local, requirement: source.requirement)
-    let before = try cache.materialize(
-      sourceID: id, source: oldDescriptor, revision: first.0.revision)
-    let after = try cache.materialize(
-      sourceID: id, source: newDescriptor, revision: first.0.revision)
-    #expect(before == after)
-    #expect(
-      try String(contentsOf: after.appendingPathComponent("content"), encoding: .utf8) == "old")
+    func contents(_ descriptor: LockedSource) throws -> String {
+      try cache.withSnapshot(sourceID: id, source: descriptor, revision: first.0.revision) {
+        try String(contentsOf: $0.appendingPathComponent("content"), encoding: .utf8)
+      }
+    }
+    #expect(try contents(oldDescriptor) == contents(newDescriptor))
+    #expect(try contents(newDescriptor) == "old")
   }
 }
 

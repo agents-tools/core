@@ -189,6 +189,29 @@ public struct LedgerLocation: Codable, Equatable, Hashable, Sendable {
   public var root: String?
   public var path: String
 
+  /// Compares authored coordinates while preserving the filesystem meaning of links and "..".
+  package func authoredPath(roots: [String: URL]) throws -> String {
+    let spelling = Self.authoredSpelling(path)
+    try Self(kind: kind, root: root, path: spelling).validate()
+    if kind == .absolute { return spelling }
+    guard let root, let directory = roots[root] else {
+      throw CoreError.invalidState("missing registered ledger root")
+    }
+    return Self.authoredSpelling(directory.path + "/" + spelling)
+  }
+
+  package func appendingAuthoredPath(_ relative: String) -> Self {
+    guard relative != "." else { return self }
+    return .init(kind: kind, root: root, path: Self.authoredSpelling(path + "/" + relative))
+  }
+
+  private static func authoredSpelling(_ path: String) -> String {
+    let parts = path.utf8.split(separator: 47).filter { !$0.elementsEqual(".".utf8) }
+    let spelling = parts.map { String(decoding: $0, as: UTF8.self) }.joined(separator: "/")
+    if path.utf8.first == 47 { return "/" + spelling }
+    return spelling.isEmpty ? "." : spelling
+  }
+
   package func resolve(roots: [String: URL]) throws -> URL {
     try validate()
     if kind == .absolute { return URL(fileURLWithPath: path) }

@@ -9,57 +9,10 @@ final class InstructionSources {
   static let containers = ["instructions", ".agents/instructions"]
 
   let store: StateStore
-  let cache: SourceCache
-  let resolutions: SourceResolutionSession?
-  private var discovered: [String: [InstructionUnit]] = [:]
-  private var restored: [String: InstructionSection] = [:]
   private var ownUnits: [InstructionUnit]?
 
-  init(store: StateStore, resolutions: SourceResolutionSession? = nil) {
-    self.resolutions = resolutions
+  init(store: StateStore) {
     self.store = store
-    cache = SourceCache(store: store)
-  }
-
-  func discover(_ source: SourceDeclaration, cacheSource: Bool = true) throws -> [InstructionUnit] {
-    let id = try source.identity(environment: store.environment)
-    if let units = discovered[id] { return units }
-    guard source.kind != .wellKnown else {
-      throw CoreError.unsupported("instructions require a Git source")
-    }
-    if source.kind == .local {
-      let directory = source.localURL(environment: store.environment)
-      let root = try ProcessRunner.git(
-        ["-C", directory.path, "rev-parse", "--show-toplevel"],
-        operation: .findRepositoryRoot, source: source.location
-      ).stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-      guard
-        URL(fileURLWithPath: root).resolvingSymlinksInPath() == directory.resolvingSymlinksInPath()
-      else { throw CoreError.invalidSource("use the local Git root and a search path") }
-    }
-    func read(_ pin: SourceRevision, _ tree: URL) throws -> [InstructionUnit] {
-      let root = try PathSafety.resolvedChild(base: tree, subpath: source.path ?? ".")
-      var units: [InstructionUnit] = []
-      for container in Self.containers {
-        let directory = root.appendingPathComponent(container)
-        for (name, file) in try Self.files(in: directory, tree: tree) {
-          let section = try Instructions.validateSource(
-            FileSystem.read(at: file), id: id + ":" + name)
-          units.append(
-            InstructionUnit(
-              record: LockedSection(
-                name: name, source: id, revision: pin.revision, version: pin.version,
-                path: PathSafety.relativePath(file.path, to: tree.path), hash: section.hash),
-              section: section))
-        }
-      }
-      return try Self.unique(units)
-    }
-    let units =
-      try resolutions.map { try $0.withSnapshot(source, read) }
-      ?? cache.withResolvedSnapshot(source, cacheSource: cacheSource, read)
-    discovered[id] = units
-    return units
   }
 
   /// The project's own instructions, read from the working tree as it is.
@@ -99,49 +52,6 @@ final class InstructionSources {
     return InstructionUnit(
       record: LockedSection(name: name, source: Self.own, path: path, hash: section.hash),
       section: section)
-  }
-
-  /// Reads only the source entries owned by the target, using the ledger and existing cache.
-  func restoreLockedSections(
-    _ owners: [String], in ledger: ResolvedLedger, roots: [String: URL]
-  ) throws -> [InstructionSection] {
-    var seenResources = Set<String>()
-    return try owners.compactMap { owner in
-      guard let component = ledger.components[owner], let id = component.resources.first,
-        let resource = ledger.resources[id]
-      else { throw CoreError.invalidState("missing locked instruction input") }
-      guard seenResources.insert(id).inserted else { return nil }
-      if let section = restored[id] { return section }
-      let bytes: Data
-      if resource.kind == .git {
-        var sourceID = resource.source
-        while let container = ledger.sources[sourceID]?.container { sourceID = container }
-        guard let source = ledger.sources[sourceID] else {
-          throw CoreError.invalidState("missing locked instruction source")
-        }
-        let sourceIdentity = try ledger.sourceIdentity(sourceID, roots: roots)
-        let materialized = cache.materializedURL(
-          sourceID: sourceIdentity, revision: source.revision)
-        try cache.validatePath(materialized)
-        let file = try PathSafety.resolvedChild(base: materialized, subpath: resource.path)
-        try Self.contained(file, in: materialized)
-        bytes = try FileSystem.read(at: file)
-      } else {
-        guard
-          let object = resource.entries.first(where: { $0.path == "." && $0.kind == .file })?
-            .object,
-          let content = ledger.contentObjects[object]
-        else { throw CoreError.invalidState("missing locked instruction content") }
-        bytes = content
-      }
-      let section = try Instructions.validateSource(
-        bytes, id: resource.path, allowRestrictions: true)
-      guard section.hash == resource.hash,
-        section.hash == (component.payload.object?["sourceHash"]?.text ?? resource.hash)
-      else { throw CoreError.invalidState("locked instruction digest mismatch: " + resource.path) }
-      restored[id] = section
-      return section
-    }
   }
 
   /// `alias:name` for a declared source, or nil for a bare name of the project's own instructions.

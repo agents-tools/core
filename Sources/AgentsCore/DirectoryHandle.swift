@@ -161,11 +161,12 @@ package final class DirectoryHandle {
   func remove(
     _ name: String, expecting expected: FileSnapshot? = nil,
     identity expectedIdentity: FileObjectIdentity? = nil,
+    streamingChildren: [String: FileObjectIdentity] = [:],
     checkpoint: (RemovalPoint) throws -> Void = { _ in }
   ) throws {
     try removeContents(
       name, expected: expected, identity: expectedIdentity, prefix: "",
-      checkpoint: checkpoint)
+      streamingChildren: streamingChildren, checkpoint: checkpoint)
     // An absent entry may be an interrupted unlink whose parent was not synced.
     try sync()
     try checkpoint(RemovalPoint(path: "", step: .synced))
@@ -173,6 +174,7 @@ package final class DirectoryHandle {
 
   private func removeContents(
     _ name: String, expected: FileSnapshot?, identity: FileObjectIdentity?, prefix: String,
+    streaming: Bool = false, streamingChildren: [String: FileObjectIdentity] = [:],
     checkpoint: (RemovalPoint) throws -> Void
   ) throws {
     guard let info = try info(name) else { return }
@@ -184,9 +186,13 @@ package final class DirectoryHandle {
       throw CoreError.invalidState("removal ownership changed: \(name)")
     }
     if info.st_mode & S_IFMT == S_IFDIR {
-      let directory = try child(name)
+      let directory = try child(name, matching: info)
+      let mode = info.st_mode & 0o7777
+      if let expected, !expected.permitsDisposalMode(mode) {
+        throw CoreError.invalidState("removal directory mode changed: \(name)")
+      }
       if info.st_mode & S_IRWXU != S_IRWXU {
-        guard fchmod(directory.descriptor, (info.st_mode & 0o7777) | S_IRWXU) == 0 else {
+        guard fchmod(directory.descriptor, (expected?.mode ?? mode) | S_IRWXU) == 0 else {
           throw CoreError.unsafePath("cannot make removed directory writable: \(name)")
         }
       }
@@ -199,13 +205,25 @@ package final class DirectoryHandle {
         }
         try directory.removeContents(
           child, expected: recorded?[Data(child.utf8)], identity: nil,
-          prefix: prefix.isEmpty ? child : prefix + "/" + child, checkpoint: checkpoint)
+          prefix: prefix.isEmpty ? child : prefix + "/" + child,
+          streaming: streaming
+            || (streamingChildren[child] != nil
+              && streamingChildren[child] == recorded?[Data(child.utf8)]?.identity),
+          checkpoint: checkpoint)
       }
       try directory.sync()
-    } else if let expected, try FileSnapshot.read(name, from: self) != expected {
+    } else if let expected,
+      try FileSnapshot.read(name, from: self, streaming: streaming ? observed : nil) != expected
+    {
       throw CoreError.invalidState("removal content changed: \(name)")
     }
-    guard try self.info(name).map(FileObjectIdentity.init) == observed else {
+    guard let final = try self.info(name), FileObjectIdentity(final) == observed,
+      expected.map({
+        observed.isDirectory
+          ? $0.permitsDisposalMode(final.st_mode & 0o7777)
+          : final.st_mode & 0o7777 == $0.mode
+      }) ?? true
+    else {
       throw CoreError.invalidState("removal identity changed: \(name)")
     }
     guard unlinkat(descriptor, name, info.st_mode & S_IFMT == S_IFDIR ? AT_REMOVEDIR : 0) == 0
@@ -363,8 +381,9 @@ package final class DirectoryHandle {
       a, data: Data("a".utf8), syncParent: false, afterCreate: { try checkpoint(.firstCreated) })
     try write(
       b, data: Data("b".utf8), syncParent: false, afterCreate: { try checkpoint(.secondCreated) })
-    let first = try info(a).map(FileObjectIdentity.init)
-    let second = try info(b).map(FileObjectIdentity.init)
+    guard let first = try info(a).map(FileObjectIdentity.init),
+      let second = try info(b).map(FileObjectIdentity.init)
+    else { throw CoreError.invalidState("atomic rename probe disappeared") }
     // Exchange must preserve both entries and exchange their physical identities.
     try atomicRename(a, to: self, named: b, mode: .exchange).requireSuccess("exchange atomic probe")
     try checkpoint(.exchanged)
@@ -396,6 +415,9 @@ package final class DirectoryHandle {
       throw CoreError.unsupported("exclusive rename did not move the probe object")
     }
     try checkpoint(.verified)
+    // Staging synchronizes this container before publishing its ready entry.
+    try removeContents(b, expected: nil, identity: first, prefix: b, checkpoint: { _ in })
+    try removeContents(c, expected: nil, identity: second, prefix: c, checkpoint: { _ in })
   }
 
   @discardableResult
@@ -593,8 +615,10 @@ package final class DirectoryHandle {
 
   /// Syncs a verified object's file contents, then each directory level after its children,
   /// then this parent.
-  func synchronize(_ name: String, as snapshot: FileSnapshot) throws {
-    guard try FileSnapshot.read(name, from: self) == snapshot else {
+  func synchronize(
+    _ name: String, as snapshot: FileSnapshot, streaming: FileObjectIdentity? = nil
+  ) throws {
+    guard try FileSnapshot.read(name, from: self, streaming: streaming) == snapshot else {
       throw CoreError.invalidState("transaction preimage changed before synchronization: \(name)")
     }
     try synchronizeContents(name, as: snapshot)
@@ -602,14 +626,23 @@ package final class DirectoryHandle {
   }
 
   private func synchronizeContents(_ name: String, as snapshot: FileSnapshot) throws {
+    guard let before = try info(name), FileObjectIdentity(before) == snapshot.identity,
+      before.st_mode & 0o7777 == snapshot.mode
+    else { throw CoreError.invalidState("transaction preimage changed before sync: " + name) }
     if let children = snapshot.children {
-      let directory = try child(name)
+      let directory = try child(name, matching: before)
       for member in children {
         try directory.synchronizeContents(member.name, as: member.snapshot)
       }
       try directory.sync()
     } else if snapshot.isRegular {
-      try syncFile(name, includingParent: false)
+      let file = try regularFile(name)
+      defer { close(file) }
+      var opened = stat()
+      guard fstat(file, &opened) == 0, Self.sameGeneration(before, opened) else {
+        throw CoreError.invalidState("transaction file changed before sync: " + name)
+      }
+      try Self.synchronize(file)
     }
   }
 
@@ -654,7 +687,7 @@ package final class DirectoryHandle {
   /// Copies through pinned descriptors, including modes, ACLs and extended attributes.
   func copy(
     _ name: String, from source: DirectoryHandle, named original: String,
-    prefix: String = "", syncParent: Bool = true,
+    prefix: String = "", syncParent: Bool = true, durable: Bool = true,
     checkpoint: (CopyPoint) throws -> Void = { _ in }
   ) throws {
     let path = prefix.isEmpty ? name : prefix + "/" + name
@@ -674,17 +707,20 @@ package final class DirectoryHandle {
         R_OK | W_OK | X_OK, at: url.appendingPathComponent(name), parent: descriptor)
       try checkpoint(CopyPoint(path: path, step: .directoryCreated))
       let destination = try child(name)
-      let origin = try source.child(original)
+      let origin = try source.child(original, matching: info)
       for entry in try origin.names() {
         try destination.copy(
-          entry, from: origin, named: entry, prefix: path, syncParent: false, checkpoint: checkpoint
+          entry, from: origin, named: entry, prefix: path, syncParent: false, durable: durable,
+          checkpoint: checkpoint
         )
       }
-      try Self.copyMetadata(from: origin.descriptor, to: destination.descriptor, mode: info.st_mode)
+      try Self.copyMetadata(
+        from: origin.descriptor, to: destination.descriptor, mode: info.st_mode, durable: durable)
     case S_IFLNK:
       try link(name, destination: source.readLink(original), syncParent: false)
       try checkpoint(CopyPoint(path: path, step: .linkCreated))
-      guard platform_copy_link_metadata(source.descriptor, original, descriptor, name) == 0 else {
+      guard platform_copy_link_metadata(source.descriptor, original, descriptor, name, durable) == 0
+      else {
         throw CoreError.invalidState("cannot preserve link metadata: \(errno)")
       }
     case S_IFREG:
@@ -707,18 +743,20 @@ package final class DirectoryHandle {
       guard platform_copy_data(origin, destination) == 0 else {
         throw CoreError.invalidState("cannot copy file content")
       }
-      try Self.copyMetadata(from: origin, to: destination, mode: info.st_mode)
+      try Self.copyMetadata(from: origin, to: destination, mode: info.st_mode, durable: durable)
     default: throw CoreError.unsafePath("unsupported filesystem entry: \(original)")
     }
-    if syncParent { try sync() }
+    if durable && syncParent { try sync() }
     if !prefix.isEmpty { try checkpoint(CopyPoint(path: path, step: .entryCopied)) }
   }
 
-  private static func copyMetadata(from origin: Int32, to destination: Int32, mode: mode_t) throws {
-    guard platform_copy_metadata(origin, destination, mode) == 0 else {
+  private static func copyMetadata(
+    from origin: Int32, to destination: Int32, mode: mode_t, durable: Bool = true
+  ) throws {
+    guard platform_copy_metadata(origin, destination, mode, durable) == 0 else {
       throw CoreError.invalidState("cannot preserve filesystem metadata: \(errno)")
     }
-    synchronizationObserver?.didSynchronize()
+    if durable { synchronizationObserver?.didSynchronize() }
   }
 }
 

@@ -30,14 +30,24 @@ package struct LedgerImpact {
       let payload: LedgerValue
       let conditions: [LedgerCondition]
       let recipients: [AgentID]
-      let resources: [String]
+      let resources: [[String]]
     }
     let components = try ledger.components.values.map { c in
       Component(
         identity: try identity(c, ledger: ledger, roots: roots), revision: c.revision,
         mcpRegistry: c.mcpRegistry, payload: c.payload, conditions: c.conditions,
         recipients: c.recipients,
-        resources: c.resources.map { ledger.resources[$0]!.hash })
+        resources: try c.resources.map { id in
+          let resource = ledger.resources[id]!
+          var evidence = [resource.path, resource.hash]
+          if resource.kind == .liveEdit, let location = resource.location {
+            evidence.append(try location.authoredPath(roots: roots))
+            if let source = ledger.sources[resource.source]?.location {
+              evidence.append(try source.authoredPath(roots: roots))
+            }
+          }
+          return evidence
+        })
     }.sorted {
       if $0.identity != $1.identity { return $0.identity < $1.identity }
       return try ResolvedLedgerCodec.digest($0) < ResolvedLedgerCodec.digest($1)
@@ -178,6 +188,7 @@ package struct LedgerImpact {
                 || (!names.isEmpty
                   && !names.contains(c.kind == "skills" ? PathSafety.sanitizeName(c.name) : c.name))))
         else { continue }
+        let live = c.resources.contains { ledger.resources[$0]?.kind == .liveEdit }
         func sourceChain(_ id: String) throws -> [LedgerSource] {
           var result: [LedgerSource] = []
           var next: String? = id
@@ -194,7 +205,9 @@ package struct LedgerImpact {
             }
             if let location = source.location {
               source.location = .init(
-                kind: .absolute, path: try location.resolve(roots: roots).path)
+                kind: .absolute,
+                path: try live
+                  ? location.authoredPath(roots: roots) : location.resolve(roots: roots).path)
             }
             result.append(source)
           }
@@ -203,10 +216,16 @@ package struct LedgerImpact {
         let sources =
           try [sourceChain(c.source), sourceChain(c.declaringSource)]
           + c.resources.map { try sourceChain(ledger.resources[$0]!.source) }
-        let resources = c.resources.enumerated().map { index, id in
+        let resources = try c.resources.enumerated().map { index, id in
           var resource = ledger.resources[id]!
           resource.source = "resource:" + String(index)
-          if resource.kind == .liveEdit { resource.hash = "live" }
+          if resource.kind == .liveEdit {
+            resource.hash = "live"
+            if let location = resource.location {
+              resource.location = .init(
+                kind: .absolute, path: try location.authoredPath(roots: roots))
+            }
+          }
           return resource
         }
         if var payload = c.payload.object {

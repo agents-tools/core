@@ -7,9 +7,12 @@ package struct RetentionReferences: Sendable {
     package var revision: String
   }
   var archives: Set<PrivateSourceRecovery.Reference> = []
-  package var git: Set<Git> = []
+  package private(set) var requiredGitObjects: Set<Git> = []
+  private var provenanceGitRefs: Set<Git> = []
+  package var protectedGitRefs: Set<Git> { requiredGitObjects.union(provenanceGitRefs) }
   package var artifacts: Set<String> = []
   package var live: [URL] = []
+  package var liveAliases: [URL] = []
   package var sourceLocations: [String: String] = [:]
 
   package init() {}
@@ -19,8 +22,46 @@ package struct RetentionReferences: Sendable {
     if let pending = ledger.pendingDeployment {
       self = try RetentionReferences(ledger: pending.desired(in: ledger), roots: roots)
     }
-    // Every source is part of the accepted closure, including empty groups and container parents.
-    for source in ledger.sources.values {
+    func root(_ id: String) -> String {
+      var id = id
+      while let parent = ledger.sources[id]?.container { id = parent }
+      return id
+    }
+    var provenance = Set<String>()
+    var independent = Set(ledger.groups.map { root($0.source) })
+    let marketplace = Set(
+      (ledger.marketplacePackages ?? []).flatMap(\.componentRecords)
+        + (ledger.marketplaceGraph?.nodes ?? []).flatMap(\.componentRecords))
+    independent.formUnion(
+      ledger.resources.values.filter { $0.kind == .git }.map { root($0.source) })
+    let occurrences = Dictionary(grouping: ledger.occurrences, by: \.component)
+    for (id, component) in ledger.components {
+      let source = root(component.source)
+      let exact = ledger.sources[source].map { SourceCache.isObjectID($0.revision) } ?? false
+      let inputs = component.resources.compactMap { ledger.resources[$0] }
+      let selfContained =
+        exact && component.kind == "instructions"
+        && component.recipients.contains(.antigravity) && !inputs.isEmpty
+        && inputs.allSatisfy { resource in
+          resource.kind == .embedded
+            && (resource.entries + resource.support).allSatisfy {
+              $0.kind != .file || $0.object.flatMap { ledger.contentObjects[$0] } != nil
+            }
+        }
+      let dependencies =
+        occurrences[id, default: []].flatMap { occurrence in
+          occurrence.dependencies + [occurrence.declaringSource]
+            + (occurrence.pluginExpansion.map { [$0.source] } ?? [])
+        }.map(root) + [root(component.declaringSource)] + inputs.map { root($0.source) }
+      independent.formUnion(dependencies.filter { $0 != source || !selfContained })
+      if selfContained && !marketplace.contains(id) {
+        provenance.insert(source)
+      } else {
+        independent.insert(source)
+      }
+    }
+    // Empty groups and independent edges still own exact objects even alongside legacy rules.
+    for (id, source) in ledger.sources {
       guard source.container == nil else { continue }
       if let archive = source.archive, let transport = source.transport {
         archives.insert(.init(transport: transport, archive: archive))
@@ -39,14 +80,44 @@ package struct RetentionReferences: Sendable {
       } else {
         throw CoreError.invalidState("missing retained source coordinates")
       }
-      git.insert(.init(source: identity, revision: source.revision))
+      let pin = Git(source: identity, revision: source.revision)
+      if provenance.contains(id), !independent.contains(id) {
+        provenanceGitRefs.insert(pin)
+      } else {
+        requiredGitObjects.insert(pin)
+      }
       sourceLocations[identity] = location
     }
     artifacts.formUnion(ledger.resources.filter { $0.value.kind != .liveEdit }.keys)
     for resource in ledger.resources.values {
       if let artifact = resource.artifact { retain(artifact) }
       if resource.kind == .liveEdit, let location = resource.location {
-        live.append(try location.resolve(roots: roots).resolvingSymlinksInPath())
+        let authored = try location.authoredPath(roots: roots)
+        do {
+          let observed = try LedgerResources.liveEditSource(resource, ledger: ledger, roots: roots)
+          live.append(observed.directory)
+        } catch CoreError.notFound {
+          // A formerly live directory can be removed by reconciliation. Its authored
+          // coordinates still protect the path until that generation is replaced.
+          let url = URL(fileURLWithPath: authored)
+          let parent = (authored as NSString).deletingLastPathComponent
+          live.append(
+            PathSafety.realPath(parent).map {
+              URL(fileURLWithPath: $0).appendingPathComponent(url.lastPathComponent)
+            } ?? url)
+        }
+        var spelling = ""
+        for part in authored.utf8.split(separator: 47) {
+          spelling += "/" + String(decoding: part, as: UTF8.self)
+          var info = stat()
+          if lstat(spelling, &info) == 0, info.st_mode & S_IFMT == S_IFLNK,
+            let parent = PathSafety.realPath((spelling as NSString).deletingLastPathComponent)
+          {
+            liveAliases.append(
+              URL(fileURLWithPath: parent).appendingPathComponent(
+                String(decoding: part, as: UTF8.self)))
+          }
+        }
       }
     }
   }
@@ -58,7 +129,7 @@ package struct RetentionReferences: Sendable {
         sourceLocations[id] = id.hasPrefix("local:") ? String(id.dropFirst(6)) : id
       }
       switch source.seen {
-      case .revision(let revision): git.insert(.init(source: id, revision: revision))
+      case .revision(let revision): requiredGitObjects.insert(.init(source: id, revision: revision))
       case .artifacts(let objects): artifacts.formUnion(objects.values)
       }
     }

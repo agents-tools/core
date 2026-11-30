@@ -6,6 +6,18 @@ publication follows the [release checklist](Documentation/Reference/Release.md).
 
 ## Unreleased
 
+## 0.3.3
+
+### Fixed
+
+- Materialize only the Git files needed by the resolved ledger. Combined updates
+  retire oversized and expired pins in the same transaction as deployments.
+- Preserve live-edit skill paths during filtered updates and pin maintenance.
+- Store exact Git instruction and include coordinates for Antigravity rules.
+  Existing self-contained locks can still restore their outputs offline.
+- Check locked instruction bodies, includes and prompt inputs independently of
+  deployed files during doctor audits.
+
 ## 0.3.2
 
 ### Added

@@ -58,9 +58,12 @@ extension InstructionOperations {
             .missingLock, "Instruction declaration has no lock; update can reconstruct it.",
             store.resolvedURL)
         }
-        let sources = InstructionSources(store: store)
         let targets = InstructionTargets(store: store)
-        var unchanged = true
+        let policy = try SourcePolicySnapshot(store: store)
+        let inputs = try InstructionDoctor.auditInputs(
+          ledger, roots: roots, store: store, sourcePolicy: policy.effective)
+        diagnostics += inputs.diagnostics
+        var changedOwnPaths = Set<String>()
         if scope == .project {
           let project = environment.projectDirectory.resolvingSymlinksInPath()
           let records =
@@ -71,7 +74,7 @@ extension InstructionOperations {
             let file = project.appendingPathComponent(record.path)
             let current = try FileSystem.readUnlessDenied(at: file)
             if current.map(Instructions.hash) != record.hash {
-              unchanged = false
+              changedOwnPaths.insert(record.path)
               report(
                 .ownChanged,
                 "Own instructions file changed since the lock; run 'agents update': \(record.name)",
@@ -122,13 +125,33 @@ extension InstructionOperations {
             } else if bytes == nil {
               report(.missingTarget, "Generated instructions file is missing.", file)
             }
-            if unchanged, let ids = owners[key],
-              let sections = try? sources.restoreLockedSections(ids, in: ledger, roots: roots),
-              !sections.isEmpty
-            {
-              let text = try Instructions.render(sections)
-              for problem in targets.linkProblems(in: text, file: file, key: key) {
-                report(.invalidLink, "Link '\(problem.destination)' \(problem.reason).", file)
+            if let ids = owners[key] {
+              let components = ids.compactMap { ledger.components[$0] }
+              let healthy = components.allSatisfy { component in
+                component.resources.allSatisfy { inputs.bytes[$0] != nil }
+                  && !component.resources.contains { id in
+                    guard let resource = ledger.resources[id],
+                      let source = ledger.sources[resource.source]
+                    else { return false }
+                    return source.revision == "live" && source.location?.root == "project"
+                      && changedOwnPaths.contains(resource.path)
+                  }
+              }
+              if healthy {
+                var seen = Set<String>()
+                let sections = try components.compactMap { component -> InstructionSection? in
+                  guard let id = component.resources.first, seen.insert(id).inserted,
+                    let bytes = inputs.bytes[id], let resource = ledger.resources[id]
+                  else { return nil }
+                  return try Instructions.validateSource(
+                    bytes, id: resource.path, allowRestrictions: true)
+                }
+                if !sections.isEmpty {
+                  let text = try Instructions.render(sections)
+                  for problem in targets.linkProblems(in: text, file: file, key: key) {
+                    report(.invalidLink, "Link '\(problem.destination)' \(problem.reason).", file)
+                  }
+                }
               }
             }
           } catch {
@@ -210,8 +233,8 @@ extension InstructionOperations {
             reportedUnreadable: unreadableTargets)
         }
         diagnostics += InstructionSourceDiagnostics.inspect(
-          store: store, declaration: declaration, lock: lock,
-          sourcePolicy: try SourcePolicySnapshot(store: store).effective,
+          store: store, declaration: declaration, ledger: ledger, roots: roots,
+          sourcePolicy: policy.effective,
           bundledSources: try ledger.bundledSourceIdentities(in: store, roots: roots))
         return InstructionDoctorReport(
           root: root,
@@ -247,6 +270,112 @@ extension InstructionOperations {
 }
 
 private enum InstructionDoctor {
+  static func auditInputs(
+    _ ledger: ResolvedLedger, roots: [String: URL], store: StateStore,
+    sourcePolicy: EffectiveSourcePolicy
+  ) throws -> (bytes: [String: Data], diagnostics: [InstructionDiagnostic]) {
+    let components = ledger.components.values.filter { $0.kind == "instructions" }
+    let ids = Set(components.flatMap(\.resources))
+    let units = Dictionary(grouping: components.filter { !$0.resources.isEmpty }) {
+      $0.resources[0]
+    }
+    let pins = try LedgerGitPin.collect(ledger, roots: roots, ids: ids)
+    let pinByResource = Dictionary(
+      uniqueKeysWithValues: pins.values.flatMap { pin in
+        pin.resources.keys.map { ($0, pin) }
+      })
+    let cache = SourceCache(store: store, sourcePolicy: sourcePolicy)
+    return try SourceResolutionSession.withTemporaryRead(store: store, sourcePolicy: sourcePolicy) {
+      session in
+      var inputs: [String: Data] = [:]
+      var diagnostics: [InstructionDiagnostic] = []
+      var support: [RetentionReferences.Git: Result<URL, any Error>] = [:]
+      for id in ids.sorted() {
+        guard let resource = ledger.resources[id] else { continue }
+        let identity = try ledger.sourceIdentity(resource.source, roots: roots)
+        let source = try ledger.rootSource(resource.source)
+        var path: URL?
+        do {
+          let bytes: Data
+          if let pin = pinByResource[id] {
+            let destination = cache.materializedURL(
+              sourceID: pin.key.source, revision: pin.key.revision)
+            path = try PathSafety.resolvedChild(base: destination, subpath: resource.path)
+            guard
+              let tree = try cache.existingPinnedTree(
+                sourceID: pin.key.source, revision: pin.key.revision)
+            else { throw CoreError.notFound("materialized instruction input") }
+            var canonical: URL?
+            if resource.support.contains(where: { $0.kind == .file }) {
+              if support[pin.key] == nil {
+                support[pin.key] = Result { try session.lockedGitTree(pin, offline: true) }
+              }
+              canonical = try support[pin.key]!.get()
+            }
+            try pin.verify(resource, in: tree, authenticatingSupportFrom: canonical)
+            bytes = try FileSystem.read(at: pin.file(resource, in: tree))
+          } else if let archive = source.archive, resource.kind == .archive,
+            let transport = source.transport
+          {
+            let tree = cache.archiveTree(transport: transport, evidence: archive)
+            let file = try PathSafety.resolvedChild(base: tree, subpath: resource.path)
+            path = file
+            try InstructionSnapshotReader.requireNoLinks(
+              file,
+              in: .init(
+                snapshot: .init(source: identity, revision: source.revision),
+                pin: nil, root: tree))
+            bytes = try FileSystem.read(at: file)
+          } else {
+            guard
+              let object = resource.entries.first(where: { $0.path == "." && $0.kind == .file })?
+                .object,
+              let content = ledger.contentObjects[object]
+            else { throw CoreError.invalidState("missing locked instruction content") }
+            bytes = content
+          }
+          guard Instructions.hash(bytes) == resource.hash else {
+            throw CoreError.invalidState("locked instruction digest mismatch")
+          }
+          if let records = units[id] {
+            let section = try Instructions.validateSource(
+              bytes, id: resource.path, allowRestrictions: true)
+            guard
+              records.allSatisfy({
+                ($0.payload.object?["sourceHash"]?.text ?? resource.hash) == section.hash
+              })
+            else { throw CoreError.invalidState("locked instruction section digest mismatch") }
+          }
+          inputs[id] = bytes
+        } catch {
+          diagnostics.append(
+            .init(
+              kind: .stateUnavailable,
+              message:
+                "Cannot verify locked instruction input \(identity) at \(source.revision)/\(resource.path): \(error)",
+              path: path))
+        }
+      }
+      let appends = try Set(
+        components.compactMap {
+          try $0.payload.object?["localAppend"].map(LedgerLocation.init(ledgerValue:))
+        })
+      for appendix in appends.sorted(by: { ($0.root ?? "", $0.path) < ($1.root ?? "", $1.path) }) {
+        let path = try appendix.resolve(roots: roots)
+        do {
+          _ = try appendix.readContainedFile(roots: roots)
+        } catch {
+          diagnostics.append(
+            .init(
+              kind: .stateUnavailable,
+              message: "Cannot read instruction appendix \(appendix.path): \(error)",
+              path: path))
+        }
+      }
+      return (inputs, diagnostics)
+    }
+  }
+
   static func ancestors(of root: URL) -> [URL] {
     var result: [URL] = []
     var cursor = root.resolvingSymlinksInPath()

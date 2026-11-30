@@ -40,6 +40,14 @@ if arguments[2] == "open-file-limit" {
   try openFileLimitProbe(arguments[3], root: root, store: store)
   exit(EXIT_SUCCESS)
 }
+if arguments[2] == "inspect-local-expression" {
+  let source = SourceDeclaration(
+    kind: .local, location: root.appendingPathComponent("producer").path,
+    requirement: .revision(arguments[3]))
+  let pin = try SourceCache(store: store).inspectRevision(source)
+  try Data(pin.revision.utf8).write(to: root.appendingPathComponent("selected-revision"))
+  exit(EXIT_SUCCESS)
+}
 let checkpointState = Mutex(
   (requested: arguments.count > 3 ? arguments[3] : "", seen: Set<String>()))
 let traceURL = root.appendingPathComponent(
@@ -123,6 +131,10 @@ if arguments[2].hasPrefix("acquisition-") {
   default:
     fatalError("unknown acquisition test operation")
   }
+} else if arguments[2] == "cache-git" {
+  try UpdateOperations.withPreparedUpdate(
+    .init(operation: .restore), scope: scope, environment: store.environment,
+    checkpoint: { try stop($0) }, { _ = try $0.apply() })
 } else if arguments[2] == "source-archive" {
   try sourceArchiveProbe(
     root: root, input: URL(fileURLWithPath: arguments[4]), checkpoint: { try stop($0) })
@@ -423,13 +435,10 @@ if arguments[2].hasPrefix("acquisition-") {
   try store.withLock(
     footprint: createdSkill?.footprint ?? [], installations: createdSkill.map { [$0] } ?? []
   ) {
-    if arguments[2] == "cache-content" || arguments[2] == "cache-git"
-      || arguments[2] == "cache-bytes"
-    {
+    if arguments[2] == "cache-content" || arguments[2] == "cache-bytes" {
       let cache = SourceCache(store: store) { try stop($0) }
       let ledger = try store.readLedger()
-      guard let resource = ledger.resources["resource"],
-        let source = ledger.sources[resource.source]
+      guard let resource = ledger.resources["resource"]
       else {
         throw CoreError.invalidState("missing fixture resource")
       }
@@ -439,10 +448,6 @@ if arguments[2].hasPrefix("acquisition-") {
       } else if arguments[2] == "cache-bytes", let artifact = resource.artifact {
         _ = try cache.storeArtifact(
           Data(contentsOf: root.appendingPathComponent("payload")), digest: artifact.digest)
-      } else if let location = source.location {
-        let identity = "local:" + (try location.resolve(roots: store.ledgerRoots).path)
-        _ = try cache.materialize(
-          sourceID: identity, source: LockedSource(kind: .local), revision: source.revision)
       } else {
         throw CoreError.invalidState("missing fixture pin")
       }

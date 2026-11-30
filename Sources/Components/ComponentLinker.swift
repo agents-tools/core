@@ -25,6 +25,9 @@ package enum ComponentLinker {
       requireRecordedTransport: organization.requiresRecordedGitOrigin,
       stagedLocalSources: stagedLocalSources, acquisitions: acquisitions
     ) { session in
+      if let ledger {
+        try session.preservingRetainedGit(in: ledger, roots: store.ledgerRoots(recordedIn: ledger))
+      }
       let linker = Linking(
         document: document, store: store, platform: platform,
         session: session, directPins: directPins, retainedLedger: ledger,
@@ -316,8 +319,10 @@ final class Linking {
         throw LinkError.invalid("producer-local source must stay inside its package", chain)
       }
       let relative = try PathSafety.sanitizeSubpath(raw)
-      let directory = try context.view.directory().appendingPathComponent(relative)
-        .standardizedFileURL
+      let directory = try context.view.directory(requiringContents: false).appendingPathComponent(
+        relative
+      )
+      .standardizedFileURL
       let path = try context.view.relativePath(directory)
       let sourceID =
         path == "."
@@ -327,7 +332,7 @@ final class Linking {
       let view = try SourceSnapshot(
         snapshot: SourceSnapshotID(source: sourceID, revision: context.view.snapshot.revision),
         pin: context.view.pin, root: context.view.root, discoveryPath: discoveryPath,
-        packageIdentity: context.view.packageIdentity)
+        packageIdentity: context.view.packageIdentity, expand: context.view.expand)
       guard source.requirement == nil else {
         throw LinkError.invalid("contained sources inherit their producer snapshot", chain)
       }
@@ -436,7 +441,7 @@ final class Linking {
   func producer(_ view: SourceSnapshot, chain: [SourceSpan]) throws -> LinkingDocument {
     let key = GroupIdentity(snapshot: view.snapshot, root: view.discoveryPath, name: "")
     if let existing = documents[key] { return existing }
-    let root = try view.directory()
+    let root = try view.directory(requiringContents: false)
     let file = root.appendingPathComponent(
       root.lastPathComponent == ".agent" ? "agents.yaml" : ".agent/agents.yaml")
     let relative = try view.relativePath(file)

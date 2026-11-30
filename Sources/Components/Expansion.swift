@@ -709,7 +709,7 @@ final class Expansion {
         unit.bytes, path: unit.path, leaf: leaf, scope: linking.store.scope
       ) { path in
         try linking.budget.step()
-        let file = try view.resource(path)
+        let file = try view.resource(path, recursive: false, followsLinks: false)
         try InstructionSnapshotReader.requireNoLinks(file, in: view)
         guard let bytes = try TargetPrecondition.readingFile(file).bytes else {
           throw AntigravityRuleV1.failure(leaf, "included file does not exist: \(path)")
@@ -779,10 +779,10 @@ final class Expansion {
   func resource(_ resourcePath: String, in view: SourceSnapshot, chain: [SourceSpan]) throws
     -> LinkedResource
   {
-    let root = try view.directory()
+    let root = try view.directory(requiringContents: false)
     let file = try PathSafety.resolvedChild(base: root, subpath: resourcePath)
     let path = try view.relativePath(file)
-    let target = try view.resource(path)
+    let target = try view.resource(path, recursive: true)
     var directory: ObjCBool = false
     guard FileManager.default.fileExists(atPath: target.path, isDirectory: &directory) else {
       throw LinkError.missing("resource '\(resourcePath)'", chain)

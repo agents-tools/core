@@ -104,7 +104,7 @@ extension FileTransaction {
     try session.emit(.journalSynced)
     if journal.phase == .applying { try session.rollback() }
     if session.journal.phase == .applying || session.journal.phase == .preparing {
-      try session.sealDisposal()
+      try session.sealDisposal(rollingBack: true)
       try session.finish(.rolledBack)
       if outcome?.journalID == journal.id { outcome?.recordTerminal(.rolledBack) }
       try session.emit(.phase(.rolledBack))
@@ -284,7 +284,8 @@ extension TransactionSession {
       if journal.disposing {
         try verifyTarget(index)
       } else {
-        _ = try distribution(index, permittingDirectoryWrite: true)
+        _ = try distribution(
+          index, permittingDirectoryWrite: true, rollingBack: journal.phase != .committed)
         try inspectDirectoryPermissions(index)
       }
     }
@@ -313,13 +314,13 @@ extension TransactionSession {
   }
 
   private func rollbackEntry(_ index: Int) throws {
-    let layout = try distribution(index, permittingDirectoryWrite: true)
+    let layout = try distribution(index, permittingDirectoryWrite: true, rollingBack: true)
     let progress = journal.entries[index].progress
     if progress == .ready {
       try advance(index, to: .cancelled)
       return
     }
-    if progress == .cancelled || progress == .restored { return }
+    if progress == .cancelled || progress == .restored || progress == .skipped { return }
     if layout.kind == .prepared {
       try restoreDirectoryPermissions(index, purpose: .cancelRestore)
       _ = try distribution(index)

@@ -5,99 +5,125 @@ extension LedgerResources {
   /// Supporting entries extend ownership to the source root; otherwise the selected tree is root.
   package static func validatedEntries(_ resource: LedgerResource) throws -> [String: LedgerEntry] {
     var entries: [String: LedgerEntry] = [:]
-    for original in resource.support
-      + resource.entries.map({ original in
-        var entry = original
-        if !resource.support.isEmpty {
-          entry.path =
-            original.path == "."
-            ? resource.path
-            : resource.path == "." ? original.path : resource.path + "/" + original.path
-        }
-        return entry
-      })
-    {
-      try ledgerPath(original.path)
-      guard entries[original.path] == nil || entries[original.path] == original else {
+    for entry in resource.support {
+      try ledgerPath(entry.path)
+      guard entries.updateValue(entry, forKey: entry.path) == nil else {
         throw CoreError.invalidState("conflicting resource support")
       }
-      entries[original.path] = original
     }
-    if !resource.support.isEmpty {
-      let parents = resource.path.split(separator: "/").dropLast()
-      for count in 0...parents.count {
-        let path = count == 0 ? "." : parents.prefix(count).joined(separator: "/")
-        if entries[path] == nil {
-          entries[path] = .init(path: path, kind: .directory, executable: false)
-        }
+    var selected = "."
+    if !resource.support.isEmpty, resource.path != "." {
+      let parts = resource.path.utf8.split(separator: 47).map {
+        String(decoding: $0, as: UTF8.self)
       }
+      let parent = try walkResourcePath(parts.dropLast().joined(separator: "/")) { path in
+        if let entry = entries[path] { return entry }
+        let directory = LedgerEntry(path: path, kind: .directory, executable: false)
+        entries[path] = directory
+        return directory
+      }
+      selected = parent == "." ? parts.last! : parent + "/" + parts.last!
+    }
+    if !resource.support.isEmpty, entries["."] == nil {
+      entries["."] = .init(path: ".", kind: .directory, executable: false)
+    }
+    for var entry in resource.entries {
+      if selected != "." {
+        entry.path = entry.path == "." ? selected : selected + "/" + entry.path
+      }
+      try ledgerPath(entry.path)
+      guard entries[entry.path] == nil || entries[entry.path] == entry else {
+        throw CoreError.invalidState("conflicting resource support")
+      }
+      entries[entry.path] = entry
     }
     for path in entries.keys where path != "." {
-      let parts = path.split(separator: "/")
-      guard entries["."]?.kind == .directory else {
-        throw CoreError.invalidState("resource ancestor is not a directory")
-      }
-      for count in 1..<parts.count {
-        guard entries[parts.prefix(count).joined(separator: "/")]?.kind == .directory else {
-          throw CoreError.invalidState("resource ancestor is not a directory")
-        }
-      }
+      guard entries["."]?.kind == .directory,
+        ancestors(of: path).allSatisfy({ entries[$0]?.kind == .directory })
+      else { throw CoreError.invalidState("resource ancestor is not a directory") }
     }
+    for entry in entries.values where entry.kind == .symlink {
+      guard entry.path != "." else {
+        throw CoreError.invalidState("resource root link escapes tree")
+      }
+      _ = try walkResourcePath(entry.path) { entries[$0] }
+    }
+    return entries
+  }
+
+  /// Locked support graphs already use source-root coordinates.
+  static func pinEntries(_ resource: LedgerResource) throws -> [LedgerEntry] {
+    let entries = try validatedEntries(resource).values
+    guard resource.support.isEmpty, resource.path != "." else { return Array(entries) }
+    return entries.map { entry in
+      var positioned = entry
+      positioned.path = entry.path == "." ? resource.path : resource.path + "/" + entry.path
+      return positioned
+    }
+  }
+
+  static func ancestors(of path: String) -> [String] {
+    let bytes = path.utf8
+    return bytes.indices.compactMap { index in
+      bytes[index] == 47 ? String(decoding: bytes[..<index], as: UTF8.self) : nil
+    }
+  }
+
+  static func walkResourcePath(
+    _ spelling: String, lookup: (String) throws -> LedgerEntry?,
+    visit: (LedgerEntry, Bool) throws -> Void = { _, _ in }
+  ) throws -> String {
     enum Step {
       case part(String)
       case finish(String)
     }
-    var resolved: [String: [String]] = [:]
-    for entry in entries.values where entry.kind == .symlink && resolved[entry.path] == nil {
-      guard entry.path != "." else {
-        throw CoreError.invalidState("resource root link escapes tree")
+    func parts(_ spelling: String) -> [Step] {
+      spelling.utf8.split(separator: 47).reversed().map {
+        .part(String(decoding: $0, as: UTF8.self))
       }
-      var path = entry.path.split(separator: "/").dropLast().map(String.init)
-      var active: Set<String> = [entry.path]
-      var pending: [Step] = [.finish(entry.path)]
-      func parts(_ link: String?) throws -> [Step] {
-        guard let link, !link.isEmpty, !link.hasPrefix("/"), !link.contains("\0"),
-          !link.contains("\\")
-        else { throw CoreError.invalidState("invalid resource link") }
-        return link.split(separator: "/").reversed().map { .part(String($0)) }
-      }
-      pending += try parts(entry.link)
-      while let step = pending.popLast() {
-        switch step {
-        case .finish(let link):
-          resolved[link] = path
-          active.remove(link)
-        case .part(let part):
-          let current = path.isEmpty ? "." : path.joined(separator: "/")
-          guard entries[current]?.kind == .directory else {
-            throw CoreError.invalidState("resource link traverses non-directory")
+    }
+    var pending = parts(spelling)
+    var path: [String] = []
+    var active = Set<String>()
+    var directory = true
+    var hops = 0
+    while let step = pending.popLast() {
+      switch step {
+      case .finish(let link):
+        active.remove(link)
+      case .part(let part):
+        guard directory else {
+          throw CoreError.invalidState("resource link traverses non-directory")
+        }
+        if part == "." { continue }
+        if part == ".." {
+          guard path.popLast() != nil else {
+            throw CoreError.invalidState("resource link escapes tree")
           }
-          if part == "." { continue }
-          if part == ".." {
-            guard !path.isEmpty else { throw CoreError.invalidState("resource link escapes tree") }
-            path.removeLast()
-            continue
+          continue
+        }
+        let candidate = (path + [part]).joined(separator: "/")
+        guard let entry = try lookup(candidate) else {
+          throw CoreError.invalidState("resource link has missing support: " + candidate)
+        }
+        try visit(entry, !active.isEmpty)
+        if entry.kind == .symlink {
+          guard active.insert(candidate).inserted, hops < 32 else {
+            throw CoreError.invalidState("resource link cycle")
           }
-          let next = (path + [part]).joined(separator: "/")
-          guard let target = entries[next] else {
-            throw CoreError.invalidState("resource link has missing support")
-          }
-          if target.kind == .symlink {
-            if let cached = resolved[next] {
-              path = cached
-            } else {
-              guard active.insert(next).inserted else {
-                throw CoreError.invalidState("resource link cycle")
-              }
-              pending.append(.finish(next))
-              pending += try parts(target.link)
-            }
-          } else {
-            path.append(part)
-          }
+          guard let link = entry.link, !link.isEmpty, !link.hasPrefix("/"), !link.contains("\0"),
+            !link.contains("\\")
+          else { throw CoreError.invalidState("invalid resource link") }
+          hops += 1
+          pending.append(.finish(candidate))
+          if link.utf8.last == 47 { pending.append(.part(".")) }
+          pending += parts(link)
+        } else {
+          path.append(part)
+          directory = entry.kind == .directory
         }
       }
     }
-    return entries
+    return path.isEmpty ? "." : path.joined(separator: "/")
   }
 }

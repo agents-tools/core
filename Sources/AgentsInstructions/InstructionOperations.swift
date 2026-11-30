@@ -75,13 +75,15 @@ extension InstructionOperations {
       guard source.kind != .wellKnown else {
         throw CoreError.unsupported("instructions require source files")
       }
+      let view: SourceSnapshot
       if try session.isGitSource(source) {
-        let units = try InstructionSources(store: store, resolutions: session).discover(
-          source, cacheSource: false)
-        try policy.validate()
-        return units
+        guard
+          let pin = try session.candidates(for: source, requirements: [source.requirement]).first
+        else { throw CoreError.invalidSource("source has no matching revision") }
+        view = try session.snapshot(source, at: pin)
+      } else {
+        view = try session.localSnapshot(source)
       }
-      let view = try session.localSnapshot(source)
       let units = try InstructionSnapshotReader.read(view).map { unit in
         InstructionUnit(
           record: LockedSection(

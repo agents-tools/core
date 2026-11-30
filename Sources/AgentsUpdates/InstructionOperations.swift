@@ -295,10 +295,10 @@ extension InstructionOperations {
         throw InstructionError.emptyPrompt
       }
       return try LedgerReplay.withLockedResources(
-        ledger, store: store, roots: store.ledgerRoots, limits: .standard
+        ledger, store: store, roots: store.ledgerRoots, limits: .standard, lowerings: [lowering.id]
       ) { _, resources, _ in
         let bytes = try LedgerReplay.exportPrompt(
-          lowering, ledger: ledger, resources: resources, roots: store.ledgerRoots)
+          lowering, ledger: ledger, resources: resources.files, roots: store.ledgerRoots)
         let paths = try UpdateOperations.readLocations(
           declarations: [declaration], ledgers: [ledger], store: store)
         try baseline.validate()

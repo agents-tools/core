@@ -33,7 +33,10 @@ package final class FileTransaction {
     let security: TransactionSecurity
     let privateData: (() throws -> PrivateMaterializationResult)?
     var privateTree: PrivateTree? = nil
-    var installs: Bool { source != nil || security.replacement == .privateMaterialization }
+    var deferredLedger: (() throws -> Data?)? = nil
+    var installs: Bool {
+      source != nil || deferredLedger != nil || security.replacement == .privateMaterialization
+    }
   }
   private let store: StateStore
   private let checkpoint: (String) throws -> Void
@@ -376,6 +379,18 @@ package final class FileTransaction {
     unchanged += evidence
   }
 
+  /// Private native staging can determine the final lock evidence without exposing bindings.
+  package func stageResolvedLedger(
+    expecting original: TargetPrecondition, producing replacement: @escaping () throws -> Data?
+  ) throws {
+    let (path, evidence, security) = try request(store.resolvedURL, expecting: original)
+    guard !security.isPrivate else { throw CoreError.invalidState("invalid ledger access") }
+    requests.append(
+      .init(
+        path: path, evidence: evidence, source: nil, expectation: .init(), security: security,
+        privateData: nil, deferredLedger: replacement))
+  }
+
   private func validateUnchanged() throws {
     for evidence in unchanged { try evidence.validate(excludingTargets: targetPaths) }
   }
@@ -401,7 +416,11 @@ package final class FileTransaction {
     guard !requests.contains(where: { $0.path == path }) else {
       throw CoreError.invalidState("duplicate transaction destination")
     }
-    let evidence = try expecting ?? TargetPrecondition(destination)
+    let evidence =
+      try expecting
+      ?? (TransactionPaths.isMaterializedPin(path)
+        ? TargetPrecondition(materializedPin: destination, store: store)
+        : TargetPrecondition(destination))
     if let route = NativeTargetRoute.targetRoute(path), let snapshot = evidence.snapshot {
       let requiredKind: mode_t = route.isContainer ? S_IFDIR : S_IFREG
       guard snapshot.identity.kind == requiredKind else {
@@ -472,6 +491,10 @@ package final class FileTransaction {
   }
 
   package func commit() throws {
+    try commit(journalAdmissionLimits: .standard)
+  }
+
+  func commit(journalAdmissionLimits: LedgerLimits) throws {
     guard !requests.isEmpty else { return }
     for request in requests where request.security.replacement == .privateMaterialization {
       try store.excludeHostCommands(
@@ -524,7 +547,18 @@ package final class FileTransaction {
         try SourceCache(store: store, checkpoint: checkpoint).beginWatchReferenceUpdate()
       }
       for (index, request) in requests.enumerated() {
-        if let state = receiptIndices[index] {
+        session.preimageSizes[index] = request.evidence.size
+        if let replacement = request.deferredLedger {
+          if let bytes = try replacement() {
+            try session.stage(index, source: .data(bytes), expectation: request.expectation)
+          } else {
+            guard request.evidence.snapshot?.isRegular == true else {
+              throw CoreError.invalidState("missing deferred ledger preimage")
+            }
+            try session.requirePreimage(index)
+            try session.advance(index, to: .skipped)
+          }
+        } else if let state = receiptIndices[index] {
           try session.stage(index, source: request.source, expectation: request.expectation) {
             let bytes = try StateStore.encode(
               session.materializationReceipts(
@@ -545,6 +579,7 @@ package final class FileTransaction {
       try session.emit(.preconditions)
       try validateUnchanged()
       try session.validatePreimages()
+      try session.admitDisposal(journalLimits: journalAdmissionLimits)
       outcome.requireRecovery()
       for index in session.journal.entries.indices { try session.publish(index) }
       try validateUnchanged()
@@ -553,7 +588,7 @@ package final class FileTransaction {
       try session.finish(.committed)
       outcome.recordTerminal(.committed)
       try session.emit(.phase(.committed))
-      try session.dispose()
+      try session.dispose(checkingComplete: true)
       outcome.recoveryPending = false
     } catch {
       // Recovery names its checkpoints under `recovery.`, apart from the failed commit's.

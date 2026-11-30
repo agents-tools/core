@@ -85,19 +85,13 @@ package enum LedgerFreeze {
           guard let base = locations.sources[resource.snapshot.source] else {
             throw CoreError.invalidState("live skill needs explicit location")
           }
-          var location = base
-          location.path = base.path == "." ? resource.path : base.path + "/" + resource.path
           record = .init(
             kind: .liveEdit, source: id, path: resource.path, hash: resource.hash,
-            entries: [], location: location)
+            entries: [], location: base.appendingAuthoredPath(resource.path))
         } else {
           let url = try session.resource(snapshot: resource.snapshot, path: resource.path)
           let source = try ledger.rootSource(id)
-          // Rule replay needs only the matched bytes from the pinned snapshot. Embedding
-          // them avoids staging the producer's checkout as part of a small rule installation.
-          let git =
-            SourceCache.isObjectID(source.revision)
-            && !(component.key.kind == .instructions && component.recipients.contains(.antigravity))
+          let git = SourceCache.isObjectID(source.revision)
           let kind: LedgerResource.Kind =
             source.archive != nil
             ? .archive : resource.artifact != nil ? .artifact : git ? .git : .embedded

@@ -361,7 +361,7 @@ struct GitErrorTests {
     #expect(error.description == "Git could not clone https://example.com/source.git.")
   }
 
-  @Test func gitChildrenDisablePromptsAndPreserveCallerEnvironment() throws {
+  @Test func gitChildrenDisablePromptsAndUseTheEnvironmentForTheirTransport() throws {
     let root = try temporaryDirectory()
     defer { removeTemporaryDirectory(root) }
     let upstream = root.appendingPathComponent("source")
@@ -374,28 +374,37 @@ struct GitErrorTests {
     try Data(
       """
       #!/bin/sh
-      printf '%s|%s|%s|%s\\n' "$GIT_TERMINAL_PROMPT" "$GCM_INTERACTIVE" \
-        "$GIT_TEST_SENTINEL" "$SSH_AUTH_SOCK" >> "$GIT_TEST_LOG"
+      root=${0%/bin/git}
+      printf '%s|%s|%s|%s|%s|%s\\n' "$GIT_TERMINAL_PROMPT" "$GCM_INTERACTIVE" \
+        "$GIT_TEST_SENTINEL" "$SSH_AUTH_SOCK" "$GIT_CONFIG_GLOBAL" "$GIT_ALLOW_PROTOCOL" \
+        >> "$root/git-environment.log"
       exec /usr/bin/git "$@"
       """.utf8
     ).write(to: git)
     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: git.path)
     let log = root.appendingPathComponent("git-environment.log")
+    let config = root.appendingPathComponent("git-global-config")
+    try Data().write(to: config)
     let process = try stateTestProcess(
       root: root, arguments: ["git-environment"],
       environment: [
         "PATH": bin.path + ":" + (ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin"),
         "GIT_TERMINAL_PROMPT": "1", "GCM_INTERACTIVE": "always",
         "GIT_TEST_SENTINEL": "preserved", "SSH_AUTH_SOCK": "fixture-socket",
-        "GIT_TEST_LOG": log.path,
+        "GIT_CONFIG_GLOBAL": config.path, "GIT_ALLOW_PROTOCOL": "file:ssh",
       ])
     process.waitUntilExit()
 
     #expect(process.terminationStatus == 0)
-    let lines = try String(contentsOf: log, encoding: .utf8).split(separator: "\n")
-    // Clone/fetch hold a mirror lock; local inspection uses Foundation.Process.
-    #expect(lines.count >= 12)
-    #expect(lines.allSatisfy { $0 == "0|never|preserved|fixture-socket" })
+    let lines = try String(contentsOf: log, encoding: .utf8).split(separator: "\n").map(String.init)
+    let inherited = "0|never|preserved|fixture-socket|\(config.path)|"
+    let plumbing = "0||||/dev/null|"
+    let advertisement = "0||||/dev/null|file"
+    #expect(lines.contains(inherited + "file:ssh"))
+    #expect(lines.contains(plumbing))
+    #expect(lines.contains(advertisement))
+    let expected: Set = [inherited, inherited + "file:ssh", plumbing, advertisement]
+    #expect(Set(lines).subtracting(expected).isEmpty)
   }
 
   private func expectConcise(

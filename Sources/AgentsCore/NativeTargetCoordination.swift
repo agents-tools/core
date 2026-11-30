@@ -982,7 +982,7 @@ final class TransactionLockContext {
     absentRoots: [AbsentSharedRoot] = [], admissions: [SharedResource] = [],
     requestedRoutes: Set<NativeTargetRoute> = [], installations: [SkillInstallationTarget] = []
   ) {
-    scopeURL = store.directory.standardizedFileURL
+    scopeURL = store.physicalDirectory
     self.resources = resources
     self.admissions = admissions.isEmpty ? resources : admissions
     resourcesByIdentity = Dictionary(
@@ -1005,7 +1005,7 @@ final class TransactionLockContext {
 
   static func current(_ store: StateStore) -> TransactionLockContext? {
     let context = Thread.current.threadDictionary[threadKey] as? TransactionLockContext
-    return context?.scopeURL.path == store.directory.standardizedFileURL.path ? context : nil
+    return context?.scopeURL.path == store.physicalDirectory.path ? context : nil
   }
 
   func run<T>(_ body: () throws -> T) throws -> T {

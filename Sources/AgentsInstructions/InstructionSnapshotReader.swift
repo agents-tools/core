@@ -16,10 +16,11 @@ package enum InstructionSnapshotReader {
     guard Declaration.isInstructionName(name) else {
       throw CoreError.invalidSource("invalid instruction name: \(name)")
     }
-    let root = try view.directory()
+    let root = try view.directory(requiringContents: false)
     let container =
       root.lastPathComponent == ".agent" ? "instructions" : InstructionSources.ownContainer
-    let file = root.appendingPathComponent(container).appendingPathComponent(name + ".md")
+    let file = try view.discoveryResource(
+      container + "/" + name + ".md", recursive: false, followsLinks: false, optional: true)
     let path = try view.relativePath(file)
     try InstructionSources.requireNoLinks(file, below: view.root)
     guard FileManager.default.fileExists(atPath: file.path) else { return nil }
@@ -29,7 +30,7 @@ package enum InstructionSnapshotReader {
   package static func read(_ view: SourceSnapshot, own: Bool = false) throws
     -> [SnapshotInstruction]
   {
-    let root = try view.directory()
+    let root = try view.directory(requiringContents: false)
     let containers =
       own
       ? [root.lastPathComponent == ".agent" ? "instructions" : InstructionSources.ownContainer]
@@ -37,7 +38,8 @@ package enum InstructionSnapshotReader {
     var names = Set<String>()
     var result: [SnapshotInstruction] = []
     for container in containers {
-      let directory = root.appendingPathComponent(container)
+      let directory = try view.discoveryResource(
+        container, recursive: true, followsLinks: false, optional: true)
       for (name, file) in try InstructionSources.files(in: directory, tree: view.root) {
         try Task.checkCancellation()
         guard names.insert(name).inserted else {

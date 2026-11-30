@@ -25,7 +25,7 @@ extension Expansion {
       view = try selectedView(address, key: componentKey)
     }
     let container = try view.relativePath(
-      PathSafety.resolvedChild(base: view.directory(), subpath: path))
+      PathSafety.resolvedChild(base: view.directory(requiringContents: false), subpath: path))
     let recipients = condition.recipients(
       requested: agents ?? context.declaration.defaultAgents,
       scope: linking.store.scope, platform: linking.platform)
@@ -45,6 +45,7 @@ extension Expansion {
     guard entries.count == 1, let (profile, document) = entries.first else {
       throw LinkError.invalid("plugin requires one supported native container manifest", chain)
     }
+    _ = try view.resource(container, recursive: true)
     let proposal = try SourceImport.preview(
       .init(profile: profile, root: view.root, document: document))
     if let failure = proposal.diagnostics.first(where: {
@@ -204,7 +205,8 @@ extension Expansion {
       }
       return try ResourceDeclaration(
         path: view.relativePath(
-          PathSafety.resolvedChild(base: view.directory(), subpath: value.path)))
+          PathSafety.resolvedChild(
+            base: view.directory(requiringContents: false), subpath: value.path)))
     }
     func run(_ value: ExecutableDeclaration) throws -> ExecutableDeclaration {
       var value = value
@@ -281,7 +283,9 @@ enum PluginManifestSelection {
       (.geminiExtensionV1, "gemini-extension.json"),
     ] {
       let relative = path(suffix)
-      if FileManager.default.fileExists(atPath: try view.resource(relative).path) {
+      if FileManager.default.fileExists(
+        atPath: try view.resource(relative, recursive: false, optional: true).path)
+      {
         entries.append((profile, relative))
       }
     }

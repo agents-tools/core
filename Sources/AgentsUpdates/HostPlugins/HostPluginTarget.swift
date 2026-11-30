@@ -88,10 +88,9 @@ struct HostPluginTarget: Sendable {
           try SourceResolutionSession.withTemporaryRead(store: stored.store) { session in
             let snapshot = try session.localSnapshot(
               .init(kind: .local, location: stored.source.path, path: source.path))
-            let relative = try snapshot.relativePath(
-              snapshot.directory().appendingPathComponent(manifest))
+            let file = try snapshot.discoveryResource(manifest, recursive: false, optional: true)
             return try TargetPrecondition.readingFile(
-              snapshot.resource(relative), maximumFileBytes: ManifestLimits.Input.bytes
+              file, maximumFileBytes: ManifestLimits.Input.bytes
             ).bytes
           }
         }
