@@ -88,7 +88,11 @@ Before entering the C parser, the entire input must fit the caller's maximum
 uninterrupted-byte envelope. This covers strings, keys, skipped comments and
 whitespace alike. The fixed grammar also reserves a conservative logical node
 envelope of four nodes per input byte plus the document root before CST entry;
-traversal and progress callbacks consume additional work. The progress callback
+traversal and progress callbacks consume additional work. Callers configuring
+`NativeDocumentBudget` must scale `nodes` with `maximumBytes` (strictly above
+`4 * maximumBytes + 1` plus traversal work, rather than a flat constant below
+that expansion) and exercise parsers at realistic host-configuration byte
+scales. The progress callback
 checks the same cancellation source and budget between parser work intervals.
 All parser/tree handles are synchronously released on every exit.
 
