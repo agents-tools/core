@@ -307,6 +307,14 @@ enum Discovery {
     var directories: [URL] = []
     var groups: [String: String] = [:]
     let decoder = JSONDecoder()
+    let maximumManifestBytes = 16 * 1024 * 1024
+
+    func metadataBytes(_ path: String) throws -> Data? {
+      let file = base.appendingPathComponent(path).resolvingSymlinksInPath()
+      guard !isDirectory(file) else { return nil }
+      let input = try TargetPrecondition.readingFile(file, maximumFileBytes: maximumManifestBytes)
+      return input.bytes
+    }
 
     func add(_ root: URL, name: String?, skills: [String], prefer: Bool = false) {
       for path in skills where path.hasPrefix("./") {
@@ -319,8 +327,7 @@ enum Discovery {
     }
 
     for path in [".claude-plugin/marketplace.json", ".agents/plugins/marketplace.json"] {
-      let file = base.appendingPathComponent(path)
-      guard let data = try FileSystem.readUnlessDenied(at: file),
+      guard let data = try metadataBytes(path),
         let manifest = try? decoder.decode(MarketplaceManifest.self, from: data)
       else { continue }
       let root = manifest.metadata?.pluginRoot
@@ -339,8 +346,7 @@ enum Discovery {
     }
 
     for path in [".claude-plugin/plugin.json", "plugin.json"] {
-      let file = base.appendingPathComponent(path)
-      guard let data = try FileSystem.readUnlessDenied(at: file),
+      guard let data = try metadataBytes(path),
         let manifest = try? decoder.decode(PluginManifest.self, from: data),
         path != "plugin.json" || manifest.schema == AgentPluginManifest.schema
       else { continue }

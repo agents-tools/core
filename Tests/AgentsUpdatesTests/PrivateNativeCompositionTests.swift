@@ -413,4 +413,62 @@ extension PrivateNativeCompositionTests {
     #expect(inspection.deployments.first?.privateMaterialization == true)
     #expect(inspection.deployments.first?.status == .current)
   }
+
+  @Test(arguments: [false, true])
+  func codexInstallDetectsPrivateReceiptPublishedDuringCommand(_ stale: Bool) async throws {
+    let fixture = try HostPluginFixture()
+    let config = fixture.home.appendingPathComponent(".codex/config.toml")
+    try fixture.declare(
+      """
+      components:
+        - kind: mcpServer
+          name: service
+          agents: [codex]
+          transport:
+            kind: stdio
+            executable: fixture-mcp
+            environment: {TOKEN: {secret: token}}
+        - {kind: hostPlugin, name: github, pluginId: github@curated, agents: [codex]}
+      """, scope: .user)
+    let provider = NativeBindings()
+    let toggle = #"[plugins."github@curated"]"# + "\nenabled = true\n"
+    let runner = RecordingHostRunner { argv, environment in
+      guard argv == ["codex", "plugin", "add", "github@curated", "--json"] else { return .failed }
+      do {
+        if !stale {
+          try fixture.write(toggle, at: config)
+          try FileManager.default.setAttributes(
+            [.posixPermissions: 0o600], ofItemAtPath: config.path)
+        }
+        _ = try UpdateOperations.withPreparedUpdate(
+          scope: .user, environment: environment, bindingProvider: provider
+        ) { try $0.apply() }
+        if stale {
+          let handle = try FileHandle(forWritingTo: config)
+          defer { try? handle.close() }
+          try handle.seekToEnd()
+          try handle.write(contentsOf: Data(("\n" + toggle).utf8))
+        }
+        try fixture.codexBundle("curated/github/1")
+        return .success
+      } catch {
+        Issue.record(error)
+        return .failed
+      }
+    }
+    let result = try await HostPluginExecutor.sync(
+      scope: .user, apply: true, environment: fixture.environment, runner: runner)
+    #expect(result.first?.outcome == .failed)
+    #expect(result.first?.status.installed == true)
+    #expect(result.first?.status.effectiveEnabled == true)
+    #expect(await runner.calls.count == 1)
+    #expect(provider.calls.withLock { $0 } == 1)
+    let diagnostic = try #require(result.first?.diagnostic)
+    if stale {
+      #expect(diagnostic.contains("no longer matches the live file"))
+    } else {
+      #expect(diagnostic.contains("appeared") && diagnostic.contains("during the host command"))
+    }
+    #expect(diagnostic.contains("before retrying"))
+  }
 }

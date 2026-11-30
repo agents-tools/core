@@ -466,9 +466,18 @@ final class UpdatePlan {
       let complete = try DeploymentConstruction.complete(
         native, linked: linked, store: store, previous: previous, platform: platform, roots: roots,
         session: session)
+      var desired = complete.ledger
+      let names = Set(request.names)
+      try DeploymentConstruction.preserveUnselectedLegacyCodexSkills(
+        in: &desired, previous: previous, scope: store.scope, roots: roots
+      ) { owner, ledger in
+        try ArtifactAggregation.selects(
+          owner, in: ledger, roots: roots, kinds: request.kinds, names: names,
+          identities: request.selectedIdentities, retargetedInstructions: retargetedInstructions)
+      }
       if marketplaceLock == nil {
         let required = try SkillLifecycle.installationTargets(previous, store: store).merging(
-          SkillLifecycle.installationTargets(complete.ledger, store: store),
+          SkillLifecycle.installationTargets(desired, store: store),
           uniquingKeysWith: { _, next in next })
         guard Set(required.keys).isSubset(of: Set(installations.keys)) else {
           throw RequiredRoutes(routes: routes, installations: required)
@@ -483,7 +492,7 @@ final class UpdatePlan {
       try checkpoint("plan.skills")
       let roots = store.ledgerRoots(recordedIn: previous)
       return try LedgerReplay.withPreparedLowerings(
-        complete.ledger, store: store, roots: roots, limits: .standard,
+        desired, store: store, roots: roots, limits: .standard,
         sourcePolicy: sourcePolicy.effective,
         requireRecordedTransport: organization.evaluator.requiresRecordedGitOrigin,
         acquisitions: session.acquisitions

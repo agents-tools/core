@@ -400,6 +400,38 @@ extension HostPluginExecutorTests {
     #expect(await registrationRunner.calls == [add])
   }
 
+  @Test(arguments: ["github", "git"])
+  func claudeRejectsCustomCatalogPathForADefaultRepositorySelector(_ type: String) async throws {
+    let fixture = try HostPluginFixture()
+    try fixture.declare(
+      """
+      components:
+        - {kind: hostPlugin, name: review, pluginId: review@work, marketplace: https://github.com/team/work.git, agents: [claude-code]}
+      """, scope: .user)
+    let registry = fixture.home.appendingPathComponent(".claude/plugins/known_marketplaces.json")
+    let repository =
+      type == "github" ? #""repo":"team/work""# : #""url":"https://github.com/team/work.git""#
+    func record(_ path: String) -> String {
+      """
+      {"work":{"source":{"source":"\(type)",\(repository),"path":"\(path)"}}}
+      """
+    }
+    try fixture.write(record("catalogs/foreign.json"), at: registry)
+    let runner = RecordingHostRunner { _, _ in .failed }
+    let rejected = try await HostPluginExecutor.sync(
+      scope: .user, apply: true, environment: fixture.environment, runner: runner)
+    #expect(rejected.first?.outcome == .unsupported)
+    #expect(rejected.first?.diagnostic?.contains("provenance") == true)
+    #expect(await runner.calls.isEmpty)
+
+    try fixture.write(record("./.claude-plugin/marketplace.json"), at: registry)
+    let preview = try HostPluginExecutor.preview(scope: .user, environment: fixture.environment)
+    #expect(
+      preview.first?.commands.first == [
+        "claude", "plugin", "install", "review@work", "--scope", "user",
+      ])
+  }
+
   @Test func claudeDetectsForeignMarketplaceDeclaredInProjectSettings() async throws {
     let fixture = try HostPluginFixture()
     try fixture.declare(

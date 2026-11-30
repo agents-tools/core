@@ -465,16 +465,19 @@ command, including failures, timeouts, and cancellation of an in-flight
 command. Cancellation preserves completed results. Codex and Antigravity
 project settings changes use recoverable native file publication. Codex uses
 the existing config coordination routes and defers to any private MCP
-materialization receipt on the same file. Project settings edits require a
-physical destination within project authority. Claude Code uses host commands
-with its selected user, project, or local scope.
+materialization receipt on the same file. Codex commands check for receipts
+before launch and reconcile any receipt published during the command before
+reporting success. Project settings edits require a physical destination
+within project authority. Claude Code uses host commands with its selected
+user, project, or local scope.
 
 The manifest's `hostPlugin` declaration takes explicit recipients and either
 a marketplace ID or one source-backed bundle. Source-backed inspection reads a
-local checkout, including active exported groups from local producers, and
-verifies the host marketplace origin or registered project bundle path before
-reconciling an existing registration. Conflicting enablement declarations for
-one host, scope and plugin ID are surfaced before execution.
+local checkout, including active exported groups from local producers. Stored
+bundle exports come from a verified snapshot. Existing registrations are
+reconciled against the host marketplace origin or registered project bundle
+path. Conflicting enablement declarations for one host, scope and plugin ID
+are surfaced before execution.
 The combined update graph continues to freeze and replay `kind: plugin`
 through its existing resource and transaction path.
 

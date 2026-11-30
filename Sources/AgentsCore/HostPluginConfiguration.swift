@@ -56,6 +56,33 @@ package enum HostPluginConfigurationRoute {
     }
   }
 
+  /// Vendor commands run unlocked. Readback must check for a managed generation published
+  /// while the command was running, even when the plugin itself now looks current.
+  package func checkAfterHostCommand(store: StateStore) throws {
+    let native = route(store.scope)
+    try store.withReadLock(footprint: [native]) {
+      try requireScope(store)
+      let target = try store.nativeTarget(for: native)
+      try requireProjectAuthority(target.url, store: store)
+      guard try store.hasMaterializationReceipt(for: target) else { return }
+      let settings = "\(store.scope.rawValue)-scope Codex settings"
+      do {
+        let live = try TargetPrecondition(target.url)
+        guard live.exists, try store.materializationReceipt(for: target) != nil else {
+          throw CoreError.invalidState("private settings or their receipt are missing")
+        }
+        try live.validate()
+      } catch {
+        throw CoreError.invalidState(
+          "A private MCP materialization receipt for \(settings) no longer matches the live file. Reconcile the managed MCP settings and receipt before retrying host plugin sync."
+        )
+      }
+      throw CoreError.invalidState(
+        "A private MCP materialization appeared in \(settings) during the host command. Review the managed MCP settings and plugin state before retrying host plugin sync."
+      )
+    }
+  }
+
   package func edit(
     store: StateStore, maximumFileBytes: Int,
     checkpoint: @escaping (String) throws -> Void = { _ in },

@@ -43,7 +43,7 @@ struct HostPluginTarget: Sendable {
     }
     var targets: [Self] = []
     var seenGroups = Set<[String]>()
-    var producers: [String: Context] = [:]
+    var producers: [[String]: Context] = [:]
     func permits(_ condition: DeclarationCondition?, agent: AgentID) -> Bool {
       (condition?.agents?.contains(agent) ?? true)
         && (condition?.scopes?.contains(scope) ?? true)
@@ -66,27 +66,51 @@ struct HostPluginTarget: Sendable {
       guard let source = context.declaration.sources[alias], source.kind == .local,
         source.requirement == nil
       else { throw CoreError.unsupported("Host plugin exports require a readable local source.") }
-      let origin = source.localURL(environment: environment).resolvingSymlinksInPath()
+      let declared = source.localURL(environment: environment)
+      let origin = declared.resolvingSymlinksInPath()
       let root = try PathSafety.resolvedChild(base: origin, subpath: source.path ?? ".")
         .resolvingSymlinksInPath()
-      let file = root.appendingPathComponent(
-        root.lastPathComponent == ".agent" ? "agents.yaml" : ".agent/agents.yaml")
+      let manifest = root.lastPathComponent == ".agent" ? "agents.yaml" : ".agent/agents.yaml"
+      let file = root.appendingPathComponent(manifest)
       guard PathSafety.isContained(file.resolvingSymlinksInPath(), in: origin) else {
         throw CoreError.unsafePath("Host plugin export escapes its source.")
       }
-      if let cached = producers[root.path] { return cached }
-      guard producers.count < 256,
-        let data = try TargetPrecondition.readingFile(
+      let stored = storedProducer(declared: declared, physical: origin, store: store)
+      let producerKey = [root.path, stored?.source.path ?? ""]
+      if let cached = producers[producerKey] { return cached }
+      guard producers.count < 256 else {
+        throw CoreError.unsupported("Host plugin export declaration is unavailable.")
+      }
+      let bytes: Data?
+      if let stored {
+        // Read the exact snapshot whose marker and tree passed stored-source admission.
+        bytes = try stored.store.withReadLock {
+          try SourceResolutionSession.withTemporaryRead(store: stored.store) { session in
+            let snapshot = try session.localSnapshot(
+              .init(kind: .local, location: stored.source.path, path: source.path))
+            let relative = try snapshot.relativePath(
+              snapshot.directory().appendingPathComponent(manifest))
+            return try TargetPrecondition.readingFile(
+              snapshot.resource(relative), maximumFileBytes: ManifestLimits.Input.bytes
+            ).bytes
+          }
+        }
+      } else {
+        bytes = try TargetPrecondition.readingFile(
           file, maximumFileBytes: ManifestLimits.Input.bytes
-        ).bytes
-      else { throw CoreError.unsupported("Host plugin export declaration is unavailable.") }
+        )
+        .bytes
+      }
+      guard let data = bytes else {
+        throw CoreError.unsupported("Host plugin export declaration is unavailable.")
+      }
       let document = try DeclarationDocument(bytes: Array(data), identity: .init(file.path))
       var producerEnvironment = environment
       producerEnvironment.projectDirectory = root
       let loaded = try ManifestProjection.declaration(
         of: document, environment: producerEnvironment)
       let result = Context(root: root, declaration: loaded)
-      producers[root.path] = result
+      producers[producerKey] = result
       return result
     }
     func visit(
@@ -120,7 +144,7 @@ struct HostPluginTarget: Sendable {
               marketplaceSource: nil,
               issue: (
                 .unsupported,
-                "Host plugins could not be inspected in group '\(label)'. Use a readable local exported group."
+                "Host plugins could not be inspected in group '\(label)'. Use a readable local exported group or verify the installed bundle."
               )))
         }
         return
@@ -157,6 +181,28 @@ struct HostPluginTarget: Sendable {
       }
     }
     return targets
+  }
+
+  private static func storedProducer(declared: URL, physical: URL, store: StateStore)
+    -> (store: StateStore, source: URL)?
+  {
+    let other = StateStore(
+      scope: store.scope == .user ? .project : .user, environment: store.environment)
+    for candidate in [store, other] {
+      if BundleSourceLocation.container(of: declared, in: candidate) != nil {
+        return (candidate, declared)
+      }
+      let key = physical.deletingLastPathComponent().lastPathComponent
+      guard physical.lastPathComponent == BundleSourceLocation.tree,
+        BundleSourceLocation.isKey(key)
+      else { continue }
+      let canonical = candidate.directory.appendingPathComponent(BundleSourceLocation.directory)
+        .appendingPathComponent(key).appendingPathComponent(BundleSourceLocation.tree)
+      if canonical.resolvingSymlinksInPath().path == physical.path {
+        return (candidate, canonical)
+      }
+    }
+    return nil
   }
 
   private static func resolve(

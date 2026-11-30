@@ -63,7 +63,8 @@ struct CodexUserIsolationTests {
     }
   }
 
-  @Test func instructionOnlyRestorePreservesLegacySkillOwnership() throws {
+  @Test(arguments: [false, true])
+  func instructionOnlyRestoreOrUpdatePreservesLegacySkillOwnership(_ restore: Bool) throws {
     let fixture = try SkillFixture()
     try fixture.skill("demo", body: "managed")
     let instructions = fixture.repo.appendingPathComponent("instructions")
@@ -83,8 +84,13 @@ struct CodexUserIsolationTests {
     try FileManager.default.createDirectory(at: privateSkill, withIntermediateDirectories: true)
     try Data("unmanaged private".utf8).write(to: privateSkill.appendingPathComponent("SKILL.md"))
 
-    _ = try InstructionOperations.installResolvedReport(
-      scope: .user, environment: fixture.environment)
+    if restore {
+      _ = try InstructionOperations.installResolvedReport(
+        scope: .user, environment: fixture.environment)
+    } else {
+      _ = try InstructionOperations.updateInstalled(
+        scope: .user, environment: fixture.environment, apply: true)
+    }
     let ledger = try fixture.store(.user).loadLedger()
     #expect(
       ledger.deployments.first { $0.route == "agents/skill@1" }?.target.root == "skills-codex")

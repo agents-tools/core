@@ -336,13 +336,45 @@ public enum HostPluginExecutor {
         guard !ran.contains(command.argv) else {
           return finish(.failed, "Host readback did not confirm the completed command.")
         }
+        let codexStores =
+          target.agent == .codex
+          ? (target.scope == .user ? [InstallScope.user] : [.user, .project]).map {
+            StateStore(scope: $0, environment: locations.environment)
+          } : []
+        do {
+          for store in codexStores {
+            try HostPluginConfigurationRoute.codex.checkEditable(store: store)
+          }
+        } catch CoreError.unsupported(let reason) {
+          return finish(.unsupported, reason)
+        } catch {
+          return finish(.failed, "Codex settings could not be verified before the host command.")
+        }
         ran.append(command.argv)
         let result = await runner.run(argv: command.argv, environment: locations.environment)
+        let readback: @Sendable () -> (Plan, String?) = {
+          let observed = plan(target, locations: locations)
+          do {
+            for store in codexStores {
+              try HostPluginConfigurationRoute.codex.checkAfterHostCommand(store: store)
+            }
+          } catch CoreError.invalidState(let reason) {
+            return (observed, reason)
+          } catch {
+            return (
+              observed,
+              "Codex settings could not be verified after the host command. Check the managed MCP settings before retrying host plugin sync."
+            )
+          }
+          return (observed, nil)
+        }
+        let reconciled =
+          Task.isCancelled ? await Task.detached(operation: readback).value : readback()
+        current = reconciled.0
+        if let conflict = reconciled.1 { return finish(.failed, conflict) }
         if Task.isCancelled {
-          current = await Task.detached { plan(target, locations: locations) }.value
           return finish(.failed, "Host plugin synchronization was cancelled.")
         }
-        current = plan(target, locations: locations)
         switch result {
         case .success:
           if command.role == .install, current.preview.status.installed == true { installed = true }

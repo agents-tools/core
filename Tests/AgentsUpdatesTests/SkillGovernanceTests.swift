@@ -172,6 +172,51 @@ extension SkillGovernanceTests {
     #expect(exact.skillBudgets?.first?.skills == 2)
   }
 
+  @Test(arguments: [nil, true] as [Bool?])
+  func claudeMarketplaceDefaultPrecedesManifestAndPlansEnable(_ manifestDefault: Bool?) async throws
+  {
+    let fixture = try HostPluginFixture()
+    let claude = fixture.home.appendingPathComponent(".claude")
+    let bundle = claude.appendingPathComponent("plugins/cache/work/review/1")
+    let catalog = claude.appendingPathComponent("plugins/marketplaces/work")
+    let manifest =
+      #"{"name":"tools""# + (manifestDefault == true ? #","defaultEnabled":true"# : "") + "}"
+    try fixture.write(manifest, at: bundle.appendingPathComponent(".claude-plugin/plugin.json"))
+    try fixture.skill(
+      path: bundle.appendingPathComponent("skills/review"), name: "review", description: "Review")
+    try fixture.write(
+      #"{"plugins":{"review@work":[{"scope":"user","installPath":"\#(bundle.path)"}]}}"#,
+      at: claude.appendingPathComponent("plugins/installed_plugins.json"))
+    try fixture.write(
+      #"{"work":{"source":{"source":"github","repo":"team/work","path":"catalogs/marketplace.json"},"installLocation":"\#(catalog.path)"}}"#,
+      at: claude.appendingPathComponent("plugins/known_marketplaces.json"))
+    try fixture.write(
+      #"{"name":"work","plugins":[{"name":"review","defaultEnabled":false}]}"#,
+      at: catalog.appendingPathComponent("catalogs/marketplace.json"))
+    try fixture.declare(
+      """
+      components:
+        - {kind: hostPlugin, name: review, pluginId: review@work, agents: [claude-code]}
+      """, scope: .user)
+    let inventory = try HostPluginExecutor.inspect(
+      scope: .user, agents: [.claudeCode], environment: fixture.environment)
+    #expect(inventory.first?.installed == true)
+    #expect(inventory.first?.explicitEnabled == nil)
+    #expect(inventory.first?.effectiveEnabled == false)
+    let doctor = try SkillGovernance.inspect(
+      scope: .user, agents: [.claudeCode], environment: fixture.environment)
+    #expect(doctor.skillBudgets == nil)
+    let runner = RecordingHostRunner { _, _ in .failed }
+    let preview = try await HostPluginExecutor.sync(
+      scope: .user, agents: [.claudeCode], environment: fixture.environment, runner: runner)
+    #expect(preview.first?.status.drift == .enablement)
+    #expect(
+      preview.first?.preview.commands == [
+        ["claude", "plugin", "enable", "review@work", "--scope", "user"]
+      ])
+    #expect(await runner.calls.isEmpty)
+  }
+
   @Test func antigravityIncludesPersonalInventoryAndRecursivelyInheritedExcludes() throws {
     let fixture = try HostPluginFixture()
     let personal = fixture.home.appendingPathComponent(".gemini/config")

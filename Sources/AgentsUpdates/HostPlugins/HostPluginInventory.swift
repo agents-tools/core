@@ -139,6 +139,8 @@ struct HostPluginLocations: Sendable {
     return false
   }
 
+  private static let claudeMarketplaceManifest = ".claude-plugin/marketplace.json"
+
   private func claude(
     _ selection: ClaudePluginScope, scope: InstallScope, verifyMarketplace: Bool
   ) throws -> HostPluginInventory {
@@ -165,8 +167,20 @@ struct HostPluginLocations: Sendable {
     }
     let market = try HostPluginDocuments.read(
       claudeUser.appendingPathComponent("plugins/known_marketplaces.json"))
-    for (name, value) in try HostPluginDocuments.fields(market?.hostValue([])) {
+    let registrations = try HostPluginDocuments.fields(market?.hostValue([]))
+    for (name, value) in registrations {
       try result.marketplaces[name, default: []].append(claudeMarketplaceOrigin(value))
+    }
+    var catalogEntries: [String: [String: NativeValue]] = [:]
+    func marketplaceDefault(for id: String) throws -> Bool? {
+      let parts = id.split(separator: "@", omittingEmptySubsequences: false)
+      guard parts.count == 2, HostPluginDocuments.safeID(String(parts[1])) else { return nil }
+      let name = String(parts[1])
+      if catalogEntries[name] == nil {
+        catalogEntries[name] = try claudeCatalogEntries(
+          name: name, registration: registrations[name])
+      }
+      return try HostPluginDocuments.boolean(catalogEntries[name]?[String(parts[0])])
     }
     let ids = settings.values.reduce(into: Set(entries.keys)) { $0.formUnion($1.keys) }
     for id in ids.sorted() {
@@ -202,10 +216,13 @@ struct HostPluginLocations: Sendable {
       let name =
         try manifest?.hostValue(["name"])?.hostString
         ?? String(id.split(separator: "@").first ?? Substring(id))
-      let defaultEnabled = try HostPluginDocuments.boolean(manifest?.hostValue(["defaultEnabled"]))
+      let effective: Bool? =
+        try locations.isEmpty
+        ? nil
+        : configured ?? marketplaceDefault(for: id)
+          ?? HostPluginDocuments.boolean(manifest?.hostValue(["defaultEnabled"])) ?? true
       result.plugins[id] = .init(
-        id: id, name: name, installed: installed, explicit: explicit,
-        effective: locations.isEmpty ? nil : (configured ?? defaultEnabled ?? true),
+        id: id, name: name, installed: installed, explicit: explicit, effective: effective,
         locations: locations)
     }
     return result
@@ -224,12 +241,57 @@ struct HostPluginLocations: Sendable {
         file.deletingLastPathComponent().lastPathComponent == ".claude-plugin"
       else { return nil }
       return file.deletingLastPathComponent().deletingLastPathComponent().path
-    case "git", "url":
+    case "git", "github":
+      // The declaration's repository selector denotes the default catalog.
+      if let path = source["path"] {
+        guard let path = path.hostString, !path.contains("\\"),
+          (try? PathSafety.sanitizeSubpath(path)) == Self.claudeMarketplaceManifest
+        else { return nil }
+      }
+      let locator = source["source"]?.hostString == "github" ? "repo" : "url"
+      return source["ref"] == nil ? source[locator]?.hostString : nil
+    case "url":
       return source["ref"] == nil ? source["url"]?.hostString : nil
-    case "github":
-      return source["ref"] == nil ? source["repo"]?.hostString : nil
     default: return nil
     }
+  }
+
+  private func claudeCatalogEntries(name: String, registration: NativeValue?)
+    throws -> [String: NativeValue]
+  {
+    let fields = try HostPluginDocuments.fields(registration)
+    let source = try HostPluginDocuments.fields(fields["source"])
+    let type = source["source"]?.hostString
+    let file: URL
+    if type == "file", let path = source["path"]?.hostString, path.hasPrefix("/") {
+      file = URL(fileURLWithPath: path)
+    } else {
+      let installed = fields["installLocation"]?.hostString
+      let location = installed ?? (type == "directory" ? source["path"]?.hostString : nil)
+      if let location, !location.hasPrefix("/") { return [:] }
+      let root =
+        location.map { URL(fileURLWithPath: $0) }
+        ?? claudeUser.appendingPathComponent("plugins/marketplaces").appendingPathComponent(name)
+      if type == "url", !Self.isDirectory(root), installed != nil {
+        file = root
+      } else {
+        let path =
+          (type == "git" || type == "github") ? source["path"]?.hostString : nil
+        file = try PathSafety.resolvedChild(
+          base: root, subpath: path ?? Self.claudeMarketplaceManifest)
+      }
+    }
+    guard let catalog = try HostPluginDocuments.read(file),
+      try catalog.hostValue(["name"])?.hostString == name
+    else { return [:] }
+    var defaults: [String: NativeValue] = [:]
+    for entry in try HostPluginDocuments.list(catalog.hostValue(["plugins"])) {
+      let plugin = try HostPluginDocuments.fields(entry)
+      if let id = plugin["name"]?.hostString, let value = plugin["defaultEnabled"] {
+        defaults[id] = value
+      }
+    }
+    return defaults
   }
 
   private func antigravity(_ scope: InstallScope) throws -> HostPluginInventory {
