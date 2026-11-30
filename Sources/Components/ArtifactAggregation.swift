@@ -1113,9 +1113,6 @@ package final class ArtifactAggregation: PreparedEvidence {
     components: [ComponentOutputEntry] = [], oldComponents: [ComponentOutputEntry] = []
   ) throws {
     let url = URL(fileURLWithPath: path)
-    let capture = try TargetPrecondition.readingFile(url)
-    targets[path] = try capture.evidence.capturingPublicationAccess()
-    fingerprints.append(try capture.evidence.displayEvidence(includeContent: false))
     let old = try previous.lowerings.filter { $0.format.hasSuffix("-mcp@1") }.compactMap {
       lowering -> NativeMCPContribution? in
       let c = try MCPLayoutV1.contribution(lowering, ledger: previous)
@@ -1132,6 +1129,31 @@ package final class ArtifactAggregation: PreparedEvidence {
       let target = contributions.first?.2 ?? components.first?.target ?? oldComponents.first?.target
         ?? priorTarget
     else { return }
+    func componentBindings(_ entries: [ComponentOutputEntry]) -> Bool {
+      entries.contains { entry in
+        switch entry.output.content {
+        case .member(_, let value): !value.bindings.isEmpty
+        case .hook(let hook): !hook.value.bindings.isEmpty
+        case .generatedLSPPlugin(_, _, let value): !value.bindings.isEmpty
+        default: false
+        }
+      }
+    }
+    let recordedOldBindings =
+      old.contains { $0.bindings.contains { !$0.reference } } || componentBindings(oldComponents)
+    let sensitiveBindings =
+      recordedOldBindings
+      || contributions.contains { $0.1.bindings.contains { !$0.reference } }
+      || componentBindings(components)
+    let sensitive = try sensitiveBindings || store.materializationReceipt(for: target) != nil
+    let privatePlan =
+      try sensitive
+      ? store.preparePrivateMaterialization(
+        target, changingAccess: changingAccess,
+        requiringReceiptForExistingTarget: recordedOldBindings) : nil
+    let capture = try TargetPrecondition.readingFile(url)
+    targets[path] = try capture.evidence.capturingPublicationAccess()
+    fingerprints.append(try capture.evidence.displayEvidence(includeContent: false))
     let format =
       components.first?.output.route.documentFormat ?? oldComponents.first?.output.route
       .documentFormat
@@ -1302,28 +1324,6 @@ package final class ArtifactAggregation: PreparedEvidence {
     var desired = try keyed(desiredItems)
     var prior = try keyed(oldItems)
     let keys = Set(desired.keys).union(prior.keys).sorted()
-    func componentBindings(_ entries: [ComponentOutputEntry]) -> Bool {
-      entries.contains { entry in
-        switch entry.output.content {
-        case .member(_, let value): !value.bindings.isEmpty
-        case .hook(let hook): !hook.value.bindings.isEmpty
-        case .generatedLSPPlugin(_, _, let value): !value.bindings.isEmpty
-        default: false
-        }
-      }
-    }
-    let recordedOldBindings =
-      old.contains { $0.bindings.contains { !$0.reference } } || componentBindings(oldComponents)
-    let sensitiveBindings =
-      recordedOldBindings
-      || contributions.contains { $0.1.bindings.contains { !$0.reference } }
-      || componentBindings(components)
-    let sensitive = try sensitiveBindings || store.materializationReceipt(for: target) != nil
-    let privatePlan =
-      try sensitive
-      ? store.preparePrivateMaterialization(
-        target, changingAccess: changingAccess,
-        requiringReceiptForExistingTarget: recordedOldBindings) : nil
     let receiptArrays = try store.materializationReceipt(for: target)?.nativeArrays ?? []
     let authority = previous.nativeAuthorities?.first {
       (try? $0.target.resolve(roots: roots).path) == path

@@ -33,14 +33,33 @@ package enum HostPluginConfigurationRoute {
     }
   }
 
-  private func editableTarget(_ store: StateStore) throws -> MaterializationTarget {
+  private func checkedTarget(
+    _ store: StateStore, forMutation: Bool, expected: URL? = nil
+  ) throws -> MaterializationTarget {
     try requireScope(store)
     let target = try store.nativeTarget(for: route(store.scope))
     try requireProjectAuthority(target.url, store: store)
+    if let expected, !expected.path.utf8.elementsEqual(target.url.path.utf8) {
+      throw CoreError.invalidState(
+        "Codex settings location changed while acquiring the host command lock")
+    }
     if self == .codex, try store.hasMaterializationReceipt(for: target) {
-      throw CoreError.unsupported(
-        "Codex settings contain a private MCP materialization. Reconcile it before syncing host plugins."
-      )
+      do {
+        let live = try TargetPrecondition(target.url)
+        guard live.exists, try store.materializationReceipt(for: target) != nil else {
+          throw CoreError.invalidState("private settings or their receipt are missing")
+        }
+        try live.validate()
+      } catch {
+        throw CoreError.unsupported(
+          "A private MCP materialization receipt for \(store.scope.rawValue)-scope Codex settings no longer matches the live file. Reconcile the managed MCP settings and receipt before retrying host plugin sync."
+        )
+      }
+      if forMutation {
+        throw CoreError.unsupported(
+          "Codex settings contain a private MCP materialization. Reconcile it before syncing host plugins."
+        )
+      }
     }
     return target
   }
@@ -49,38 +68,39 @@ package enum HostPluginConfigurationRoute {
     try requireScope(store)
   }
 
-  package func checkEditable(store: StateStore) throws {
-    try requireScope(store)
+  package func checkReceipt(store: StateStore, forMutation: Bool) throws {
     try store.withReadLock(footprint: [route(store.scope)]) {
-      _ = try editableTarget(store)
+      _ = try checkedTarget(store, forMutation: forMutation)
     }
   }
 
-  /// Vendor commands run unlocked. Readback must check for a managed generation published
-  /// while the command was running, even when the plugin itself now looks current.
-  package func checkAfterHostCommand(store: StateStore) throws {
-    let native = route(store.scope)
-    try store.withReadLock(footprint: [native]) {
-      try requireScope(store)
-      let target = try store.nativeTarget(for: native)
-      try requireProjectAuthority(target.url, store: store)
-      guard try store.hasMaterializationReceipt(for: target) else { return }
-      let settings = "\(store.scope.rawValue)-scope Codex settings"
-      do {
-        let live = try TargetPrecondition(target.url)
-        guard live.exists, try store.materializationReceipt(for: target) != nil else {
-          throw CoreError.invalidState("private settings or their receipt are missing")
-        }
-        try live.validate()
-      } catch {
-        throw CoreError.invalidState(
-          "A private MCP materialization receipt for \(settings) no longer matches the live file. Reconcile the managed MCP settings and receipt before retrying host plugin sync."
-        )
-      }
-      throw CoreError.invalidState(
-        "A private MCP materialization appeared in \(settings) during the host command. Review the managed MCP settings and plugin state before retrying host plugin sync."
+  package static func withCodexCommandLocks<Result>(
+    stores: [StateStore], _ command: () async -> Result
+  ) async throws -> Result {
+    guard !TransactionLockContext.isHeld else {
+      throw CoreError.invalidState("host commands require an unlocked StateStore")
+    }
+    let settings = try stores.map { store in
+      try Self.codex.requireScope(store)
+      let route = Self.codex.route(store.scope)
+      return (
+        store, route,
+        try route.physicalDirectory(store.environment).appendingPathComponent(route.basename)
       )
     }
+    let targets = Set(settings.map { $0.2 }).sorted {
+      $0.path.utf8.lexicographicallyPrecedes($1.path.utf8)
+    }
+    let locks = try await CodexHostCommandLock.acquireForHost(targets)
+    defer { for lock in locks { lock.release() } }
+    try Task.checkCancellation()
+    for (store, route, expected) in settings {
+      try store.withReadLock(footprint: [route]) {
+        _ = try Self.codex.checkedTarget(store, forMutation: true, expected: expected)
+      }
+    }
+    try Task.checkCancellation()
+    return await command()
   }
 
   package func edit(
@@ -90,7 +110,7 @@ package enum HostPluginConfigurationRoute {
   ) throws {
     try requireScope(store)
     try store.withLock(footprint: [route(store.scope)]) {
-      let target = try editableTarget(store)
+      let target = try checkedTarget(store, forMutation: true)
       let before = try TargetPrecondition.readingFile(
         target.url, maximumFileBytes: maximumFileBytes)
       guard let after = try transform(before.bytes), after != before.bytes else { return }

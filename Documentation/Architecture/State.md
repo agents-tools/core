@@ -593,6 +593,7 @@ metadata under that parent lives in `.agents-native/<physical-key>/`, containing
 a persistent `lock`, authoritative private `receipt` and transient `reservation`.
 The receipt records one physical file's generation, digest, root identity and
 access evidence. Shared files have no second authoritative scope receipt.
+
 Metadata, lock, receipt and reservation access are verified through opened
 nofollow descriptors. A conflicting or unprovable domain stops publication.
 
@@ -624,6 +625,14 @@ use existing locks and create no coordination directories, lock files, receipts
 or reservations. They diagnose pending recovery without replay. External native
 clients do not participate in these locks: preimage, digest, identity and access
 changes cause freshness conflicts rather than overwriting client siblings.
+
+Codex vendor commands and private receipt publishers share a separate advisory
+lock at `.agents-host-commands/config.toml.lock` under the physical settings
+parent. The host takes it before a brief scope read and holds it through the
+command with scope and shared-resource locks released. Managed writers try the
+host lock without waiting and retain it through commit or rollback. A contended
+writer stops before publishing settings or a receipt and can retry after the
+host command completes.
 
 E supplies the complete new/old deployment footprint and redacted composition;
 F supplies exact owned-region edits and route semantics. These Core registrations

@@ -473,6 +473,9 @@ package final class FileTransaction {
 
   package func commit() throws {
     guard !requests.isEmpty else { return }
+    for request in requests where request.security.replacement == .privateMaterialization {
+      try store.excludeHostCommands(for: request.path, at: request.evidence.physicalURL)
+    }
     let shared = try requests.filter {
       try TransactionPaths(store: store).coordinationRoute(for: $0.path) != nil
     }

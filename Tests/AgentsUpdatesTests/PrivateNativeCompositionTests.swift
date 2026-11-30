@@ -381,18 +381,7 @@ extension PrivateNativeCompositionTests {
     try fixture.write(#"[plugins."github@curated"]"# + "\nenabled = true\n", at: config)
     try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: config.path)
     try fixture.codexBundle("curated/github/1")
-    try fixture.declare(
-      """
-      components:
-        - kind: mcpServer
-          name: service
-          agents: [codex]
-          transport:
-            kind: stdio
-            executable: fixture-mcp
-            environment: {TOKEN: {secret: token}}
-        - {kind: hostPlugin, name: github, pluginId: github@curated, enabled: false, agents: [codex]}
-      """, scope: .user)
+    try declareCodexService(in: fixture, pluginEnabled: false)
     let provider = NativeBindings()
     _ = try UpdateOperations.withPreparedUpdate(
       scope: .user, environment: fixture.environment, bindingProvider: provider
@@ -415,40 +404,37 @@ extension PrivateNativeCompositionTests {
   }
 
   @Test(arguments: [false, true])
-  func codexInstallDetectsPrivateReceiptPublishedDuringCommand(_ stale: Bool) async throws {
+  func codexInstallExcludesPrivatePublicationAndLeavesAValidSubsequentReceipt(_ partial: Bool)
+    async throws
+  {
     let fixture = try HostPluginFixture()
     let config = fixture.home.appendingPathComponent(".codex/config.toml")
-    try fixture.declare(
-      """
-      components:
-        - kind: mcpServer
-          name: service
-          agents: [codex]
-          transport:
-            kind: stdio
-            executable: fixture-mcp
-            environment: {TOKEN: {secret: token}}
-        - {kind: hostPlugin, name: github, pluginId: github@curated, agents: [codex]}
-      """, scope: .user)
+    let store = StateStore(scope: .user, environment: fixture.environment)
+    try declareCodexService(in: fixture)
     let provider = NativeBindings()
     let toggle = #"[plugins."github@curated"]"# + "\nenabled = true\n"
     let runner = RecordingHostRunner { argv, environment in
       guard argv == ["codex", "plugin", "add", "github@curated", "--json"] else { return .failed }
       do {
-        if !stale {
-          try fixture.write(toggle, at: config)
-          try FileManager.default.setAttributes(
-            [.posixPermissions: 0o600], ofItemAtPath: config.path)
+        let partialSettings = "[plugins."
+        if partial { try fixture.write(partialSettings, at: config) }
+        let busy = CoreError.invalidState(
+          "a host plugin command is currently modifying this configuration; retry after it completes"
+        )
+        #expect(throws: busy) {
+          try UpdateOperations.withPreparedUpdate(
+            scope: .user, environment: environment, bindingProvider: provider
+          ) { try $0.apply() }
         }
-        _ = try UpdateOperations.withPreparedUpdate(
-          scope: .user, environment: environment, bindingProvider: provider
-        ) { try $0.apply() }
-        if stale {
-          let handle = try FileHandle(forWritingTo: config)
-          defer { try? handle.close() }
-          try handle.seekToEnd()
-          try handle.write(contentsOf: Data(("\n" + toggle).utf8))
+        #expect(provider.calls.withLock { $0 } == 0)
+        let before = try? String(contentsOf: config, encoding: .utf8)
+        #expect(before == (partial ? partialSettings : nil))
+        let receipt = try store.withReadLock(footprint: [.codexMCPUser]) {
+          try store.materializationReceipt(for: store.nativeTarget(for: .codexMCPUser))
         }
+        #expect(receipt == nil)
+        try fixture.write(toggle, at: config)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: config.path)
         try fixture.codexBundle("curated/github/1")
         return .success
       } catch {
@@ -458,17 +444,88 @@ extension PrivateNativeCompositionTests {
     }
     let result = try await HostPluginExecutor.sync(
       scope: .user, apply: true, environment: fixture.environment, runner: runner)
-    #expect(result.first?.outcome == .failed)
-    #expect(result.first?.status.installed == true)
+    #expect(result.first?.outcome == .installed)
     #expect(result.first?.status.effectiveEnabled == true)
     #expect(await runner.calls.count == 1)
-    #expect(provider.calls.withLock { $0 } == 1)
-    let diagnostic = try #require(result.first?.diagnostic)
-    if stale {
-      #expect(diagnostic.contains("no longer matches the live file"))
-    } else {
-      #expect(diagnostic.contains("appeared") && diagnostic.contains("during the host command"))
+    #expect(try String(contentsOf: config, encoding: .utf8) == toggle)
+
+    func applyManagedMCP() throws -> UUID {
+      _ = try UpdateOperations.withPreparedUpdate(
+        scope: .user, environment: fixture.environment, bindingProvider: provider
+      ) { try $0.apply() }
+      let bytes = try String(contentsOf: config, encoding: .utf8)
+      #expect(bytes.contains(toggle))
+      #expect(bytes.contains(provider.secret))
+      let inspection = try UpdateOperations.inspect(scope: .user, environment: fixture.environment)
+      let service = try #require(
+        inspection.components.first { $0.kind == .mcpServer && $0.name == "service" })
+      #expect(
+        inspection.deployments.contains {
+          $0.ownerRecords.contains(service.record) && $0.location.path == config.path
+            && $0.privateMaterialization && $0.status == .current
+        })
+      let receipt = try store.withReadLock(footprint: [.codexMCPUser]) {
+        try store.materializationReceipt(for: store.nativeTarget(for: .codexMCPUser))
+      }
+      return try #require(receipt?.generation)
     }
-    #expect(diagnostic.contains("before retrying"))
+
+    let first = try applyManagedMCP()
+    try declareCodexService(in: fixture, mcpArgument: "updated")
+    let second = try applyManagedMCP()
+    #expect(first != second)
+    #expect(try String(contentsOf: config, encoding: .utf8).contains("updated"))
+    #expect(provider.calls.withLock { $0 } == 2)
+  }
+
+  @Test func staleCodexReceiptPreventsCurrentOrUnchangedReadback() async throws {
+    let fixture = try HostPluginFixture()
+    let config = fixture.home.appendingPathComponent(".codex/config.toml")
+    try declareCodexService(in: fixture)
+    try fixture.write(#"[plugins."github@curated"]"# + "\nenabled = true\n", at: config)
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: config.path)
+    try fixture.codexBundle("curated/github/1")
+    _ = try UpdateOperations.withPreparedUpdate(
+      scope: .user, environment: fixture.environment, bindingProvider: NativeBindings()
+    ) { try $0.apply() }
+
+    let runner = RecordingHostRunner { _, _ in .failed }
+    let current = try HostPluginExecutor.preview(scope: .user, environment: fixture.environment)
+    #expect(current.first?.status.drift == .current)
+    let unchanged = try await HostPluginExecutor.sync(
+      scope: .user, apply: true, environment: fixture.environment, runner: runner)
+    #expect(unchanged.first?.outcome == .unchanged)
+
+    let file = try FileHandle(forWritingTo: config)
+    try file.seekToEnd()
+    try file.write(contentsOf: Data("\n[analytics]\nenabled = false\n".utf8))
+    try file.close()
+    let stale = try HostPluginExecutor.preview(scope: .user, environment: fixture.environment)
+    #expect(stale.first?.status.effectiveEnabled == true)
+    #expect(stale.first?.status.drift == .unsupported)
+    #expect(stale.first?.status.diagnostic?.contains("no longer matches the live file") == true)
+    let sync = try await HostPluginExecutor.sync(
+      scope: .user, apply: true, environment: fixture.environment, runner: runner)
+    #expect(sync.first?.outcome == .unsupported)
+    #expect(sync.first?.diagnostic?.contains("no longer matches the live file") == true)
+    #expect(await runner.calls.isEmpty)
+  }
+
+  private func declareCodexService(
+    in fixture: HostPluginFixture, pluginEnabled: Bool = true, mcpArgument: String = "serve"
+  ) throws {
+    try fixture.declare(
+      """
+      components:
+        - kind: mcpServer
+          name: service
+          agents: [codex]
+          transport:
+            kind: stdio
+            executable: fixture-mcp
+            arguments: [\(mcpArgument)]
+            environment: {TOKEN: {secret: token}}
+        - {kind: hostPlugin, name: github, pluginId: github@curated, enabled: \(pluginEnabled), agents: [codex]}
+      """, scope: .user)
   }
 }

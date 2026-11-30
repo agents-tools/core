@@ -942,7 +942,7 @@ struct AbsentSharedRoot {
   }
 }
 
-/// Synchronous, thread-confined admission. There is no lock acquisition inside a transaction.
+/// Synchronous, thread-confined admission for scope and shared-resource locks.
 final class TransactionLockContext {
   private static let threadKey = "agents.core.transaction-lock-context"
   let scopeURL: URL
@@ -962,6 +962,17 @@ final class TransactionLockContext {
   private var scopeDirectory: DirectoryHandle?
   private var scopeDescriptor: Int32?
   private var scopeLockIdentity: FileObjectIdentity?
+  private var codexCommandLocks: [Data: CodexHostCommandLock] = [:]
+
+  /// The scope owns these leases through commit and recovery. Acquisition must never
+  /// wait because host commands take the same lock before entering a scope read.
+  func excludeCodexHostCommands(at target: URL) throws {
+    let key = Data(target.path.utf8)
+    if codexCommandLocks[key] == nil {
+      try requireWriterScope()
+      codexCommandLocks[key] = try CodexHostCommandLock.acquire(for: target, wait: false)
+    }
+  }
 
   init(
     store: StateStore, resources: [SharedResource], writable: Bool, requestedShared: Bool,
@@ -999,7 +1010,10 @@ final class TransactionLockContext {
       throw CoreError.invalidState("nested scope operations cannot acquire transaction locks")
     }
     Thread.current.threadDictionary[Self.threadKey] = self
-    defer { Thread.current.threadDictionary.removeObject(forKey: Self.threadKey) }
+    defer {
+      codexCommandLocks.removeAll()
+      Thread.current.threadDictionary.removeObject(forKey: Self.threadKey)
+    }
     return try body()
   }
 

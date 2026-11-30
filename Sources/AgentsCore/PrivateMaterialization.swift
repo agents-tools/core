@@ -136,6 +136,16 @@ extension StateStore {
       nativeArrays: record.nativeArrays)
   }
 
+  // Codex receipt publication and the vendor's unlocked settings command must be exclusive.
+  func excludeHostCommands(for path: String, at url: URL) throws {
+    let route = NativeTargetRoute.targetRoute(path)
+    guard route == .codexMCPUser || route == .codexMCPProject else { return }
+    guard let context = TransactionLockContext.current(self), context.writable else {
+      throw CoreError.invalidState("private Codex publication requires a held scope writer")
+    }
+    try context.excludeCodexHostCommands(at: url)
+  }
+
   /// Under the caller's scope lock, preparation never calls a provider or renderer.
   package func preparePrivateMaterialization(
     _ target: MaterializationTarget, changingAccess: Bool = false,
@@ -144,6 +154,9 @@ extension StateStore {
     guard target.scope.path == directory.path,
       try TransactionPaths(store: self).path(for: target.url) == target.path
     else { throw CoreError.invalidState("materialization target belongs to another scope") }
+    if TransactionLockContext.current(self)?.writable == true {
+      try excludeHostCommands(for: target.path, at: target.url)
+    }
     if let route = try TransactionPaths(store: self).coordinationRoute(for: target.path),
       try TransactionLockContext.current(self)?.absentRoot(for: route) != nil
     {
