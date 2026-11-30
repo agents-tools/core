@@ -478,6 +478,30 @@ extension HostPluginExecutorTests {
     #expect(await runner.calls.isEmpty)
   }
 
+  @Test func codexReadsLargeUserConfigBeyondFiftyKilobytes() throws {
+    let fixture = try HostPluginFixture()
+    var config = ""
+    for index in 0..<900 {
+      config +=
+        "[projects.\"/tmp/project-\(String(format: "%04d", index))/with/a/long/workspace/path\"]\n"
+        + "trust_level = \"trusted\"\n\n"
+    }
+    config += "[plugins.\"github@curated\"]\nenabled = true\n"
+    #expect(config.utf8.count > 60_000)
+    try fixture.write(config, at: fixture.home.appendingPathComponent(".codex/config.toml"))
+    try fixture.write(
+      #"{"name":"github"}"#,
+      at: fixture.home.appendingPathComponent(
+        ".codex/plugins/cache/curated/github/1.0.0/.codex-plugin/plugin.json"))
+    let plugins = try HostPluginExecutor.inspect(
+      scope: .user, agents: [.codex], environment: fixture.environment)
+    #expect(plugins.count == 1)
+    #expect(plugins.first?.pluginId == "github@curated")
+    #expect(plugins.first?.installed == true)
+    #expect(plugins.first?.effectiveEnabled == true)
+    #expect(plugins.first?.drift == .current)
+  }
+
   @Test func resolvesActiveLocalExportedHostPlugins() throws {
     let fixture = try HostPluginFixture()
     try fixture.declare(

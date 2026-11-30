@@ -15,7 +15,7 @@ enum HostPluginDocuments {
       bytes: bytes, format: format,
       budget: .init(
         limits: .init(
-          storage: maximumBytes * 16, work: maximumBytes * 32, nodes: 200_000, depth: 64,
+          storage: maximumBytes * 16, work: maximumBytes * 32, nodes: maximumBytes * 6, depth: 64,
           uninterruptedBytes: maximumBytes)))
   }
 
