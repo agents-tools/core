@@ -1187,7 +1187,8 @@ extension StateStore {
     }
     var installationResolver = SkillInstallationTargetResolver(store: self)
     for target in installations {
-      let current = try installationResolver.target(for: target.agent, named: target.name)
+      let current = try installationResolver.target(
+        for: target.agent, named: target.name, root: target.ledgerRoot)
       guard current.scope.path.utf8.elementsEqual(target.scope.path.utf8),
         current.url.path.utf8.elementsEqual(target.url.path.utf8),
         current.footprint == target.footprint
@@ -1399,7 +1400,8 @@ extension StateStore {
     }
     var installationResolver = SkillInstallationTargetResolver(store: self)
     for target in context.installations {
-      let current = try installationResolver.target(for: target.agent, named: target.name)
+      let current = try installationResolver.target(
+        for: target.agent, named: target.name, root: target.ledgerRoot)
       guard current.url.path.utf8.elementsEqual(target.url.path.utf8),
         current.footprint == target.footprint
       else { throw CoreError.invalidState("installation authority changed during admission") }

@@ -17,11 +17,23 @@ enum UpdateReporting {
       let name: String
       var record: LockedSkill
       let resource: String
+      var paths: [String: String]
     }
     func items(_ ledger: ResolvedLedger) throws -> [String: Item] {
       var result: [String: Item] = [:]
-      for component in ledger.components.values
-      where component.kind == "skills" && !component.recipients.isEmpty {
+      var locations: [String: [String: String]] = [:]
+      for deployment in ledger.deployments where deployment.route == "agents/skill@1" {
+        let target = try deployment.target.resolve(roots: roots)
+        let path = target.path
+        for owner in deployment.owners {
+          for agent in deployment.recipients {
+            locations[owner, default: [:]][agent.rawValue] = path
+          }
+        }
+      }
+      for id in ledger.components.keys.sorted() {
+        let component = ledger.components[id]!
+        guard component.kind == "skills", !component.recipients.isEmpty else { continue }
         if let selectedIdentities,
           !selectedIdentities.contains(
             try LedgerImpact.identity(component, ledger: ledger, roots: roots))
@@ -31,7 +43,9 @@ enum UpdateReporting {
         guard names.isEmpty || names.contains(PathSafety.sanitizeName(component.name)) else {
           continue
         }
-        guard let id = component.resources.first, let resource = ledger.resources[id] else {
+        guard let resourceID = component.resources.first,
+          let resource = ledger.resources[resourceID]
+        else {
           continue
         }
         let source = try ledger.sourceIdentity(component.source, roots: roots)
@@ -55,8 +69,12 @@ enum UpdateReporting {
             version: component.version, artifact: resource.artifact, path: resource.path,
             hash: mode == .edit ? nil : resource.hash, installs: [:])
         for agent in component.recipients { record.installs[agent.rawValue] = mode }
+        let paths = (result[identity]?.paths ?? [:]).merging(locations[id] ?? [:]) { first, _ in
+          first
+        }
         result[identity] = Item(
-          name: PathSafety.sanitizeName(component.name), record: record, resource: id)
+          name: PathSafety.sanitizeName(component.name), record: record, resource: resourceID,
+          paths: paths)
       }
       return result
     }
@@ -67,19 +85,34 @@ enum UpdateReporting {
       let new = after[identity]?.record
       let name = after[identity]?.name ?? before[identity]!.name
       let membership = Set((old?.installs ?? [:]).keys).union((new?.installs ?? [:]).keys).sorted()
-        .compactMap { raw -> SkillMembershipChange? in
-          guard let agent = AgentID(rawValue: raw) else { return nil }
-          let path = SkillLifecycle.target(name: name, agent: agent, store: store).path
-          return SkillMembershipChange(
-            agent: agent, path: path,
-            before: old?.installs[raw].map { .installed(mode: $0) } ?? .absent,
-            after: new?.installs[raw].map { .installed(mode: $0) } ?? .absent)
+        .flatMap { raw -> [SkillMembershipChange] in
+          guard let agent = AgentID(rawValue: raw) else { return [] }
+          let fallback = SkillLifecycle.target(name: name, agent: agent, store: store).path
+          let prior = before[identity]?.paths[raw]
+          let next = after[identity]?.paths[raw]
+          let beforeState =
+            old?.installs[raw].map { SkillMembership.installed(mode: $0) } ?? .absent
+          let afterState = new?.installs[raw].map { SkillMembership.installed(mode: $0) } ?? .absent
+          if let prior, let next, prior != next,
+            InstructionLocations.physical(URL(fileURLWithPath: prior)).path
+              != InstructionLocations.physical(URL(fileURLWithPath: next)).path
+          {
+            return [
+              SkillMembershipChange(agent: agent, path: prior, before: beforeState, after: .absent),
+              SkillMembershipChange(agent: agent, path: next, before: .absent, after: afterState),
+            ]
+          }
+          return [
+            SkillMembershipChange(
+              agent: agent, path: next ?? prior ?? fallback, before: beforeState, after: afterState)
+          ]
         }
       let installed = (new?.installs ?? [:]).keys.sorted().compactMap { raw -> InstallResult? in
         guard let agent = AgentID(rawValue: raw), let mode = new?.installs[raw] else { return nil }
         return InstallResult(
           skill: name, agent: agent, scope: store.scope, mode: mode,
-          path: SkillLifecycle.target(name: name, agent: agent, store: store).path)
+          path: after[identity]?.paths[raw]
+            ?? SkillLifecycle.target(name: name, agent: agent, store: store).path)
       }
       let content = after[identity].flatMap { resources[$0.resource] }
       var diffs: [SkillFileChange] = []
@@ -88,7 +121,7 @@ enum UpdateReporting {
       }
       for target in physicalMembers.keys.sorted() {
         let members = physicalMembers[target]!
-        let retained = members.contains { new?.installs[$0.agent.rawValue] != nil }
+        let retained = members.contains { $0.after != .absent }
         let oldFiles = try entries(URL(fileURLWithPath: target))
         var newFiles = try retained ? content.map(entries) ?? [:] : [:]
         if !retained, changes.contains(where: { $0.url.path == target && !$0.changed }) {

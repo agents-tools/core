@@ -916,3 +916,74 @@ extension StateTransactionTests {
     #expect(outcome.terminal == .rolledBack && !outcome.recoveryPending)
   }
 }
+
+extension StateTransactionTests {
+  @Test func interruptedLegacyCodexJournalStillRecoversInTheSharedRoot() throws {
+    let fixture = try TransactionFixture()
+    var environment = fixture.store.environment
+    environment.environment["CODEX_HOME"] =
+      fixture.root.appendingPathComponent("codex-override").path
+    let store = StateStore(scope: .user, environment: environment)
+    let legacy = try store.skillInstallationTarget(for: .codex, named: "demo", root: "skills-codex")
+    let privateSkill = try store.skillInstallationTarget(for: .codex, named: "demo")
+    for (target, content) in [(legacy, "legacy-original"), (privateSkill, "unmanaged-private")] {
+      try FileManager.default.createDirectory(at: target.url, withIntermediateDirectories: true)
+      try Data(content.utf8).write(to: target.url.appendingPathComponent("SKILL.md"))
+    }
+    let child = try stateTestProcess(
+      root: fixture.root,
+      arguments: [
+        "legacy-codex-publication", TransactionCheckpoint.publication(0, .exchanged).name,
+        "--scope", "user",
+      ])
+    defer { terminateProcess(child) }
+    let marker = fixture.root.appendingPathComponent("ready")
+    try ProcessWait.marker(marker, child: child, root: fixture.root)
+    try ProcessWait.stopped(child, root: fixture.root)
+    let journal = store.directory.appendingPathComponent("transaction.json")
+    #expect(try String(contentsOf: journal, encoding: .utf8).contains("codex/demo"))
+    terminateProcess(child)
+    #expect(throws: CoreError.recoveryPending(TransactionRecoveryDiagnostic.pendingMessage)) {
+      try store.loadLedger()
+    }
+    #expect(throws: CoreError.transactionRecovered(store.directory.path)) {
+      try store.withLock {}
+    }
+    #expect(
+      !FileManager.default.fileExists(
+        atPath: store.directory.appendingPathComponent("transaction.json").path))
+    #expect(
+      try String(contentsOf: legacy.url.appendingPathComponent("SKILL.md"), encoding: .utf8)
+        == "legacy-original")
+    #expect(
+      try String(contentsOf: privateSkill.url.appendingPathComponent("SKILL.md"), encoding: .utf8)
+        == "unmanaged-private")
+  }
+}
+
+extension StateTransactionTests {
+  @Test func hostTogglePublicationPreservesAConcurrentCodexSettingsWriter() throws {
+    let fixture = try TransactionFixture()
+    let store = fixture.store
+    let config = store.environment.projectDirectory.appendingPathComponent(".codex/config.toml")
+    try FileManager.default.createDirectory(
+      at: config.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let original = Data("model = 'first'\n".utf8)
+    let concurrent = Data("model = 'new'\n".utf8)
+    let toggle = Data("[plugins.'test@local']\nenabled = false\n".utf8)
+    try original.write(to: config)
+    #expect(throws: CoreError.self) {
+      try HostPluginConfigurationRoute.codex.edit(store: store, maximumFileBytes: 4096) { before in
+        #expect(before == original)
+        try concurrent.write(to: config, options: .atomic)
+        return original + toggle
+      }
+    }
+    #expect(try Data(contentsOf: config) == concurrent)
+    try HostPluginConfigurationRoute.codex.edit(store: store, maximumFileBytes: 4096) { before in
+      #expect(before == concurrent)
+      return concurrent + toggle
+    }
+    #expect(try Data(contentsOf: config) == concurrent + toggle)
+  }
+}

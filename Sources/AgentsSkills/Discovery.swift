@@ -98,7 +98,7 @@ enum Discovery {
   ) throws -> [Skill] {
     let searchRoot =
       try subpath.map { try PathSafety.resolvedChild(base: base, subpath: $0) } ?? base
-    let pluginGroups = try pluginGroupings(base: searchRoot)
+    let plugins = try pluginSkills(base: searchRoot)
     let projectInstalledSkillNames = projectInstalledAgentSkillNames(base: searchRoot)
     var skills: [Skill] = []
     var seen = Set<String>()
@@ -131,7 +131,7 @@ enum Discovery {
       {
         return false
       }
-      skill.pluginName = pluginGroups[directory.standardizedFileURL.path]
+      skill.pluginName = plugins.groups[directory.standardizedFileURL.path]
       skills.append(skill)
       seen.insert(key)
       return true
@@ -153,7 +153,7 @@ enum Discovery {
       searchRoot.appendingPathComponent(".codex/skills"),
       searchRoot.appendingPathComponent(".opencode/skills"),
     ]
-    priorityDirectories.append(contentsOf: try pluginSkillSearchDirectories(base: searchRoot))
+    priorityDirectories.append(contentsOf: plugins.directories)
 
     for directory in priorityDirectories {
       let candidates =
@@ -301,94 +301,53 @@ enum Discovery {
     (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
   }
 
-  private static func pluginSkillSearchDirectories(base: URL) throws -> [URL] {
+  private static func pluginSkills(base: URL) throws
+    -> (directories: [URL], groups: [String: String])
+  {
     var directories: [URL] = []
-    let decoder = JSONDecoder()
-
-    let marketplaceURL = base.appendingPathComponent(".claude-plugin/marketplace.json")
-    if let data = try FileSystem.readUnlessDenied(at: marketplaceURL),
-      let manifest = try? decoder.decode(MarketplaceManifest.self, from: data)
-    {
-      let root = manifest.metadata?.pluginRoot
-      if root == nil || root?.hasPrefix("./") == true {
-        for plugin in manifest.plugins ?? [] {
-          guard plugin.sourceObject == nil else { continue }
-          guard isAllowedMarketplaceSource(plugin.source, pluginRoot: root) else { continue }
-          let pluginBase = base.appendingPathComponent(root ?? ".").appendingPathComponent(
-            plugin.source ?? "."
-          ).standardizedFileURL
-          guard PathSafety.isContained(pluginBase, in: base) else { continue }
-          for skill in plugin.skills ?? [] where skill.hasPrefix("./") {
-            let parent = pluginBase.appendingPathComponent(skill).deletingLastPathComponent()
-              .standardizedFileURL
-            if PathSafety.isContained(parent, in: base) {
-              directories.append(parent)
-            }
-          }
-          directories.append(pluginBase.appendingPathComponent("skills"))
-        }
-      }
-    }
-
-    let pluginURL = base.appendingPathComponent(".claude-plugin/plugin.json")
-    if let data = try FileSystem.readUnlessDenied(at: pluginURL),
-      let manifest = try? decoder.decode(PluginManifest.self, from: data)
-    {
-      for skill in manifest.skills ?? [] where skill.hasPrefix("./") {
-        let parent = base.appendingPathComponent(skill).deletingLastPathComponent()
-          .standardizedFileURL
-        if PathSafety.isContained(parent, in: base) {
-          directories.append(parent)
-        }
-      }
-      directories.append(base.appendingPathComponent("skills"))
-    }
-
-    return directories
-  }
-
-  private static func pluginGroupings(base: URL) throws -> [String: String] {
     var groups: [String: String] = [:]
     let decoder = JSONDecoder()
 
-    let marketplaceURL = base.appendingPathComponent(".claude-plugin/marketplace.json")
-    if let data = try FileSystem.readUnlessDenied(at: marketplaceURL),
-      let manifest = try? decoder.decode(MarketplaceManifest.self, from: data)
-    {
+    func add(_ root: URL, name: String?, skills: [String], prefer: Bool = false) {
+      for path in skills where path.hasPrefix("./") {
+        let skill = root.appendingPathComponent(path).standardizedFileURL
+        guard PathSafety.isContained(skill, in: base) else { continue }
+        directories.append(skill.deletingLastPathComponent())
+        if let name, prefer || groups[skill.path] == nil { groups[skill.path] = name }
+      }
+      directories.append(root.appendingPathComponent("skills"))
+    }
+
+    for path in [".claude-plugin/marketplace.json", ".agents/plugins/marketplace.json"] {
+      let file = base.appendingPathComponent(path)
+      guard let data = try FileSystem.readUnlessDenied(at: file),
+        let manifest = try? decoder.decode(MarketplaceManifest.self, from: data)
+      else { continue }
       let root = manifest.metadata?.pluginRoot
-      if root == nil || root?.hasPrefix("./") == true {
-        for plugin in manifest.plugins ?? [] {
-          guard let name = plugin.name else { continue }
-          guard plugin.sourceObject == nil else { continue }
-          guard isAllowedMarketplaceSource(plugin.source, pluginRoot: root) else { continue }
-          let pluginBase = base.appendingPathComponent(root ?? ".").appendingPathComponent(
-            plugin.source ?? "."
-          ).standardizedFileURL
-          guard PathSafety.isContained(pluginBase, in: base) else { continue }
-          for skill in plugin.skills ?? [] where skill.hasPrefix("./") {
-            let skillDir = pluginBase.appendingPathComponent(skill).standardizedFileURL
-            if PathSafety.isContained(skillDir, in: base) {
-              groups[skillDir.path] = name
-            }
-          }
-        }
+      guard root == nil || root?.hasPrefix("./") == true else { continue }
+      for plugin in manifest.plugins ?? [] {
+        let local =
+          path == ".agents/plugins/marketplace.json" ? plugin.sourceObject?.localPath : nil
+        guard plugin.sourceObject == nil || local != nil else { continue }
+        let source = plugin.source ?? local
+        guard isAllowedMarketplaceSource(source, pluginRoot: root) else { continue }
+        let directory = base.appendingPathComponent(root ?? ".")
+          .appendingPathComponent(source ?? ".").standardizedFileURL
+        guard PathSafety.isContained(directory, in: base) else { continue }
+        add(directory, name: plugin.name, skills: plugin.skills ?? [])
       }
     }
 
-    let pluginURL = base.appendingPathComponent(".claude-plugin/plugin.json")
-    if let data = try FileSystem.readUnlessDenied(at: pluginURL),
-      let manifest = try? decoder.decode(PluginManifest.self, from: data),
-      let name = manifest.name
-    {
-      for skill in manifest.skills ?? [] where skill.hasPrefix("./") {
-        let skillDir = base.appendingPathComponent(skill).standardizedFileURL
-        if PathSafety.isContained(skillDir, in: base) {
-          groups[skillDir.path] = name
-        }
-      }
+    for path in [".claude-plugin/plugin.json", "plugin.json"] {
+      let file = base.appendingPathComponent(path)
+      guard let data = try FileSystem.readUnlessDenied(at: file),
+        let manifest = try? decoder.decode(PluginManifest.self, from: data),
+        path != "plugin.json" || manifest.schema == AgentPluginManifest.schema
+      else { continue }
+      add(base, name: manifest.name, skills: manifest.skills ?? [], prefer: path != "plugin.json")
     }
 
-    return groups
+    return (directories, groups)
   }
 
   private static func isAllowedMarketplaceSource(_ source: String?, pluginRoot: String?) -> Bool {
@@ -445,10 +404,19 @@ private struct PluginEntry: Decodable {
   struct SourceObject: Decodable {
     var source: String?
     var repo: String?
+    var path: String?
+
+    var localPath: String? { source == "local" ? path : nil }
   }
 }
 
 private struct PluginManifest: Decodable {
+  var schema: String?
+  enum CodingKeys: String, CodingKey {
+    case schema = "$schema"
+    case skills, name
+  }
+
   var skills: [String]?
   var name: String?
 }

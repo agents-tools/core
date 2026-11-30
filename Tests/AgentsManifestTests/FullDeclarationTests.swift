@@ -552,3 +552,47 @@ struct FullDeclarationTests {
       try planned(declaration, declaration, in: String(decoding: bytes, as: UTF8.self)) == nil)
   }
 }
+
+extension FullDeclarationTests {
+  @Test func hostPluginSelectorsRoundTripAndRequireAuthoredRecipients() throws {
+    let input = """
+      version: 1
+      defaultAgents: [codex]
+      sources: {pack: {path: ./plugins}}
+      components:
+        - {kind: hostPlugin, name: github, pluginId: github@curated, agents: [codex]}
+        - {kind: hostPlugin, name: local, source: pack, path: local, agents: [claude-code, antigravity], enabled: false, claudeScope: local}
+      """
+    let declaration = try projected(input)
+    #expect(
+      declaration.components == [
+        .hostPlugin(
+          .init(
+            name: "github", selector: .marketplace(pluginId: "github@curated"), agents: [.codex])),
+        .hostPlugin(
+          .init(
+            name: "local", selector: .bundle(source: "pack", path: "local"),
+            agents: [.claudeCode, .antigravity], enabled: false, claudeScope: .local)),
+      ])
+    let bytes = try #require(try planned(Declaration(), declaration, in: "version: 1\n"))
+    #expect(try projected(String(decoding: bytes, as: UTF8.self)) == declaration)
+
+    for fields in [
+      "pluginId: x@y",
+      "pluginId: x@y, agents: []",
+      "pluginId: x@y, agents: [codex, claude-code]",
+      "source: pack, path: x, agents: []",
+      "pluginId: x@y, source: pack, path: x, agents: [codex]",
+      "pluginId: x@y, agents: [codex], enabled: 'true'",
+      "source: pack, agents: [codex]",
+    ] {
+      let invalid = """
+        version: 1
+        defaultAgents: [codex]
+        sources: {pack: {path: ./plugins}}
+        components: [{kind: hostPlugin, name: x, \(fields)}]
+        """
+      #expect(throws: ManifestFailure.self) { try projected(invalid) }
+    }
+  }
+}

@@ -9,6 +9,7 @@ enum NativeContainerImport {
   ) throws {
     let suffix: String
     switch input.profile {
+    case .agentPluginV1: suffix = "plugin.json"
     case .claudePluginV1: suffix = ".claude-plugin/plugin.json"
     case .cursorPluginV1: suffix = ".cursor-plugin/plugin.json"
     default: suffix = "gemini-extension.json"
@@ -29,6 +30,22 @@ enum NativeContainerImport {
     let agent = NativeImportInput.agent(input.profile)
     let alias = NativeImportInput.source(
       input, root: root, origin: parsed.location(), into: &diagnostics)
+    if input.profile == .agentPluginV1 {
+      guard parsed.fields["$schema"]?.importString == AgentPluginManifest.schema else {
+        throw ImportReadFailure.invalid
+      }
+      let version = parsed.fields["version"]?.importString
+      diagnostics.proposal.packageMetadata = .init(
+        name: name, version: version, nameLocation: parsed.fieldLocation(["name"]),
+        versionLocation: version.map { _ in parsed.fieldLocation(["version"]) },
+        description: parsed.fields["description"]?.importString,
+        author: parsed.fields["author"]?.importObject?.compactMapValues(\.importString),
+        keywords: parsed.fields["keywords"]?.importStrings)
+      try discover(
+        "skills", kind: .skills, root: root, input: input, limits: limits, into: &diagnostics,
+        admission: parsed.admission, requiredOrigin: nil)
+      return
+    }
     let surface = NativeImportSemantics.surface(input.profile)
     let defaults: [String: String]
     do {

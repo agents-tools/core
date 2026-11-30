@@ -6,6 +6,37 @@ publication follows the [release checklist](Documentation/Reference/Release.md).
 
 ## Unreleased
 
+## 0.4.0
+
+### Added
+
+- Support `kind: hostPlugin` declarations for Codex, Claude Code, and Antigravity
+  in `agents.yaml` with explicit recipient validation and manifest schema
+  generation.
+- Add `HostPluginExecutor` in `AgentsUpdates` for read-only filesystem
+  inspection and preview (`inspect`, `preview`) plus explicit, lock-external host
+  plugin synchronization (`sync(apply:)`), using `OwnedDuplexProcess` with closed
+  stdin, bounded timeouts, and mandatory filesystem readback after every command.
+- Add `SkillGovernance.inspect` in `AgentsUpdates` for deterministic doctor
+  checks covering host plugin drift, unmanaged legacy Codex shared-root symlinks,
+  realpath-resolved plugin-vs-standalone skill collisions, and per-host UTF-8
+  always-visible skill listing estimates (supporting
+  `SLASH_COMMAND_TOOL_CHAR_BUDGET` for Claude Code).
+- Recognize portable root `plugin.json` manifests declaring the exact Agent
+  Plugins 1.0 `$schema`, coalesce dual `.claude-plugin/plugin.json` + root
+  `plugin.json` bundles into a single catalog entry, and discover skills through
+  `.agents/plugins/marketplace.json`.
+
+### Changed
+
+- Route new user-scope Codex skill deployments to `$CODEX_HOME/skills`
+  (`~/.codex/skills`) under a dedicated `skills-codex-private` ledger root while
+  preserving historical `skills-codex` ledger/journal semantics for safe
+  ownership-checked migration without taking over unmanaged private destinations
+  or removing shared leaves owned by other agents.
+- Include `~/.agents/skills` in `AgentRegistry.nativeUserScanDirectories` for
+  Antigravity.
+
 ## 0.3.1
 
 ### Fixed

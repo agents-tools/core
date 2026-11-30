@@ -155,23 +155,30 @@ struct RetainedLifecycleTests {
         source: fixture.repo.path, agents: AgentRegistry.skillAgents, scope: .user,
         environment: environment)
     )
-    let shared = fixture.target("demo", scope: .user)
+    let shared = AgentRegistry.canonicalSkillsDirectory(scope: .user, environment: environment)
+      .appendingPathComponent("demo")
+    let codex = fixture.target("demo", scope: .user)
     let claude = claudeRoot.appendingPathComponent("skills/demo")
     let antigravity = environment.homeDirectory.appendingPathComponent(".gemini/config/skills/demo")
     #expect(try fixture.body(shared).contains("A"))
+    #expect(try fixture.body(codex).contains("A"))
     #expect(try fixture.body(claude).contains("A"))
     #expect(try fixture.body(antigravity).contains("A"))
     #expect(
       !(try FileManager.default.destinationOfSymbolicLink(atPath: shared.path)).hasPrefix("/"))
     let bytes = try Data(contentsOf: fixture.store(.user).resolvedURL)
-    for target in [shared, claude, antigravity] { try FileManager.default.removeItem(at: target) }
+    for target in [shared, codex, claude, antigravity] {
+      try FileManager.default.removeItem(at: target)
+    }
     _ = try SkillOperations.installResolvedReport(scope: .user, environment: environment)
     #expect(try Data(contentsOf: fixture.store(.user).resolvedURL) == bytes)
     #expect(try fixture.body(shared).contains("A"))
+    #expect(try fixture.body(codex).contains("A"))
     #expect(try fixture.body(claude).contains("A"))
     #expect(try fixture.body(antigravity).contains("A"))
     _ = try SkillOperations.remove(
       skillNames: ["demo"], scope: .user, agents: [.codex], environment: environment)
+    #expect(!FileManager.default.fileExists(atPath: codex.path))
     #expect(FileManager.default.fileExists(atPath: shared.path))
     #expect(try fixture.store(.user).loadResolved().skills["demo"]?.installs.count == 5)
     _ = try SkillOperations.remove(

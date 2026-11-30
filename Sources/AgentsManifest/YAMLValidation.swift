@@ -2,7 +2,7 @@ import AgentsCore
 
 /// The finite constraints compiled from the bundled declaration schema. No caller supplies rules.
 indirect enum YAMLRule: Sendable {
-  case string, native
+  case string, boolean, native
   case integer(minimum: Int, maximum: Int? = nil)
   case integerConstant(Int)
   case constant(String)
@@ -140,12 +140,17 @@ final class YAMLValidation {
         }
         try check(pair.value, rule)
       }
+    case .boolean:
+      guard case .scalar(let text, let quoted, let tagged) = node.data,
+        !quoted, !tagged, YAMLScalar.classify(text) == .boolean
+      else { throw fail("expected a boolean") }
     case .oneOf(let choices):
-      // Disjoint literal discriminators permit one traversal of component/transport subtrees.
-      // Other unions must count all matching branches to enforce oneOf.
+      // Literal discriminators eliminate branches belonging to another component kind.
+      // Count all applicable matches to enforce oneOf.
+      var applicable = choices
       if let kind = node.pairs?.first(where: { $0.key.text == "kind" })?.value.text {
-        var discriminated: [String: YAMLRule] = [:]
-        var disjoint = true
+        var discriminated: [String: [YAMLRule]] = [:]
+        var discriminatedByKind = true
         for candidate in choices {
           let resolved: YAMLRule
           if case .named(let name) = candidate {
@@ -156,7 +161,7 @@ final class YAMLValidation {
           guard case .object(let fields, let required, _) = resolved,
             required.contains("kind"), let discriminator = fields["kind"]
           else {
-            disjoint = false
+            discriminatedByKind = false
             break
           }
           let values: [String]
@@ -164,21 +169,20 @@ final class YAMLValidation {
           case .constant(let value): values = [value]
           case .enumeration(let options): values = options
           default:
-            disjoint = false
+            discriminatedByKind = false
             values = []
           }
           for value in values {
-            if discriminated.updateValue(candidate, forKey: value) != nil { disjoint = false }
+            discriminated[value, default: []].append(candidate)
           }
         }
-        if disjoint, let candidate = discriminated[kind] {
-          try check(node, candidate)
-          return
+        if discriminatedByKind, let matching = discriminated[kind] {
+          applicable = matching
         }
       }
       var matches = 0
       var firstFailure: ManifestFailure?
-      for choice in choices {
+      for choice in applicable {
         do {
           try check(node, choice)
           matches += 1

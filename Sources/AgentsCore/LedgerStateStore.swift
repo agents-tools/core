@@ -45,8 +45,10 @@ extension StateStore {
     roots[NativeTargetRoute.globalRoot] = roots[NativeTargetRoute.globalRoot]?
       .resolvingSymlinksInPath()
     for agent in AgentRegistry.skillAgents {
-      roots["skills-" + agent.rawValue] = AgentRegistry.installSkillsDirectory(
-        for: agent, scope: scope, environment: environment)
+      let key = "skills-" + agent.rawValue
+      roots[key] = AgentRegistry.skillRoot(key, scope: scope, environment: environment)?.directory
+      roots[AgentRegistry.skillRootKey(for: agent, scope: scope)] =
+        AgentRegistry.installSkillsDirectory(for: agent, scope: scope, environment: environment)
       if let file = InstructionLocations.file(for: agent, scope: scope, environment: environment) {
         roots["instructions-" + agent.rawValue] = file.deletingLastPathComponent()
       }

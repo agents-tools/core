@@ -20,7 +20,10 @@ struct ImportSkillContent {
     let directory = try source.resource(path)
     let boundary: URL
     if let nativeContainer {
-      guard [.claudePluginV1, .cursorPluginV1, .geminiExtensionV1].contains(input.profile) else {
+      guard
+        [.agentPluginV1, .claudePluginV1, .cursorPluginV1, .geminiExtensionV1].contains(
+          input.profile)
+      else {
         throw ImportReadFailure.invalid
       }
       boundary = try source.resource(ImportInput.path(nativeContainer))

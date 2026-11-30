@@ -236,6 +236,7 @@ final class Expansion {
   }
 
   private func includes(_ component: ComponentDeclaration) -> Bool {
+    guard component.kind != .hostPlugin else { return false }
     guard linking.instructionsOnly else { return true }
     // Supported native container profiles do not convert rules or context files to instructions.
     return component.kind == .instructions

@@ -249,12 +249,49 @@ package final class ArtifactAggregation: PreparedEvidence {
         byPath.removeValue(forKey: path)
       }
     }
+    let privateCodex = Set(
+      ledger.deployments.filter {
+        $0.route == "agents/skill@1" && $0.target.root == "skills-codex-private"
+      }.map(\.target.path))
+    let migratingCodex = Set(
+      previous.deployments.compactMap { deployment -> String? in
+        guard store.scope == .user, deployment.route == "agents/skill@1",
+          deployment.target.root == "skills-codex"
+        else { return nil }
+        let name = PathSafety.sanitizeName(deployment.target.path)
+        return privateCodex.contains(name) ? name : nil
+      })
     for path in Set(byPath.keys).union(previousByPath.keys).sorted() where native[path] == nil {
       let url = URL(fileURLWithPath: path)
       let capture = try TargetPrecondition(url).capturingPublicationAccess()
       targets[path] = capture
       let old = previousByPath[path] ?? []
       let next = byPath[path] ?? []
+      if store.scope == .user, capture.exists,
+        let legacy = old.first(where: {
+          $0.route == "agents/skill@1" && $0.target.root == "skills-codex"
+        }),
+        privateCodex.contains(PathSafety.sanitizeName(legacy.target.path))
+      {
+        let observed = try Self.inspectDeployment(
+          legacy, ledger: previous, store: store, roots: roots)
+        let lowering = previous.lowerings.first { $0.deployments.contains(legacy.id) }
+        let mode = lowering?.layout.object?["mode"]?.text
+        let verifiedTarget: Bool
+        if mode == InstallMode.link.rawValue, let resource = lowering?.resources.first {
+          verifiedTarget = try PathSafety.matchesSymbolicLink(
+            at: url, destination: resourceDestination(resource, in: previous))
+        } else if mode == InstallMode.copy.rawValue {
+          verifiedTarget =
+            (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) == nil
+        } else {
+          verifiedTarget = mode == InstallMode.edit.rawValue
+        }
+        if observed.status != "current" || !verifiedTarget {
+          unownedSkills.append("legacy Codex skill could not be verified at \(path)")
+          continue
+        }
+      }
       if verifyPriorSkillLinks, capture.exists,
         let prior = old.first(where: { $0.route == "agents/skill@1" }),
         let lowering = previous.lowerings.first(where: { $0.deployments.contains(prior.id) }),
@@ -334,7 +371,13 @@ package final class ArtifactAggregation: PreparedEvidence {
         {
           resourceEvidence.append(try TargetPrecondition(URL(fileURLWithPath: resolved)))
         }
-        if old.isEmpty, FileManager.default.fileExists(atPath: path) {
+        let migratingIntoPrivateCodex =
+          deployment.target.root == "skills-codex-private"
+          && migratingCodex.contains(deployment.target.path)
+        if old.isEmpty,
+          FileManager.default.fileExists(atPath: path)
+            || (migratingIntoPrivateCodex && capture.exists)
+        {
           unownedSkills.append(
             "skill '\(ledger.components[deployment.owners[0]]!.name)' in \(store.scope.rawValue) scope has unmanaged content at \(path); move or remove it first"
           )
@@ -504,10 +547,11 @@ package final class ArtifactAggregation: PreparedEvidence {
     guard deployment.route == "agents/skill@1" else {
       return InstructionLocations.physical(try deployment.target.resolve(roots: roots))
     }
-    guard let agent = deployment.recipients.first else {
+    guard let agent = deployment.recipients.first, let root = deployment.target.root else {
       throw CoreError.invalidState("missing skill recipient")
     }
-    let target = try store.skillInstallationTarget(for: agent, named: deployment.target.path)
+    let target = try store.skillInstallationTarget(
+      for: agent, named: deployment.target.path, root: root)
     guard let admitted = skillTargets[target.url.path] else {
       throw CoreError.invalidState("skill installation was not admitted")
     }

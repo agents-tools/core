@@ -111,10 +111,12 @@ package final class SkillLifecycle {
     for deployment in ledger.deployments where deployment.route == "agents/skill@1" {
       guard deployment.target.kind == .registered,
         let agent = deployment.recipients.first, deployment.recipients.count == 1,
-        deployment.target.root == "skills-" + agent.rawValue
+        let root = deployment.target.root,
+        AgentRegistry.skillRoot(root, scope: store.scope, environment: store.environment)?.agent
+          == agent
       else { throw CoreError.invalidState("invalid skill installation recipient") }
       let name = deployment.target.path
-      targets[agent.rawValue + "/" + name] = try resolver.target(for: agent, named: name)
+      targets[root + "/" + name] = try resolver.target(for: agent, named: name, root: root)
     }
     return targets
   }

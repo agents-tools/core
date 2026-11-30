@@ -78,6 +78,9 @@ def emit(value, definitions, *, root=False):
             raise ValueError('enum must contain unique strings')
         return '.enumeration([' + ', '.join(q(x) for x in choices) + '])'
     kind = value.get('type')
+    if kind == 'boolean':
+        allow({'type'})
+        return '.boolean'
     if kind == 'string':
         allow({'type'})
         return '.string'

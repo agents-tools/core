@@ -345,8 +345,9 @@ final class SkillFixture {
         environment: environment))
   }
   func target(_ name: String, scope: InstallScope = .project) -> URL {
-    (scope == .project ? environment.projectDirectory : environment.homeDirectory)
-      .appendingPathComponent(".agents/skills/\(name)")
+    AgentRegistry.installSkillsDirectory(
+      for: .codex, scope: scope, environment: environment
+    ).appendingPathComponent(name)
   }
   func body(_ target: URL) throws -> String {
     try String(contentsOf: target.appendingPathComponent("SKILL.md"), encoding: .utf8)

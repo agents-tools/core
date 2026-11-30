@@ -286,27 +286,27 @@ package struct SourceCatalog: Sendable {
       var nativeBindings: [ImportBindingRequirement] = []
       var nativeInputs: [ImportInputMetadata] = []
       var nativeSelections: [ImportProducerSelection] = []
-      for (profile, suffix, agent) in [
-        (SourceImportProfile.claudePluginV1, ".claude-plugin/plugin.json", AgentID.claudeCode),
-        (.cursorPluginV1, ".cursor-plugin/plugin.json", .cursor),
-        (.geminiExtensionV1, "gemini-extension.json", .geminiCLI),
-      ] {
-        let document = try view.relativePath(
-          PathSafety.resolvedChild(base: view.directory(), subpath: suffix))
-        guard FileManager.default.fileExists(atPath: try view.resource(document).path) else {
-          continue
-        }
+      let plugins = try PluginManifestSelection.entries(in: view, container: view.discoveryPath)
+      guard plugins.count <= 1 else {
+        throw CoreError.invalidSource("multiple native container manifests")
+      }
+      for (profile, document) in plugins {
+        let agent = NativeImportInput.agent(profile)
         try admitManifest(document)
         let proposal = try SourceImport.preview(
           .init(profile: profile, root: view.root, document: document))
         let nativeName = proposal.packageMetadata?.name
         let native = ComponentDeclaration.plugin(
           name: nativeName ?? alias, path: ".", source: alias, mode: .native, agents: [agent])
-        try resolved(
-          .nativePlugin(native), component: native, label: "Native \(agent.rawValue) registration",
-          origin: proposal.packageMetadata?.nameLocation ?? .init(document: document, pointer: ""),
-          unavailable: nativeName == nil
-            ? "native registration requires adapter-issued container name metadata" : nil)
+        if profile != .agentPluginV1 {
+          try resolved(
+            .nativePlugin(native), component: native,
+            label: "Native \(agent.rawValue) registration",
+            origin: proposal.packageMetadata?.nameLocation
+              ?? .init(document: document, pointer: ""),
+            unavailable: nativeName == nil
+              ? "native registration requires adapter-issued container name metadata" : nil)
+        }
         nativeBindings += proposal.bindings
         nativeInputs += proposal.requiredInputs
         nativeSelections += proposal.selections

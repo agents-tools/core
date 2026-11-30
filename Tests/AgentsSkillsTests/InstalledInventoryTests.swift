@@ -16,7 +16,7 @@ struct InstalledInventoryTests {
       fixture.root.appendingPathComponent("configured-codex").path
     environment.environment["XDG_CONFIG_HOME"] =
       fixture.root.appendingPathComponent("configured-xdg").path
-    let universal = fixture.target("unused", scope: scope).deletingLastPathComponent()
+    let universal = AgentRegistry.canonicalSkillsDirectory(scope: scope, environment: environment)
     try FileManager.default.createDirectory(at: universal, withIntermediateDirectories: true)
     let live = try SkillOperations.initializeSkill(
       named: "linked", directory: fixture.root.appendingPathComponent("live"))
@@ -60,6 +60,10 @@ struct InstalledInventoryTests {
             scope: scope, agents: [.opencode], environment: environment
           ).map(\.name)) == ["opencode-native", "linked"])
     }
+    #expect(
+      try SkillOperations.listInstalled(
+        scope: scope, agents: [.antigravity], environment: environment
+      ).map(\.name) == ["linked"])
     let codex = try SkillOperations.listInstalled(
       scope: scope, agents: [.codex], environment: environment)
     #expect(Set(codex.map(\.name)) == expectedCodex)

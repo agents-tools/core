@@ -19,7 +19,10 @@ struct TransactionPaths {
       let canonical = installation.name.utf8.elementsEqual(
         PathSafety.sanitizeName(installation.name).utf8)
       let recorded =
-        canonical ? false : try persistedInstallation(installation.name, agent: installation.agent)
+        canonical
+        ? false
+        : try persistedInstallation(
+          installation.name, agent: installation.agent, root: installation.ledgerRoot)
       guard canonical || recorded
       else { throw CoreError.unsafePath("installation recipient changed") }
       if let route = try coordinationRoute(for: installation.path) {
@@ -103,9 +106,11 @@ struct TransactionPaths {
       return InstructionLocations.ruleRoot(in: store.scope) + "/" + ruleName
     }
     var matchingInstallation = false
-    for agent in AgentRegistry.skillAgents {
-      let logical = AgentRegistry.installSkillsDirectory(
-        for: agent, scope: store.scope, environment: store.environment)
+    let keys =
+      AgentRegistry.skillAgents.map(\.rawValue)
+      + (store.scope == .user ? ["codex-private"] : [])
+    for key in keys {
+      guard let (agent, logical) = skillRoot(key) else { continue }
       let physical = logical.resolvingSymlinksInPath()
       let parent = destination.deletingLastPathComponent().standardizedFileURL
       if parent.path.utf8.elementsEqual(logical.standardizedFileURL.path.utf8)
@@ -115,9 +120,10 @@ struct TransactionPaths {
         guard
           try PathSafety.sanitizeName(destination.lastPathComponent)
             == destination.lastPathComponent
-            || persistedInstallation(destination.lastPathComponent, agent: agent)
+            || persistedInstallation(
+              destination.lastPathComponent, agent: agent, root: "skills-" + key)
         else { continue }
-        let path = agent.rawValue + "/" + destination.lastPathComponent
+        let path = key + "/" + destination.lastPathComponent
         _ = try components(path)
         return path
       }
@@ -190,12 +196,11 @@ struct TransactionPaths {
       let file = InstructionLocations.file(for: agent, scope: .user, environment: store.environment)
     {
       url = file.deletingLastPathComponent().resolvingSymlinksInPath()
-    } else if let agent = AgentID(rawValue: key), agent.supportsSkills {
+    } else if let (_, directory) = skillRoot(key) {
       // Configured agent containers are trusted inputs. Resolve that boundary once;
       // journal descendants are opened without following links and roots are identity-bound.
       url = try NativeRootAuthority(
-        loader: AgentRegistry.installSkillsDirectory(
-          for: agent, scope: store.scope, environment: store.environment), descendants: []
+        loader: directory, descendants: []
       ).physicalDirectory()
     } else {
       throw CoreError.invalidState("unknown transaction root")
@@ -211,18 +216,24 @@ struct TransactionPaths {
       } else if key == InstructionLocations.ruleRoot(in: store.scope) {
         result[key] = InstructionLocations.antigravityAuthority(
           store.environment, scope: store.scope)
-      } else if let agent = AgentID(rawValue: key), agent.supportsSkills {
+      } else if let (_, directory) = skillRoot(key) {
         result[key] = NativeRootAuthority(
-          loader: AgentRegistry.installSkillsDirectory(
-            for: agent, scope: store.scope, environment: store.environment), descendants: [])
+          loader: directory, descendants: [])
       }
     }
     return result
   }
 
+  private func skillRoot(_ journalKey: String) -> (agent: AgentID, directory: URL)? {
+    AgentRegistry.skillRoot(
+      "skills-" + journalKey, scope: store.scope, environment: store.environment)
+  }
+
   /// Only committed exact recipients authorize legacy spellings at the queue boundary.
   /// Recovery instead consumes the journal's already-admitted single-component path.
-  fileprivate func persistedInstallation(_ name: String, agent: AgentID) throws -> Bool {
+  fileprivate func persistedInstallation(_ name: String, agent: AgentID, root: String) throws
+    -> Bool
+  {
     guard agent.supportsSkills, !name.isEmpty, name != ".", name != "..", !name.contains("/"),
       !name.contains("\\"), !name.contains("\0"),
       let bytes = try store.existingData(store.resolvedURL)
@@ -232,7 +243,7 @@ struct TransactionPaths {
     if try JSONDecoder().decode(Version.self, from: bytes).version == 2 {
       let ledger = try ResolvedLedgerCodec.decode(bytes, limits: .standard)
       return ledger.deployments.contains {
-        $0.target.kind == .registered && $0.target.root == "skills-" + agent.rawValue
+        $0.target.kind == .registered && $0.target.root == root
           && $0.target.path.utf8.elementsEqual(name.utf8) && $0.recipients.contains(agent)
           && $0.route == "agents/skill@1"
       }
@@ -306,7 +317,7 @@ struct TransactionPaths {
         throw CoreError.unsafePath("unmanaged user instruction path")
       }
     } else {
-      guard AgentID(rawValue: key)?.supportsSkills == true, descendants.count == 1
+      guard skillRoot(key) != nil, descendants.count == 1
       else { throw CoreError.unsafePath("unmanaged installation transaction path") }
     }
     return (key, descendants)
@@ -346,6 +357,7 @@ package struct SkillInstallationTarget: Sendable {
   let path: String
   let scope: URL
   let agent: AgentID
+  package let ledgerRoot: String
   let name: String
   let authority: NativeRootAuthority
   let parentIdentity: FileObjectIdentity?
@@ -379,11 +391,13 @@ package struct SkillInstallationTarget: Sendable {
 }
 
 extension StateStore {
-  package func skillInstallationTarget(for agent: AgentID, named name: String) throws
+  package func skillInstallationTarget(
+    for agent: AgentID, named name: String, root: String? = nil
+  ) throws
     -> SkillInstallationTarget
   {
     var resolver = SkillInstallationTargetResolver(store: self)
-    return try resolver.target(for: agent, named: name)
+    return try resolver.target(for: agent, named: name, root: root)
   }
 }
 
@@ -396,7 +410,7 @@ package struct SkillInstallationTargetResolver {
   }
 
   private let paths: TransactionPaths
-  private var parents: [AgentID: Parent] = [:]
+  private var parents: [String: Parent] = [:]
   private var routes: NativeTargetRoute.UserRouteLookup
 
   package init(store: StateStore) {
@@ -404,38 +418,43 @@ package struct SkillInstallationTargetResolver {
     routes = .init(environment: store.environment)
   }
 
-  private mutating func parent(for agent: AgentID) throws -> Parent {
-    if let known = parents[agent] { return known }
-    let authority = NativeRootAuthority(
-      loader: AgentRegistry.installSkillsDirectory(
-        for: agent, scope: paths.store.scope, environment: paths.store.environment),
-      descendants: [])
+  private mutating func parent(root: String, directory: URL) throws -> Parent {
+    if let known = parents[root] { return known }
+    let authority = NativeRootAuthority(loader: directory, descendants: [])
     let url = try authority.physicalDirectory()
     let ancestry = try DirectoryAccessEvidence.capture(at: url)
     let identity =
       ancestry.directories.count == url.pathComponents.count
       ? try DirectoryHandle(at: url).objectIdentity : nil
     let parent = Parent(url: url, authority: authority, identity: identity)
-    parents[agent] = parent
+    parents[root] = parent
     return parent
   }
 
-  package mutating func target(for agent: AgentID, named name: String) throws
+  package mutating func target(for agent: AgentID, named name: String, root: String? = nil) throws
     -> SkillInstallationTarget
   {
+    let root = root ?? AgentRegistry.skillRootKey(for: agent, scope: paths.store.scope)
+    guard
+      let registered = AgentRegistry.skillRoot(
+        root, scope: paths.store.scope, environment: paths.store.environment),
+      registered.agent == agent
+    else { throw CoreError.unsafePath("invalid installation root") }
     let canonical = name.utf8.elementsEqual(PathSafety.sanitizeName(name).utf8)
-    let recorded = canonical ? false : try paths.persistedInstallation(name, agent: agent)
+    let recorded =
+      canonical ? false : try paths.persistedInstallation(name, agent: agent, root: root)
     guard agent.supportsSkills, !name.isEmpty, name != ".", name != "..", !name.contains("/"),
       !name.contains("\\"), !name.contains("\0"),
       canonical || recorded
     else { throw CoreError.unsafePath("unrecorded installation target") }
-    let parent = try parent(for: agent)
+    let parent = try parent(root: root, directory: registered.directory)
     let url = parent.url.appendingPathComponent(name)
-    let path = agent.rawValue + "/" + name
+    let path = String(root.dropFirst(7)) + "/" + name
     let route = try paths.installationCoordinationRoute(for: agent, route: routes.route(at: url))
     return SkillInstallationTarget(
       url: url, footprint: Set(route.map { [$0] } ?? []), path: path, scope: paths.store.directory,
-      agent: agent, name: name, authority: parent.authority, parentIdentity: parent.identity)
+      agent: agent, ledgerRoot: root, name: name, authority: parent.authority,
+      parentIdentity: parent.identity)
   }
 }
 
@@ -446,7 +465,7 @@ extension TransactionPaths {
       return try store.coordinationRoute(for: route)
     }
     let parts = path.split(separator: "/").map(String.init)
-    guard parts.count == 2, let agent = AgentID(rawValue: parts[0]) else { return nil }
+    guard parts.count == 2, let (agent, _) = skillRoot(parts[0]) else { return nil }
     _ = try components(path)
     let target = try rootURL(parts[0]).appendingPathComponent(parts[1])
     return try installationCoordinationRoute(

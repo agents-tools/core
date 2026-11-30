@@ -24,7 +24,7 @@ enum NativeSourceImport {
         profile: input.profile, into: &diagnostics)
       try NativeImportInput.resource(
         input.document, root: ".", input: input, origin: origin, limits: limits, into: &diagnostics)
-    case .claudePluginV1, .cursorPluginV1, .geminiExtensionV1:
+    case .agentPluginV1, .claudePluginV1, .cursorPluginV1, .geminiExtensionV1:
       try NativeContainerImport.read(input, limits: limits, into: &diagnostics)
     case .claudeMarketplaceV1:
       try NativeCatalogImport.read(input, limits: limits, into: &diagnostics)

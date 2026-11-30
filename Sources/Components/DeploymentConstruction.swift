@@ -3,6 +3,23 @@ import AgentsInstructions
 import Foundation
 
 package enum DeploymentConstruction {
+  package static func retargetLegacyCodexSkills(
+    _ previous: ResolvedLedger, scope: InstallScope
+  ) -> ResolvedLedger {
+    guard scope == .user else { return previous }
+    var next = previous
+    for index in next.deployments.indices {
+      let deployment = next.deployments[index]
+      if deployment.route == "agents/skill@1", deployment.target.kind == .registered,
+        deployment.target.root == "skills-codex", deployment.recipients == [.codex]
+      {
+        next.deployments[index].target.root = AgentRegistry.skillRootKey(for: .codex, scope: scope)
+        next.deployments[index].target.path = PathSafety.sanitizeName(deployment.target.path)
+      }
+    }
+    return next
+  }
+
   package static func validateCopiedSkill(_ tree: URL) throws {
     guard let real = PathSafety.realPath(tree.path),
       let children = FileManager.default.enumerator(
@@ -332,7 +349,7 @@ package enum DeploymentConstruction {
         add(
           id: id, format: "agents/skill@1", inputs: [key], resources: record.resources,
           location: .init(
-            kind: .registered, root: "skills-" + agent.rawValue,
+            kind: .registered, root: AgentRegistry.skillRootKey(for: agent, scope: store.scope),
             path: PathSafety.sanitizeName(component.key.name)),
           agents: [agent], hash: resource.hash,
           layout: ["name": .init(id), "mode": record.payload.object!["mode"]!])

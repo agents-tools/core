@@ -222,7 +222,7 @@ final class UpdatePlan {
         request.selectedIdentities = try MarketplaceGraphChange.deploymentIdentities(
           from: previous, to: next, roots: roots)
       } else {
-        next = previous
+        next = DeploymentConstruction.retargetLegacyCodexSkills(previous, scope: store.scope)
       }
       try MarketplaceGraphChange.validateHosted(
         next.marketplaceGraph, objects: next.contentObjects, policy: sourcePolicy.effective,
@@ -841,7 +841,9 @@ final class UpdatePlan {
         )
         try store.stageDeclaration(declarationChange, in: transaction, prepared: baseline)
         // Empty scopes need no lock file; a declaration edit always accompanies first deployment.
-        if try store.declarationBytes(prepared: baseline) != nil || declarationChange != nil {
+        if try store.declarationBytes(prepared: baseline) != nil || declarationChange != nil
+          || previous.deployments != next.deployments
+        {
           try store.stageLedger(
             producing: { self.aggregation.ledger }, limits: .standard, transaction: transaction,
             prepared: baseline)
@@ -1201,6 +1203,7 @@ final class UpdatePlan {
 extension ComponentDeclaration {
   fileprivate var selectedAgents: [AgentID]? {
     switch self {
+    case .hostPlugin(let value): value.agents
     case .skills(_, let s): s.agents
     case .instructions(let s): s.agents
     case .mcpServer(_, _, let a, _, _, _), .hook(_, _, _, _, _, let a, _, _),
@@ -1242,6 +1245,9 @@ extension ComponentDeclaration {
       return .permissions(name: n, rules: r, agents: agents, condition: c, native: v)
     case .ignore(let n, let p, let u, _, let c, let v):
       return .ignore(name: n, patterns: p, purpose: u, agents: agents, condition: c, native: v)
+    case .hostPlugin(var value):
+      value.agents = agents
+      return .hostPlugin(value)
     case .plugin(let n, let p, let s, let m, let select, let exclude, _, let c, let v):
       return .plugin(
         name: n, path: p, source: s, mode: m, select: select, exclude: exclude, agents: agents,

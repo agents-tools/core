@@ -101,12 +101,8 @@ enum YAMLWriter {
         return mapping([("file", flow(.record(DeclarationRecord(kind: "path", fields: f))))])
       }
       if f.isEmpty { return quote(record.kind) }
-      let componentKinds = [
-        "skills", "instructions", "mcpServer", "hook", "subagent", "command", "lspServer",
-        "permissions", "ignore", "plugin",
-      ]
       var pairs: [(String, String)] = []
-      if componentKinds.contains(record.kind)
+      if DeclaredComponentKind(rawValue: record.kind) != nil
         || ["stdio", "streamableHTTP", "sse"].contains(record.kind)
       {
         pairs.append(("kind", quote(record.kind)))
@@ -117,7 +113,8 @@ enum YAMLWriter {
       let named = ["sources", "packages", "groups", "overrides", "chatGPT"].contains(field)
       let order = [
         "name", "source", "url", "path", "index", "requirement", "subpath", "select", "exclude",
-        "mode", "overrides", "sections", "chatGPT", "description", "prompt", "model", "tools",
+        "mode", "pluginId", "marketplace", "enabled", "claudeScope", "overrides", "sections",
+        "chatGPT", "description", "prompt", "model", "tools",
         "parameters", "transport", "event", "run", "matcher", "timeoutSeconds", "executable",
         "executableSource", "arguments", "environment", "workingDirectory", "headers", "languages",
         "initializationOptions", "rules", "operation", "pattern", "patterns", "purpose",

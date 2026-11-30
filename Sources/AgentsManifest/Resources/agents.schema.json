@@ -1750,6 +1750,107 @@
       "additionalProperties": false,
       "description": "Declare a plugin resource for native installation or component expansion."
     },
+    "component_hostPluginID": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "hostPlugin",
+          "description": "Selects a plugin managed by an explicit host synchronization."
+        },
+        "name": {
+          "type": "string",
+          "description": "Symbolic name of the declaration."
+        },
+        "agents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/agent"
+          },
+          "maxItems": 10000,
+          "description": "Explicit recipients. A marketplace ID requires one recipient. A bundle requires at least one."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Desired host enablement. Omission defaults to true."
+        },
+        "claudeScope": {
+          "type": "string",
+          "enum": [
+            "user",
+            "project",
+            "local"
+          ],
+          "description": "Claude Code scope. Omission uses the selected agents scope."
+        },
+        "pluginId": {
+          "type": "string",
+          "description": "Host plugin ID."
+        },
+        "marketplace": {
+          "type": "string",
+          "description": "Optional marketplace URL or path."
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "agents",
+        "pluginId"
+      ],
+      "additionalProperties": false,
+      "description": "Declare a plugin for explicit host synchronization."
+    },
+    "component_hostPluginBundle": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "hostPlugin",
+          "description": "Selects a plugin managed by an explicit host synchronization."
+        },
+        "name": {
+          "type": "string",
+          "description": "Symbolic name of the declaration."
+        },
+        "agents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/agent"
+          },
+          "maxItems": 10000,
+          "description": "Explicit recipients. A marketplace ID requires one recipient. A bundle requires at least one."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Desired host enablement. Omission defaults to true."
+        },
+        "claudeScope": {
+          "type": "string",
+          "enum": [
+            "user",
+            "project",
+            "local"
+          ],
+          "description": "Claude Code scope. Omission uses the selected agents scope."
+        },
+        "source": {
+          "type": "string",
+          "description": "Source alias containing the plugin bundle."
+        },
+        "path": {
+          "type": "string",
+          "description": "Relative path to one plugin directory."
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "agents",
+        "source",
+        "path"
+      ],
+      "additionalProperties": false,
+      "description": "Declare a plugin for explicit host synchronization."
+    },
     "component": {
       "oneOf": [
         {
@@ -1781,6 +1882,12 @@
         },
         {
           "$ref": "#/$defs/component_plugin"
+        },
+        {
+          "$ref": "#/$defs/component_hostPluginID"
+        },
+        {
+          "$ref": "#/$defs/component_hostPluginBundle"
         }
       ],
       "description": "One component declaration, selected by its required kind. All fields are checked even when the component is inactive; target-client support is evaluated by the consuming operation."

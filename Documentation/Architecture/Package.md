@@ -131,8 +131,14 @@ manifest and its project scope.
   `SkillOperations.watchOperations()`, and declaration access by
   `AgentsManifest`. See [Watch](Watch.md) for the public API.
 - `AgentRegistry` owns agent skill locations. `RuntimeEnvironment` supplies the
-  project root, home directory and environment. Universal agent skill locations
-  can be shared, so recipients sharing one directory must agree on install mode.
+  project root, home directory and environment. New Codex user deployments use
+  `$CODEX_HOME/skills` (default `~/.codex/skills`). The `skills-codex-private`
+  ledger root and `codex-private` journal root identify that location.
+  User-scope `skills-codex` ledger entries and `codex` journal paths continue
+  to identify `~/.agents/skills`, which Antigravity also scans. Migration
+  verifies legacy ownership and destination availability, and retains a shared
+  leaf while another deployment owns it. Recipients that share a physical
+  destination agree on install mode.
 - `FileHash` hashes tree entries, hidden files and symlink destinations;
   `PathSafety` checks paths and creates filesystem skill identities.
 
@@ -439,12 +445,40 @@ empty containers. Opaque registration requires the exact container name from ada
 metadata; unresolved requirements remain visible and cannot be selected. Member
 units carry typed kind selections and byte-exact sibling exclusions. Importer
 keys retain the adapter's complete family effects, fixed contributions, requirements
-and separate producer selection claims. Captured content and paths remain source-
+and separate producer selection claims. The Agent Plugins 1.0 manifest schema
+identifies a portable root `plugin.json`. When a bundle also has a Claude
+manifest, components mode uses the Claude document once and validates agreement
+between the declared names. Captured content and paths remain source-
 relative; borrowed extraction URLs never escape. Empty selection yields no addition.
 Destination-bound composition, pin protection and publication remain in AgentsUpdates;
 the package catalog does not create update requests.
 
 ## AgentsUpdates
+
+`HostPluginExecutor.inspect` and `preview` use the runtime's local filesystem
+and NativeDocuments to observe host installations and report exact command
+arguments and settings changes. `sync(apply: true)` executes vendor commands
+outside scope and shared-resource locks. It observes host state after each
+command, including failures and timeouts. Codex toggles use fresh TOML bytes
+under the existing Codex config coordination routes. Antigravity project
+registration edits the workspace discovery manifest under the project lock.
+Claude Code uses host commands with its selected user, project, or local scope.
+
+The manifest's `hostPlugin` declaration takes explicit recipients and either
+a marketplace ID or one source-backed bundle. Source-backed inspection reads a
+local checkout and uses the host's catalog identity where required. Host
+installation and enablement are reconciled with the vendor's records.
+The combined update graph continues to freeze and replay `kind: plugin`
+through its existing resource and transaction path.
+
+`SkillGovernance.inspect` compares declared host plugin state with observed
+installation and enablement, and checks the merged project and user scan roots
+against effectively enabled plugin skills. Collisions report parsed names and
+physical file identity. Its advisory budgets estimate the UTF-8 bytes of
+deduplicated names and descriptions, excluding per-skill framing and host
+built-ins. The default advisory threshold is 8,000. Claude Code can supply a
+threshold through `SLASH_COMMAND_TOOL_CHAR_BUDGET`. The optional budgets are
+omitted when there are no skills or recovery is pending.
 
 `MCPRegistry` reads MCP Registry v0.1 pages and exact server versions. Request
 credentials stay in the registry's in-memory HTTP transport. Each returned choice

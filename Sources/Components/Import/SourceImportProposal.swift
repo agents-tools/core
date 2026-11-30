@@ -6,7 +6,7 @@ package enum SourceImportProfile: String, Sendable {
   case rulesyncSourcesV1, rulesyncNpmV1, vercelProjectV2, vercelUserV3
   case apmManifest, apmLock, rulesyncConfig, rulesyncGitHubV1, rulesyncAPMV1
   case claudeSettingsV1, codexConfigV1, cursorMCPV1, geminiSettingsV1, openCodeConfigV2
-  case claudePluginV1, cursorPluginV1, geminiExtensionV1, claudeMarketplaceV1
+  case agentPluginV1, claudePluginV1, cursorPluginV1, geminiExtensionV1, claudeMarketplaceV1
   case claudeCommandV1, claudeAgentV1, geminiCommandV1, geminiAgentV1
   case openCodeCommandV2, openCodeAgentV2, cursorCommandV1, cursorAgentV1
   case geminiIgnoreV1, cursorIgnoreV1
@@ -17,6 +17,7 @@ package enum SourceImportProfile: String, Sendable {
     case .rulesyncSourcesV1, .rulesyncNpmV1, .rulesyncConfig, .rulesyncGitHubV1, .rulesyncAPMV1,
       .vercelProjectV2, .vercelUserV3:
       "Pinned producer implementation format"
+    case .agentPluginV1: "Agent Plugins 1.0.0"
     case .codexConfigV1: "Pinned Codex source format"
     case .geminiSettingsV1, .geminiExtensionV1, .geminiCommandV1, .geminiAgentV1, .geminiIgnoreV1:
       "Pinned Gemini CLI source format"
@@ -44,7 +45,8 @@ package enum SourceImportProfile: String, Sendable {
       "5a5c7180ff3f0a02511f54b54db7f228d4982a30"
     case .openCodeConfigV2, .openCodeCommandV2, .openCodeAgentV2:
       "fedc6f208aa2bd54c1019227214568083f6380ad"
-    case .claudeSettingsV1, .claudePluginV1, .claudeMarketplaceV1, .claudeCommandV1, .claudeAgentV1,
+    case .agentPluginV1, .claudeSettingsV1, .claudePluginV1, .claudeMarketplaceV1, .claudeCommandV1,
+      .claudeAgentV1,
       .cursorMCPV1, .cursorPluginV1, .cursorCommandV1, .cursorAgentV1, .cursorIgnoreV1:
       nil
     }
@@ -191,6 +193,9 @@ package struct ImportResourceProposal: Equatable, Sendable {
 package struct ImportPackageMetadata: Equatable, Sendable {
   package let name: String
   package let version: String?
+  package let description: String?
+  package let author: [String: String]?
+  package let keywords: [String]?
   package let nameLocation: ImportLocation
   package let versionLocation: ImportLocation?
 
@@ -198,14 +203,21 @@ package struct ImportPackageMetadata: Equatable, Sendable {
     self.name = name
     self.nameLocation = nameLocation
     version = nil
+    description = nil
+    author = nil
+    keywords = nil
     versionLocation = nil
   }
 
   package init(
-    name: String, version: String, nameLocation: ImportLocation, versionLocation: ImportLocation
+    name: String, version: String?, nameLocation: ImportLocation, versionLocation: ImportLocation?,
+    description: String? = nil, author: [String: String]? = nil, keywords: [String]? = nil
   ) {
     self.name = name
     self.version = version
+    self.description = description
+    self.author = author
+    self.keywords = keywords
     self.nameLocation = nameLocation
     self.versionLocation = versionLocation
   }

@@ -601,6 +601,34 @@ Declare a plugin resource for native installation or component expansion.
 | `select` |  | sequence of `skills` / `instructions` / `mcpServer` / `hook` / `subagent` / `command` / `lspServer` / `permissions` / `ignore` / `plugin` (at most 10000 items) | Component kinds to include during components-mode expansion. Omission leaves kinds unrestricted; an empty sequence selects none. Duplicate kinds are errors. |
 | `exclude` |  | sequence of componentReference (at most 10000 items) | Typed individual members removed from components-mode expansion. Omission or an empty sequence excludes none. Each kind/name pair must be unique. |
 
+## component_hostPluginID
+
+Declare a plugin for explicit host synchronization.
+
+| Field | Required | Shape | Description |
+| --- | --- | --- | --- |
+| `kind` | yes | `hostPlugin` | Selects a plugin managed by an explicit host synchronization. |
+| `name` | yes | string | Symbolic name of the declaration. |
+| `agents` | yes | sequence of agent (at most 10000 items) | Explicit recipients. A marketplace ID requires one recipient. A bundle requires at least one. |
+| `enabled` |  | boolean | Desired host enablement. Omission defaults to true. |
+| `claudeScope` |  | `user` / `project` / `local` | Claude Code scope. Omission uses the selected agents scope. |
+| `pluginId` | yes | string | Host plugin ID. |
+| `marketplace` |  | string | Optional marketplace URL or path. |
+
+## component_hostPluginBundle
+
+Declare a plugin for explicit host synchronization.
+
+| Field | Required | Shape | Description |
+| --- | --- | --- | --- |
+| `kind` | yes | `hostPlugin` | Selects a plugin managed by an explicit host synchronization. |
+| `name` | yes | string | Symbolic name of the declaration. |
+| `agents` | yes | sequence of agent (at most 10000 items) | Explicit recipients. A marketplace ID requires one recipient. A bundle requires at least one. |
+| `enabled` |  | boolean | Desired host enablement. Omission defaults to true. |
+| `claudeScope` |  | `user` / `project` / `local` | Claude Code scope. Omission uses the selected agents scope. |
+| `source` | yes | string | Source alias containing the plugin bundle. |
+| `path` | yes | string | Relative path to one plugin directory. |
+
 ## component
 
 One component declaration, selected by its required kind. All fields are checked even when the component is inactive; target-client support is evaluated by the consuming operation.
@@ -644,6 +672,14 @@ component_ignore
 ### Alternative 10
 
 component_plugin
+
+### Alternative 11
+
+component_hostPluginID
+
+### Alternative 12
+
+component_hostPluginBundle
 
 ## use
 

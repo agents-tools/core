@@ -155,8 +155,11 @@ package enum NativeGeneratedPluginLayoutV1 {
       try input.budget.step()
       guard let owner = byID[parent], owner.component == input.component,
         let expansion = owner.pluginExpansion,
-        ["native/claudePluginV1@1", "native/cursorPluginV1@1", "native/geminiExtensionV1@1"]
-          .contains(expansion.input.format),
+        [
+          "native/agentPluginV1@1", "native/claudePluginV1@1", "native/cursorPluginV1@1",
+          "native/geminiExtensionV1@1",
+        ]
+        .contains(expansion.input.format),
         expansion.input.adapterVersion == "1"
       else {
         throw input.issue(
