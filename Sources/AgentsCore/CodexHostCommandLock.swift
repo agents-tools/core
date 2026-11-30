@@ -38,6 +38,25 @@ final class CodexHostCommandLock: Sendable {
         parent = existing
       }
     }
+    return try acquire(in: parent, url: url, target: target)
+  }
+
+  /// Acquires the command lock only when the settings parent already exists,
+  /// avoiding directory creation during preparation before precondition checks.
+  static func acquireIfParentExists(for target: URL) throws -> CodexHostCommandLock? {
+    let url = target.deletingLastPathComponent()
+    let parent: DirectoryHandle
+    do {
+      parent = try DirectoryHandle(at: url, reportMissing: true)
+    } catch CoreError.notFound {
+      return nil
+    }
+    return try acquire(in: parent, url: url, target: target)
+  }
+
+  private static func acquire(
+    in parent: DirectoryHandle, url: URL, target: URL
+  ) throws -> CodexHostCommandLock {
     _ = try FileAccessEvidence.requireNonReplaceableDirectory(
       descriptor: parent.descriptor, protectingOwner: geteuid())
     if mkdirat(parent.descriptor, directoryName, 0o700) != 0, errno != EEXIST {

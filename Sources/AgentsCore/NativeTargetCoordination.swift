@@ -966,11 +966,14 @@ final class TransactionLockContext {
 
   /// The scope owns these leases through commit and recovery. Acquisition must never
   /// wait because host commands take the same lock before entering a scope read.
-  func excludeCodexHostCommands(at target: URL) throws {
+  func excludeCodexHostCommands(at target: URL, createParent: Bool = true) throws {
     let key = Data(target.path.utf8)
-    if codexCommandLocks[key] == nil {
-      try requireWriterScope()
+    guard codexCommandLocks[key] == nil else { return }
+    try requireWriterScope()
+    if createParent {
       codexCommandLocks[key] = try CodexHostCommandLock.acquire(for: target)
+    } else if let lock = try CodexHostCommandLock.acquireIfParentExists(for: target) {
+      codexCommandLocks[key] = lock
     }
   }
 
