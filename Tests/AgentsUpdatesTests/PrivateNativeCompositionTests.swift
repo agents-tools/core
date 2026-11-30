@@ -1,6 +1,7 @@
 import AgentsCore
 import AgentsUpdates
 import Foundation
+import StateTestSupport
 import Synchronization
 import Testing
 
@@ -476,6 +477,93 @@ extension PrivateNativeCompositionTests {
     #expect(first != second)
     #expect(try String(contentsOf: config, encoding: .utf8).contains("updated"))
     #expect(provider.calls.withLock { $0 } == 2)
+  }
+
+  @Test func survivingCodexProcessExcludesPrivatePublicationAfterCallerExit() async throws {
+    let fixture = try HostPluginFixture()
+    try declareCodexService(in: fixture)
+    try fixture.declare(
+      """
+      components:
+        - {kind: hostPlugin, name: github, pluginId: github@curated, agents: [codex]}
+      """)
+    let config = fixture.home.appendingPathComponent(".codex/config.toml")
+    let vendor = fixture.root.appendingPathComponent("bin/codex")
+    let ready = fixture.home.appendingPathComponent("vendor-ready")
+    let release = fixture.home.appendingPathComponent("vendor-release")
+    let toggle = #"[plugins."github@curated"]"# + "\nenabled = true\n"
+    try fixture.write(
+      """
+      #!/bin/sh
+      set -eu
+      [ "$*" = "plugin add github@curated --json" ]
+      : >&3
+      : >&4
+      : > "$HOME/vendor-ready"
+      steps=0
+      while [ ! -f "$HOME/vendor-release" ]; do
+        [ -d "$HOME" ] && [ "$steps" -lt 600 ] || exit 1
+        steps=$((steps + 1))
+        /bin/sleep 0.05
+      done
+      umask 077
+      printf '%s\\n' '[plugins."github@curated"]' 'enabled = true' > "$HOME/.codex/config.toml"
+
+      """, at: vendor)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: vendor.path)
+    let caller = try launch(at: fixture.root, arguments: ["codex-host-sync"])
+    defer {
+      try? Data().write(to: release)
+      if caller.isRunning { terminate(caller) }
+    }
+    try ProcessWait.marker(ready, child: caller, root: fixture.root, timeout: 15)
+    try ProcessWait.terminate(caller, timeout: 5)
+    #expect(caller.terminationReason == .uncaughtSignal)
+    #expect(caller.terminationStatus == SIGKILL)
+
+    let provider = NativeBindings()
+    let busy = CoreError.invalidState(
+      "a host plugin command is currently modifying this configuration; retry after it completes")
+    func applyManagedMCP() throws {
+      _ = try UpdateOperations.withPreparedUpdate(
+        scope: .user, environment: fixture.environment, bindingProvider: provider
+      ) { try $0.apply() }
+    }
+    let store = StateStore(scope: .user, environment: fixture.environment)
+    func receipt() throws -> MaterializationReceipt? {
+      try store.withReadLock(footprint: [.codexMCPUser]) {
+        try store.materializationReceipt(for: store.nativeTarget(for: .codexMCPUser))
+      }
+    }
+
+    #expect(throws: busy) { try applyManagedMCP() }
+    #expect(try receipt() == nil)
+    #expect(provider.calls.withLock { $0 } == 0)
+    #expect(!FileManager.default.fileExists(atPath: config.path))
+
+    try Data().write(to: release)
+    let deadline = ContinuousClock.now + .seconds(5)
+    while true {
+      do {
+        try applyManagedMCP()
+        break
+      } catch let error as CoreError where error == busy && ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(20))
+      }
+    }
+    #expect(try receipt() != nil)
+    try HostPluginConfigurationRoute.codex.checkReceipt(store: store, forMutation: false)
+    let settings = try String(contentsOf: config, encoding: .utf8)
+    #expect(settings.contains(toggle))
+    #expect(settings.contains(provider.secret))
+    let inspection = try UpdateOperations.inspect(scope: .user, environment: fixture.environment)
+    let service = try #require(
+      inspection.components.first { $0.kind == .mcpServer && $0.name == "service" })
+    #expect(
+      inspection.deployments.contains {
+        $0.ownerRecords.contains(service.record) && $0.location.path == config.path
+          && $0.privateMaterialization && $0.status == .current
+      })
   }
 
   @Test func staleCodexReceiptPreventsCurrentOrUnchangedReadback() async throws {

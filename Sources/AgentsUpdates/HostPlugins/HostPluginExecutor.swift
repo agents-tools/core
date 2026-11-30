@@ -4,6 +4,8 @@ import NativeDocuments
 
 /// Read-only host inventory and explicit, independently reconciled plugin synchronization.
 public enum HostPluginExecutor {
+  @TaskLocal static var beforeCommandReadbackForTesting: (@Sendable () async -> Void)?
+
   public static func inspect(
     scope: InstallScope = .project, agents: [AgentID]? = nil,
     environment: RuntimeEnvironment = .init(), includeUnmanaged: Bool = true
@@ -343,15 +345,24 @@ public enum HostPluginExecutor {
           ? (target.scope == .user ? [InstallScope.user] : [.user, .project]).map {
             StateStore(scope: $0, environment: locations.environment)
           } : []
-        let result: HostPluginCommandResult
+        func runAndReadBack() async -> (HostPluginCommandResult, Plan) {
+          let result = await runner.run(argv: command.argv, environment: locations.environment)
+          await beforeCommandReadbackForTesting?()
+          let observed =
+            Task.isCancelled
+            ? await Task.detached { plan(target, locations: locations) }.value
+            : plan(target, locations: locations)
+          return (result, observed)
+        }
+        let observation: (HostPluginCommandResult, Plan)
         do {
           if codexStores.isEmpty {
-            result = await runner.run(argv: command.argv, environment: locations.environment)
+            observation = await runAndReadBack()
           } else {
-            result = try await HostPluginConfigurationRoute.withCodexCommandLocks(
+            observation = try await HostPluginConfigurationRoute.withCodexCommandLocks(
               stores: codexStores
             ) {
-              await runner.run(argv: command.argv, environment: locations.environment)
+              await runAndReadBack()
             }
           }
         } catch CoreError.unsupported(let reason) {
@@ -363,11 +374,11 @@ public enum HostPluginExecutor {
           return finish(.failed, "Codex settings could not be verified before the host command.")
         }
         ran.append(command.argv)
+        let (result, observed) = observation
+        current = observed
         if Task.isCancelled {
-          current = await Task.detached { plan(target, locations: locations) }.value
           return finish(.failed, "Host plugin synchronization was cancelled.")
         }
-        current = plan(target, locations: locations)
         switch result {
         case .success:
           if command.role == .install, current.preview.status.installed == true { installed = true }

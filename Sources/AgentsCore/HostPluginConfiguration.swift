@@ -1,8 +1,24 @@
 import Foundation
+import Synchronization
 
 /// Settings edits use the native file's coordination and journal. Vendor commands run separately.
 package enum HostPluginConfigurationRoute {
   case codex, antigravityProject
+
+  private final class CommandDescriptors: Sendable {
+    let values: Mutex<[Int32]>
+    init(_ descriptors: [Int32]) { values = Mutex(descriptors) }
+  }
+
+  @TaskLocal private static var commandDescriptors: CommandDescriptors?
+
+  /// Borrow the descriptors during spawn, including when a runner delegates work to a child task.
+  package static func withCodexCommandDescriptors<Result>(
+    _ body: ([Int32]) throws -> Result
+  ) rethrows -> Result {
+    guard let commandDescriptors else { return try body([]) }
+    return try commandDescriptors.values.withLock { try body($0) }
+  }
 
   private func route(_ scope: InstallScope) -> NativeTargetRoute {
     switch self {
@@ -100,7 +116,12 @@ package enum HostPluginConfigurationRoute {
       }
     }
     try Task.checkCancellation()
-    return await command()
+    let descriptors = CommandDescriptors(locks.map(\.fileDescriptor))
+    // An inherited task-local binding can live past this scope. Clear it before closing the FDs.
+    defer { descriptors.values.withLock { $0.removeAll() } }
+    return await $commandDescriptors.withValue(descriptors) {
+      await command()
+    }
   }
 
   package func edit(

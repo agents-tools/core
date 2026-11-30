@@ -6,14 +6,18 @@ package struct DuplexProcessConfiguration: Sendable {
   package var arguments: [String]
   package var directory: URL
   package var environment: [String: String]
+  /// Borrowed through spawn and mapped to descriptors starting at 3 in the child.
+  package var inheritedDescriptors: [Int32]
 
   package init(
-    executable: String, arguments: [String], directory: URL, environment: [String: String]
+    executable: String, arguments: [String], directory: URL, environment: [String: String],
+    inheritedDescriptors: [Int32] = []
   ) {
     self.executable = executable
     self.arguments = arguments
     self.directory = directory
     self.environment = environment
+    self.inheritedDescriptors = inheritedDescriptors
   }
 }
 
@@ -47,6 +51,7 @@ package final class OwnedDuplexProcess: @unchecked Sendable {
     func valid(_ value: String) -> Bool { !value.utf8.contains(0) }
     guard valid(configuration.executable), !configuration.executable.isEmpty,
       valid(configuration.directory.path), configuration.arguments.allSatisfy(valid),
+      configuration.inheritedDescriptors.allSatisfy({ $0 >= 0 }),
       configuration.environment.allSatisfy({
         !$0.key.isEmpty && !$0.key.contains("=") && valid($0.key) && valid($0.value)
       })
@@ -102,9 +107,11 @@ package final class OwnedDuplexProcess: @unchecked Sendable {
     var pid: pid_t = 0
     var fds: [Int32] = [-1, -1, -1]
     let result = withExtendedLifetime(workingDirectory) {
-      platform_duplex_spawn(
-        &pid, executable, arguments, environment, configuration.directory.path,
-        workingDirectory?.descriptor ?? -1, &fds)
+      configuration.inheritedDescriptors.withUnsafeBufferPointer { inherited in
+        platform_duplex_spawn(
+          &pid, executable, arguments, environment, configuration.directory.path,
+          workingDirectory?.descriptor ?? -1, inherited.baseAddress, inherited.count, &fds)
+      }
     }
     guard result == 0 else { throw DuplexProcessError.launchFailed }
     identifier = pid

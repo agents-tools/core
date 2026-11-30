@@ -970,7 +970,7 @@ final class TransactionLockContext {
     let key = Data(target.path.utf8)
     if codexCommandLocks[key] == nil {
       try requireWriterScope()
-      codexCommandLocks[key] = try CodexHostCommandLock.acquire(for: target, wait: false)
+      codexCommandLocks[key] = try CodexHostCommandLock.acquire(for: target)
     }
   }
 

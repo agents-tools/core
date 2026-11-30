@@ -10,6 +10,14 @@ import Synchronization
 
 let arguments = CommandLine.arguments
 let root = URL(fileURLWithPath: arguments[1])
+if arguments[2] == "codex-host-sync" {
+  let environment = RuntimeEnvironment(
+    projectDirectory: root.appendingPathComponent("project"),
+    homeDirectory: root.appendingPathComponent("home"),
+    environment: ["PATH": root.appendingPathComponent("bin").path])
+  let result = try await HostPluginExecutor.sync(apply: true, environment: environment)
+  exit(result.first?.outcome == .installed ? EXIT_SUCCESS : EXIT_FAILURE)
+}
 let scopeIndex = arguments.firstIndex(of: "--scope")
 let scope: InstallScope =
   scopeIndex.flatMap { InstallScope(rawValue: arguments[$0 + 1]) } ?? .project

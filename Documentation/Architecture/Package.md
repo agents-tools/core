@@ -466,11 +466,12 @@ command. Cancellation preserves completed results. Codex and Antigravity
 project settings changes use recoverable native file publication. Codex uses
 the existing config coordination routes and defers to any private MCP
 materialization receipt on the same file. A separate per-target advisory lock
-excludes private Codex receipt publication while a host command runs. Codex
-preflight and readback verify existing receipt evidence, including on no-op
-syncs. Project settings edits require a physical destination within project
-authority. Claude Code uses host commands with its selected user, project, or
-local scope.
+excludes private Codex receipt publication through command readback. The Codex
+child inherits the locked open file description and retains exclusion if it
+outlives the caller. Codex preflight and readback verify existing receipt
+evidence, including on no-op syncs. Project settings edits require a physical
+destination within project authority. Claude Code uses host commands with its
+selected user, project, or local scope.
 
 The manifest's `hostPlugin` declaration takes explicit recipients and either
 a marketplace ID or one source-backed bundle. Source-backed inspection reads a

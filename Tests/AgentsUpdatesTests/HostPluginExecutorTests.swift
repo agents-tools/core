@@ -1,9 +1,11 @@
-import AgentsCore
 import AgentsManifest
-import AgentsUpdates
 import Foundation
 import StateTestSupport
+import Synchronization
 import Testing
+
+@testable import AgentsCore
+@testable import AgentsUpdates
 
 @Suite("Host plugin execution")
 struct HostPluginExecutorTests {
@@ -681,6 +683,125 @@ extension HostPluginExecutorTests {
     #expect(result.last?.status.installed == true)
     #expect(result.last?.diagnostic?.contains("cancelled") == true)
     #expect(await runner.calls == [["codex", "plugin", "add", "second@work", "--json"]])
+  }
+
+  @Test(arguments: [false, true])
+  func codexSyncHoldsCommandLocksThroughReadbackAndCancelsWaiters(_ cancelHolder: Bool) async throws
+  {
+    let fixture = try HostPluginFixture()
+    try fixture.declare(
+      """
+      components:
+        - {kind: hostPlugin, name: github, pluginId: github@curated, agents: [codex]}
+      """, scope: .user)
+    try fixture.declare(
+      """
+      components:
+        - {kind: hostPlugin, name: second, pluginId: second@work, agents: [codex]}
+      """)
+    let runner = RecordingHostRunner { argv, _ in
+      guard argv.count == 5 else { return .failed }
+      do {
+        if argv[3] == "github@curated" {
+          try fixture.codexBundle("curated/github/1")
+          try fixture.write(
+            #"[plugins."github@curated"]"# + "\nenabled = true\n",
+            at: fixture.home.appendingPathComponent(".codex/config.toml"))
+        } else {
+          try fixture.codexBundle("work/second/1")
+          try fixture.write(
+            #"[plugins."second@work"]"# + "\nenabled = true\n",
+            at: fixture.project.appendingPathComponent(".codex/config.toml"))
+        }
+        return .success
+      } catch {
+        Issue.record(error)
+        return .failed
+      }
+    }
+    let gate = HostReadbackGate()
+    let holder = Task {
+      try await HostPluginExecutor.$beforeCommandReadbackForTesting.withValue({ await gate.pause() }
+      ) {
+        try await HostPluginExecutor.sync(
+          scope: .user, apply: true, environment: fixture.environment, runner: runner)
+      }
+    }
+    defer {
+      holder.cancel()
+      Task { await gate.resume() }
+    }
+    try await waitForHostSync { await gate.isPaused }
+    if cancelHolder { holder.cancel() }
+
+    let contended = Mutex(false)
+    let cancelled = Mutex(false)
+    let interrupted = Task {
+      defer { cancelled.withLock { $0 = true } }
+      return try await CodexHostCommandLock.$contentionObserverForTesting.withValue({
+        contended.withLock { $0 = true }
+      }) {
+        try await HostPluginExecutor.sync(
+          apply: true, environment: fixture.environment, runner: runner)
+      }
+    }
+    defer { interrupted.cancel() }
+    try await waitForHostSync { contended.withLock { $0 } }
+    interrupted.cancel()
+    try await waitForHostSync(timeout: .seconds(2)) { cancelled.withLock { $0 } }
+    let cancelledResult = try await interrupted.value
+    #expect(cancelledResult.first?.outcome == .failed)
+    #expect(cancelledResult.first?.diagnostic?.contains("cancelled") == true)
+    #expect(cancelledResult.first?.commandsRun.isEmpty == true)
+
+    let nextContended = Mutex(false)
+    let next = Task {
+      try await CodexHostCommandLock.$contentionObserverForTesting.withValue({
+        nextContended.withLock { $0 = true }
+      }) {
+        try await HostPluginExecutor.sync(
+          apply: true, environment: fixture.environment, runner: runner)
+      }
+    }
+    defer { next.cancel() }
+    try await waitForHostSync { nextContended.withLock { $0 } }
+    #expect(await runner.calls == [["codex", "plugin", "add", "github@curated", "--json"]])
+    await gate.resume()
+
+    let first = try await holder.value
+    #expect(first.first?.outcome == (cancelHolder ? .failed : .installed))
+    #expect(first.first?.status.effectiveEnabled == true)
+    let second = try await next.value
+    #expect(second.first?.outcome == .installed)
+    #expect(await runner.calls.last == ["codex", "plugin", "add", "second@work", "--json"])
+  }
+}
+
+private func waitForHostSync(
+  timeout: Duration = .seconds(10), until ready: () async -> Bool
+) async throws {
+  let deadline = ContinuousClock.now + timeout
+  while ContinuousClock.now < deadline {
+    if await ready() { return }
+    try await Task.sleep(for: .milliseconds(10))
+  }
+  try #require(await ready())
+}
+
+private actor HostReadbackGate {
+  private var release: CheckedContinuation<Void, Never>?
+  private var resumed = false
+  var isPaused: Bool { release != nil }
+
+  func pause() async {
+    guard !resumed else { return }
+    await withCheckedContinuation { release = $0 }
+  }
+
+  func resume() {
+    resumed = true
+    release?.resume()
+    release = nil
   }
 }
 

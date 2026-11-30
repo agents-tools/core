@@ -30,12 +30,19 @@ public struct ProcessHostPluginCommandRunner: HostPluginCommandRunner {
             && !directory.boolValue && FileManager.default.isExecutableFile(atPath: path)
         })
     else { return .cliUnavailable }
-    let process: OwnedDuplexProcess
-    do {
-      process = try OwnedDuplexProcess(
+    func spawn(inheriting descriptors: [Int32]) throws -> OwnedDuplexProcess {
+      try OwnedDuplexProcess(
         .init(
           executable: executable, arguments: Array(argv.dropFirst()),
-          directory: environment.projectDirectory, environment: variables))
+          directory: environment.projectDirectory, environment: variables,
+          inheritedDescriptors: descriptors))
+    }
+    let process: OwnedDuplexProcess
+    do {
+      process =
+        try executable == "codex"
+        ? HostPluginConfigurationRoute.withCodexCommandDescriptors(spawn)
+        : spawn(inheriting: [])
     } catch { return .failed }
     process.closeInput()
 

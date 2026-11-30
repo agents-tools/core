@@ -628,11 +628,13 @@ changes cause freshness conflicts rather than overwriting client siblings.
 
 Codex vendor commands and private receipt publishers share a separate advisory
 lock at `.agents-host-commands/config.toml.lock` under the physical settings
-parent. The host takes it before a brief scope read and holds it through the
-command with scope and shared-resource locks released. Managed writers try the
-host lock without waiting and retain it through commit or rollback. A contended
-writer stops before publishing settings or a receipt and can retry after the
-host command completes.
+parent. The host takes it before a brief scope read, runs the command with scope
+and shared-resource locks released, and keeps the advisory lock through
+readback. The Codex child inherits the locked open file description, so a child
+that survives its parent continues to exclude writers until the last copy
+closes. Managed writers try the host lock without waiting and retain it through
+commit or rollback. A contended writer stops before publishing settings or a
+receipt and can retry after the host lock is released.
 
 E supplies the complete new/old deployment footprint and redacted composition;
 F supplies exact owned-region edits and route semantics. These Core registrations

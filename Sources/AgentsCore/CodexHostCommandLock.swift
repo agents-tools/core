@@ -1,5 +1,4 @@
 import CPlatform
-import Dispatch
 import Foundation
 import Synchronization
 
@@ -7,18 +6,25 @@ import Synchronization
 /// so successive commands and transactions always contend on the same inode.
 final class CodexHostCommandLock: Sendable {
   private static let directoryName = ".agents-host-commands"
+  private static let contention = CoreError.invalidState(
+    "a host plugin command is currently modifying this configuration; retry after it completes")
+  @TaskLocal static var contentionObserverForTesting: (@Sendable () -> Void)?
+
   private let descriptor: Atomic<Int32>
 
   private init(descriptor: Int32) { self.descriptor = Atomic(descriptor) }
 
   deinit { release() }
 
+  var fileDescriptor: Int32 { descriptor.load(ordering: .relaxed) }
+
   func release() {
+    // A surviving child may own this open file description. Close, never unlock.
     let open = descriptor.exchange(-1, ordering: .relaxed)
     if open >= 0 { close(open) }
   }
 
-  static func acquire(for target: URL, wait: Bool) throws -> CodexHostCommandLock {
+  static func acquire(for target: URL) throws -> CodexHostCommandLock {
     let url = target.deletingLastPathComponent()
     let parent: DirectoryHandle
     do {
@@ -58,15 +64,10 @@ final class CodexHostCommandLock: Sendable {
     guard access.identity.kind == S_IFREG else {
       throw CoreError.unsafePath("the Codex host command lock must be a regular file")
     }
-    let mode = wait ? LOCK_EX : LOCK_EX | LOCK_NB
-    while platform_flock(descriptor, mode) != 0 {
+    while platform_flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
       let failure = errno
       if failure == EINTR { continue }
-      if !wait, failure == EWOULDBLOCK || failure == EAGAIN {
-        throw CoreError.invalidState(
-          "a host plugin command is currently modifying this configuration; retry after it completes"
-        )
-      }
+      if failure == EWOULDBLOCK || failure == EAGAIN { throw contention }
       throw CoreError.invalidState("cannot acquire the Codex host command lock")
     }
     guard try parent.info(directoryName).map(FileObjectIdentity.init) == directoryAccess.identity,
@@ -76,15 +77,22 @@ final class CodexHostCommandLock: Sendable {
     return lock
   }
 
-  /// Blocking advisory lock acquisition must not occupy a Swift cooperative executor thread.
   static func acquireForHost(_ targets: [URL]) async throws -> [CodexHostCommandLock] {
-    try await withCheckedThrowingContinuation { continuation in
-      DispatchQueue.global().async {
-        continuation.resume(
-          with: Result {
-            try targets.map { try acquire(for: $0, wait: true) }
-          })
+    while true {
+      try Task.checkCancellation()
+      var locks: [CodexHostCommandLock] = []
+      do {
+        for target in targets {
+          try Task.checkCancellation()
+          locks.append(try acquire(for: target))
+        }
+        return locks
+      } catch {
+        for lock in locks { lock.release() }
+        guard (error as? CoreError) == contention else { throw error }
       }
+      contentionObserverForTesting?()
+      try await Task.sleep(for: .milliseconds(20))
     }
   }
 }
