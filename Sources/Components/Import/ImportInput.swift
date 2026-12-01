@@ -35,9 +35,9 @@ enum ImportInput {
     guard limits.documentBytes >= 0, limits.documentBytes <= Int.max - 2,
       limits.depth > 0, limits.depth < Int.max, limits.nodes > 0, limits.nodes < Int.max
     else { throw ImportReadFailure.invalid }
-    return try TargetPrecondition.readingFile(
-      view.resource(document), maximumFileBytes: limits.documentBytes
-    ).bytes
+    let file = try view.resource(document, recursive: false, optional: true)
+    if view.expand != nil, !FileManager.default.fileExists(atPath: file.path) { return nil }
+    return try TargetPrecondition.readingFile(file, maximumFileBytes: limits.documentBytes).bytes
   }
 
   static func snapshot(_ root: URL) throws -> SourceSnapshot {

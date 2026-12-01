@@ -2,79 +2,151 @@ import AgentsCore
 import Foundation
 
 enum InstructionSourceDiagnostics {
+  struct RevisionKey: Hashable {
+    let identity: String
+    let sourceKind: SourceKind
+    let location: Data
+    let requirementKind: String?
+    let value: String?
+    let upperBound: String?
+
+    init(identity: String, source: SourceDeclaration) {
+      let requirement = source.requirement?.canonical
+      self.identity = identity
+      sourceKind = source.kind
+      location = Data(source.location.utf8)
+      requirementKind = requirement?.kind
+      value = requirement?.value
+      upperBound = requirement?.upperBound
+    }
+  }
+
   static func inspect(
-    store: StateStore, declaration: Declaration, lock: ResolvedState,
+    store: StateStore, declaration: Declaration, ledger: ResolvedLedger, roots: [String: URL],
     sourcePolicy: EffectiveSourcePolicy, bundledSources: Set<String>
-  )
-    -> [InstructionDiagnostic]
-  {
-    var diagnostics: [InstructionDiagnostic] = []
+  ) -> [InstructionDiagnostic] {
     let cache = SourceCache(store: store, sourcePolicy: sourcePolicy)
-    let sections = lock.instructions.sections + lock.instructions.chatgpt.values.flatMap(\.sections)
-    for (id, source) in lock.sources.sorted(by: { $0.key < $1.key }) {
-      let pins = sections.filter { $0.source == id }
-      guard !pins.isEmpty, !bundledSources.contains(id) else { continue }
-      let root =
-        source.kind == .local ? URL(fileURLWithPath: String(id.dropFirst("local:".count))) : nil
+    var diagnostics: [InstructionDiagnostic] = []
+    var revisions: [RevisionKey: Result<SourceRevision, any Error>] = [:]
+    var dirtyPaths: [URL: Set<String>] = [:]
+    for (id, source) in ledger.sources.sorted(by: { $0.key < $1.key })
+    where source.container == nil
+      && (SourceCache.isObjectID(source.revision) || source.archive != nil)
+    {
+      var identity = id
+      var root: URL?
       do {
-        let declared = try declaration.sources.values.first {
-          try $0.identity(environment: store.environment) == id
+        identity = try ledger.sourceIdentity(id, roots: roots)
+        guard !bundledSources.contains(identity) else { continue }
+        root = try source.location?.resolve(roots: roots)
+        func belongs(_ source: String) -> Bool {
+          var source = source
+          while let parent = ledger.sources[source]?.container { source = parent }
+          return source == id
         }
-        let current = try cache.inspectRevision(
-          declared ?? cache.declaration(sourceID: id, source: source))
-        func differs(_ section: LockedSection) -> Bool {
-          section.source == id
-            && (section.revision != current.revision || section.version != current.version)
+        let components = ledger.components.values.filter { component in
+          component.kind == "instructions"
+            && (belongs(component.source)
+              || component.resources.contains {
+                ledger.resources[$0].map { belongs($0.source) } ?? false
+              })
         }
-        let outdated = pins.filter(differs)
-        if !outdated.isEmpty {
-          let previous = Set(
-            outdated.map { pin in
-              (pin.revision ?? "missing") + (pin.version.map { " (\($0))" } ?? "")
-            }
-          ).sorted().joined(separator: ", ")
-          let selected = current.revision + (current.version.map { " (\($0))" } ?? "")
-          let files = lock.instructions.sections.filter(differs).map(\.name).joined(separator: ", ")
-          let prompts = lock.instructions.chatgpt.filter {
-            $0.value.sections.contains(where: differs)
+        guard !components.isEmpty else { continue }
+        var uses = ledger.sourceUses.filter { $0.source == id }
+        if uses.isEmpty {
+          uses = Set(components.map(\.root)).sorted().map { .init(source: id, root: $0) }
+        }
+        for use in uses {
+          let owned = components.filter { component in
+            if component.root == use.root { return true }
+            let path = component.resources.first.flatMap { ledger.resources[$0]?.path }
+            return path.map {
+              InstructionSnapshotReader.searchRoots(of: $0, name: component.name).contains(use.root)
+            } ?? false
           }
-          .keys.sorted().joined(separator: ", ")
-          var message =
-            "Matching source revision differs from locked pins: \(id): \(previous) -> \(selected)."
-          if !files.isEmpty { message += " File sections: \(files)." }
-          if !prompts.isEmpty { message += " ChatGPT prompt pins: \(prompts)." }
-          diagnostics.append(
-            InstructionDiagnostic(kind: .sourceUpdateAvailable, message: message, path: root))
+          guard !owned.isEmpty else { continue }
+          if let root {
+            dirtyPaths[root, default: []].formUnion(
+              owned.flatMap(\.resources).compactMap { resource in
+                guard let resource = ledger.resources[resource], belongs(resource.source) else {
+                  return nil
+                }
+                return resource.path
+              })
+          }
+          let candidates = try declaration.sources.sorted(by: { $0.key < $1.key }).map(\.value)
+            .filter {
+              try $0.identity(environment: store.environment) == identity
+                && PathSafety.sanitizeSubpath($0.path ?? ".") == use.root
+            }
+          let declared =
+            candidates.first {
+              switch ($0.requirement, use.requirement) {
+              case (nil, nil): return true
+              case (let lhs?, let rhs?): return lhs.declarationEquivalent(to: rhs)
+              default: return false
+              }
+            } ?? (candidates.count == 1 ? candidates.first : nil)
+          let locked = LockedSource(
+            kind: source.kind, url: source.transport, requirement: use.requirement,
+            path: use.root == "." ? nil : use.root)
+          let selectedSource = try declared ?? cache.declaration(sourceID: identity, source: locked)
+          let key = RevisionKey(identity: identity, source: selectedSource)
+          let evidence = revisions[key] ?? Result { try cache.inspectRevision(selectedSource) }
+          revisions[key] = evidence
+          let current = try evidence.get()
+          let outdated = owned.filter {
+            source.revision != current.revision || $0.version != current.version
+          }
+          if !outdated.isEmpty {
+            let files = Set(outdated.filter { !$0.chatGPT }.map(\.name)).sorted()
+            let prompts = Set(
+              outdated.filter(\.chatGPT).compactMap { $0.payload.object?["prompt"]?.text }
+            ).sorted()
+            let before = source.revision + (source.version.map { " (\($0))" } ?? "")
+            let after = current.revision + (current.version.map { " (\($0))" } ?? "")
+            var message =
+              "Matching source revision differs from locked pins: \(identity) at \(use.root): \(before) -> \(after)."
+            if !files.isEmpty { message += " File sections: \(files.joined(separator: ", "))." }
+            if !prompts.isEmpty {
+              message += " ChatGPT prompt pins: \(prompts.joined(separator: ", "))."
+            }
+            diagnostics.append(.init(kind: .sourceUpdateAvailable, message: message, path: root))
+          }
         }
       } catch {
         diagnostics.append(
-          InstructionDiagnostic(
+          .init(
             kind: .sourceResolutionFailed,
-            message: "Cannot resolve instruction source \(id): \(error)",
-            path: root))
+            message: "Cannot resolve instruction source \(identity): \(error)", path: root))
       }
-      if let root {
-        do {
-          let paths = Set(pins.map(\.path)).sorted()
-          let output = try ProcessRunner.git(
-            [
-              "--no-optional-locks", "-C", root.path, "status", "--porcelain",
-              "--untracked-files=all", "--",
-            ] + paths, operation: .readStatus, source: root.path
-          ).stdout
-          if !output.isEmpty {
-            diagnostics.append(
-              InstructionDiagnostic(
-                kind: .uncommittedSource,
-                message: "Local source has uncommitted selected instructions: \(id)",
-                path: root))
+    }
+    for (root, paths) in dirtyPaths.sorted(by: { $0.key.path < $1.key.path }) where !paths.isEmpty {
+      do {
+        func git(_ args: [String]) throws -> String {
+          let result = try ProcessRunner.isolatedGit(
+            ["--no-optional-locks", "--literal-pathspecs"] + args, in: root)
+          guard result.exitCode == 0 else {
+            throw CoreError.invalidSource(
+              "Git could not read local worktree state: " + result.stderr)
           }
-        } catch {
-          diagnostics.append(
-            InstructionDiagnostic(
-              kind: .stateUnavailable, message: "Cannot inspect local instruction source: \(error)",
-              path: root))
+          return result.stdout.trimmingCharacters(in: .newlines)
         }
+        guard try git(["rev-parse", "--is-inside-work-tree"]) == "true" else { continue }
+        let output = try git(
+          ["status", "--porcelain", "--untracked-files=all", "--"] + paths.sorted())
+        if !output.isEmpty {
+          diagnostics.append(
+            .init(
+              kind: .uncommittedSource,
+              message: "Local source has uncommitted selected instructions:\n" + output, path: root)
+          )
+        }
+      } catch {
+        diagnostics.append(
+          .init(
+            kind: .stateUnavailable, message: "Cannot inspect local instruction source: \(error)",
+            path: root))
       }
     }
     return diagnostics

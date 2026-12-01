@@ -69,7 +69,11 @@ struct AntigravityInstructionTests {
     #expect(deployment.expectedHash == "sha256:" + FileHash.sha256Hex(data: output))
     #expect(owner.revision == (try f.git(["rev-parse", "HEAD"])))
     #expect(owner.resources.count == 3)
-    #expect(owner.resources.allSatisfy { lock.resources[$0]?.kind == .embedded })
+    #expect(
+      owner.resources.allSatisfy { id in
+        lock.resources[id]?.kind == .git
+          && lock.resources[id]?.entries.allSatisfy { $0.object == nil } == true
+      })
 
     try f.write("new upstream bytes", to: body)
     try f.commit()
@@ -376,5 +380,443 @@ struct AntigravityInstructionTests {
     _ = try UpdateOperations.withPreparedUpdate(request, scope: .user, environment: f.environment) {
       try $0.apply(ifUnchangedFrom: preview.displayedFingerprint)
     }
+  }
+}
+
+extension AntigravityInstructionTests {
+  @Test func doctorSeparatesNestedIncludeTamperingFromRuleDrift() throws {
+    let f = try UpdateFixture(scope: .user)
+    try f.write(
+      "---\ndescription: A rule.\n---\n\n# Rules\n\n@[first](../includes/first.md)\n",
+      to: f.repo.appendingPathComponent("instructions/rules.md"))
+    try f.write(
+      "Nested @[body](body.txt)\n", to: f.repo.appendingPathComponent("includes/first.md"))
+    try f.write("retained", to: f.repo.appendingPathComponent("includes/body.txt"))
+    try f.commit()
+    try declare(f, name: "rules")
+    _ = try f.apply()
+    let revision = try f.git(["rev-parse", "HEAD"])
+    let identity = try SourceDeclaration(kind: .local, location: f.repo.path).identity(
+      environment: f.environment)
+    let tree = SourceCache(store: f.store).materializedURL(sourceID: identity, revision: revision)
+    try f.write("tampered", to: tree.appendingPathComponent("includes/body.txt"))
+    try f.write("producer edit", to: f.repo.appendingPathComponent("includes/body.txt"))
+    let ledger = try f.store.loadLedger()
+    let rule = try #require(ledger.deployments.first { $0.recipients == [.antigravity] })
+    let destination = try rule.target.resolve(roots: f.store.ledgerRoots)
+    try (f.bytes(destination) + Data("drift".utf8)).write(to: destination)
+    let diagnostics = try doctor(f).diagnostics
+    #expect(
+      diagnostics.filter {
+        $0.kind == .stateUnavailable && $0.message.contains("includes/body.txt")
+      }.count == 1)
+    #expect(
+      diagnostics.contains {
+        $0.kind == .uncommittedSource && $0.message.contains("includes/body.txt")
+      })
+    #expect(diagnostics.contains { $0.kind == .drift && $0.path == destination })
+  }
+
+  @Test(arguments: [false, true])
+  func legacyRulePreservesFilteredLockAndCanRestoreWithoutGit(_ offline: Bool) throws {
+    let f = try UpdateFixture(scope: .user)
+    if offline {
+      try f.write(
+        "---\ndescription: Fixture.\n---\n\n# Rule\n\n@[body](../include/body.txt)\n",
+        to: f.repo.appendingPathComponent("instructions/rules.md"))
+      try f.write("pinned include", to: f.repo.appendingPathComponent("include/body.txt"))
+      try f.commit()
+    }
+    try declare(f, name: "rules", agents: offline ? [.antigravity] : [.antigravity, .codex])
+    _ = try f.apply()
+    let source = try f.store.loadDeclaration()
+    let git = try f.store.loadLedger()
+    let legacy = try embeddedRuleLock(git, repository: f.repo)
+    try f.store.save(declaration: source, ledger: legacy)
+    let original = try f.bytes(f.store.resolvedURL)
+    let fileNumber =
+      try FileManager.default.attributesOfItem(atPath: f.store.resolvedURL.path)[.systemFileNumber]
+      as? NSNumber
+    for kind in [DeclaredComponentKind.skills, .instructions] {
+      let request = UpdateRequest(kinds: [kind])
+      let preview = try UpdateOperations.preview(request, scope: .user, environment: f.environment)
+      #expect(!preview.hasChanges)
+      try apply(f, request: request, preview: preview)
+      #expect(try f.bytes(f.store.resolvedURL) == original)
+      #expect(
+        try FileManager.default.attributesOfItem(atPath: f.store.resolvedURL.path)[
+          .systemFileNumber] as? NSNumber == fileNumber)
+    }
+    let retained = try RetentionReferences(ledger: legacy, roots: f.store.ledgerRoots)
+    #expect(retained.requiredGitObjects.isEmpty)
+    #expect(retained.protectedGitRefs.count == 1)
+    let rule = try #require(git.deployments.first { $0.recipients == [.antigravity] })
+    let destination = try rule.target.resolve(roots: f.store.ledgerRoots)
+    let expected = try f.bytes(destination)
+    for directory in [f.repo, f.store.cacheDirectory] {
+      try FileManager.default.removeItem(at: directory)
+    }
+    try FileManager.default.removeItem(at: destination)
+    if offline {
+      _ = try UpdateOperations.restore(scope: .user, environment: f.environment, offline: true)
+    } else {
+      _ = try InstructionOperations.installResolvedReport(scope: .user, environment: f.environment)
+    }
+    #expect(try f.bytes(destination) == expected)
+    #expect(try f.bytes(f.store.resolvedURL) == original)
+    #expect(
+      !FileManager.default.fileExists(
+        atPath: f.store.cacheDirectory.appendingPathComponent("mirrors").path))
+  }
+
+  @Test func filteredPrivateHookRecreationPreservesLegacyRuleAndRefreshesAuthority() throws {
+    struct Bindings: RuntimeBindingProvider {
+      func value(for binding: String, environment: RuntimeEnvironment) throws -> Data {
+        Data("filtered-private-hook-canary".utf8)
+      }
+    }
+
+    let f = try UpdateFixture(scope: .user)
+    try declare(f, name: "rules")
+    var declaration = try f.store.loadDeclaration()
+    declaration.components.append(
+      .hook(
+        name: "check", event: .native("SessionStart"),
+        run: .init(executable: "never-run", environment: ["TOKEN": .secret("token")]),
+        agents: [.claudeCode]))
+    try f.store.save(declaration: declaration, ledger: ResolvedLedger())
+    func update(_ request: UpdateRequest = UpdateRequest()) throws {
+      _ = try UpdateOperations.withPreparedUpdate(
+        request, scope: .user, environment: f.environment, bindingProvider: Bindings()
+      ) { try $0.apply() }
+    }
+
+    try update()
+    let legacy = try embeddedRuleLock(f.store.loadLedger(), repository: f.repo)
+    let rule = try #require(legacy.deployments.first { $0.recipients == [.antigravity] })
+    let ruleURL = try rule.target.resolve(roots: f.store.ledgerRoots)
+    let ruleBytes = try f.bytes(ruleURL)
+    try f.store.save(declaration: declaration, ledger: legacy)
+    let settings = try f.store.withLock(footprint: [.claudeSettingsUser]) {
+      try f.store.nativeTarget(for: .claudeSettingsUser).url
+    }
+    try FileManager.default.removeItem(at: settings)
+
+    let hookOnly = UpdateRequest(kinds: [.hook])
+    try update(hookOnly)
+    let current = try UpdateOperations.inspect(scope: .user, environment: f.environment)
+    let hook = try #require(current.components.first { $0.kind == .hook })
+    let deployment = try #require(
+      current.deployments.first { $0.ownerRecords.contains(hook.record) })
+    #expect(deployment.status == .current)
+    #expect(deployment.privateMaterialization)
+    #expect(
+      try String(contentsOf: settings, encoding: .utf8).contains("filtered-private-hook-canary"))
+    let recreated = try f.store.loadLedger()
+    #expect(recreated.resources == legacy.resources)
+    #expect(recreated.deployments.contains(rule))
+    #expect(try f.bytes(ruleURL) == ruleBytes)
+    #expect(recreated.nativeAuthorities != legacy.nativeAuthorities)
+
+    let lockBytes = try f.bytes(f.store.resolvedURL)
+    func lockInode() throws -> NSNumber? {
+      try FileManager.default.attributesOfItem(atPath: f.store.resolvedURL.path)[.systemFileNumber]
+        as? NSNumber
+    }
+    let inode = try #require(try lockInode())
+    try update(hookOnly)
+    #expect(try f.bytes(f.store.resolvedURL) == lockBytes)
+    #expect(try lockInode() == inode)
+
+    _ = try UpdateOperations.withPreparedUpdate(
+      .init(operation: .remove, selections: [hook.selection]), scope: .user,
+      environment: f.environment
+    ) { try $0.apply() }
+    let remaining = try UpdateOperations.inspect(scope: .user, environment: f.environment)
+    #expect(!remaining.components.contains { $0.kind == .hook })
+    #expect(try f.store.loadLedger().nativeAuthorities == nil)
+    let document = try #require(
+      JSONSerialization.jsonObject(with: f.bytes(settings)) as? [String: Any])
+    #expect(document["hooks"] == nil)
+    #expect(try f.bytes(ruleURL) == ruleBytes)
+  }
+
+  @Test(arguments: [false, true])
+  func filteredMigrationChecksTheProtectedContributionToSharedOutput(_ alterRule: Bool) throws {
+    let f = try UpdateFixture(scope: .user)
+    try f.write(
+      "---\ndescription: Include fixture.\n---\n# Included rule\n\n@[body](../include/body.txt)\n",
+      to: f.repo.appendingPathComponent("instructions/with-include.md"))
+    try f.write("locked included body", to: f.repo.appendingPathComponent("include/body.txt"))
+    try f.commit()
+    let revision = try f.git(["rev-parse", "HEAD"])
+    let identity = try SourceDeclaration(kind: .local, location: f.repo.path).identity(
+      environment: f.environment)
+    let pin = SourceCache(store: f.store).materializedURL(sourceID: identity, revision: revision)
+    let team = f.root.appendingPathComponent("team")
+    func writeTeam(_ text: String) throws {
+      try f.write(
+        "---\ndescription: Team instructions.\n---\n# Team\n\n\(text)\n",
+        to: team.appendingPathComponent("instructions/guide.md"))
+    }
+    try writeTeam("Original team")
+    let declaration = Declaration(
+      sources: [
+        "fixture": .init(kind: .local, location: f.repo.path),
+        "team": .init(kind: .local, location: team.path),
+      ],
+      components: [
+        .instructions(.init(agents: [.antigravity, .codex], sections: ["fixture:rules"])),
+        .instructions(.init(agents: [.codex], sections: ["team:guide"])),
+        .instructions(.init(agents: [.antigravity], sections: ["fixture:with-include"])),
+      ])
+    try f.store.save(declaration: declaration, ledger: ResolvedLedger())
+    _ = try f.apply()
+    let pinned = try f.store.loadLedger()
+    let rules = try pinned.deployments.filter { $0.recipients == [.antigravity] }.map {
+      let url = try $0.target.resolve(roots: f.store.ledgerRoots)
+      return (url, try f.bytes(url))
+    }
+    #expect(rules.count == 2)
+    #expect(
+      rules.contains { String(decoding: $0.1, as: UTF8.self).contains("locked included body") })
+    let legacy = try embeddedRuleLock(pinned, repository: f.repo)
+    try f.store.save(declaration: declaration, ledger: legacy)
+    try FileManager.default.removeItem(at: pin)
+    try writeTeam("Edited team")
+    let request: UpdateRequest
+    if alterRule {
+      var edited = declaration
+      edited.components[0] = .instructions(
+        .init(agents: [.antigravity], sections: ["fixture:rules"]))
+      request = .init(operation: .declaration(edited), kinds: [.instructions], names: ["guide"])
+      do {
+        _ = try UpdateOperations.preview(request, scope: .user, environment: f.environment)
+        Issue.record("Accepted a changed protected Antigravity contribution")
+      } catch let error as CoreError {
+        #expect(error.description.contains("requiresCombinedUpdate"))
+      }
+    } else {
+      request = .init(kinds: [.instructions], names: ["guide"])
+      let preview = try UpdateOperations.preview(request, scope: .user, environment: f.environment)
+      #expect(preview.hasChanges)
+      try apply(f, request: request, preview: preview)
+      let output = String(decoding: try f.bytes(f.instruction(.codex)), as: UTF8.self)
+      #expect(output.contains("Edited team") && output.contains("old"))
+      let migrated = try f.store.loadLedger()
+      let protectedInput = try #require(
+        migrated.resources.values.first {
+          $0.path == "instructions/rules.md"
+        })
+      #expect(protectedInput.kind == .git)
+      #expect(
+        FileManager.default.fileExists(atPath: pin.appendingPathComponent(protectedInput.path).path)
+      )
+      #expect(
+        try f.bytes(pin.appendingPathComponent("include/body.txt"))
+          == Data("locked included body".utf8))
+      #expect(
+        !((try doctor(f)).diagnostics.contains { $0.kind == .stateUnavailable || $0.kind == .drift })
+      )
+    }
+    for (url, bytes) in rules { #expect(try f.bytes(url) == bytes) }
+  }
+
+  @Test func filteredMigrationPreservesProtectedSharedOutputs() throws {
+    let f = try UpdateFixture(scope: .user)
+    let extra = f.root.appendingPathComponent("extra")
+    try f.write(
+      "---\ndescription: Selected section.\n---\n\n# Extra section\n\nNew contribution.\n",
+      to: extra.appendingPathComponent("instructions/extra.md"))
+    var sections = InstructionsDeclaration()
+    sections.sectionReferences = [
+      .init(
+        name: "rules", source: "fixture",
+        recipients: [.local(.antigravity), .local(.codex), .chatGPTApp])
+    ]
+    let initial = Declaration(
+      sources: [
+        "fixture": .init(kind: .local, location: f.repo.path),
+        "extra": .init(kind: .local, location: extra.path),
+      ], instructions: sections)
+    try f.store.save(declaration: initial, ledger: ResolvedLedger())
+    let initialReport = try f.apply().report
+    let initialCopy = try #require(
+      initialReport.instructions.outputs.first { $0.recipient == .chatGPTApp })
+    let pinned = try f.store.loadLedger()
+    let rule = try #require(pinned.deployments.first { $0.recipients == [.antigravity] })
+    let ruleURL = try rule.target.resolve(roots: f.store.ledgerRoots)
+    let initialRule = try f.bytes(ruleURL)
+    let legacy = try embeddedRuleLock(pinned, repository: f.repo)
+    let native = try #require(legacy.lowerings.firstIndex { $0.format == "agents/instructions@1" })
+    let deployment = try #require(
+      legacy.deployments.firstIndex { legacy.lowerings[native].deployments.contains($0.id) })
+    let copyIndex = try #require(
+      legacy.lowerings.firstIndex { $0.format == LockedLowering.instructionCopyFormat })
+
+    func rejects(_ ledger: ResolvedLedger, _ request: UpdateRequest) throws {
+      try f.store.save(declaration: initial, ledger: ledger)
+      let before = try f.bytes(f.store.resolvedURL)
+      #expect {
+        try UpdateOperations.preview(request, scope: .user, environment: f.environment)
+      } throws: { error in
+        String(describing: error).contains("requiresCombinedUpdate")
+      }
+      #expect(try f.bytes(f.store.resolvedURL) == before)
+    }
+
+    var altered = legacy
+    altered.lowerings[native].layout.object?["headingOffset"] = .init(integer: 1)
+    try rejects(altered, .init(kinds: [.skills]))
+    altered = legacy
+    altered.deployments[deployment].expectedHash = "sha256:" + String(repeating: "0", count: 64)
+    try rejects(altered, .init(kinds: [.skills]))
+
+    sections.sectionReferences.append(
+      .init(name: "extra", source: "extra", recipients: [.chatGPTApp]))
+    func request(_ sections: InstructionsDeclaration) throws -> UpdateRequest {
+      var changed = initial
+      try changed.setInstructions(sections)
+      return .init(operation: .declaration(changed), kinds: [.instructions], names: ["extra"])
+    }
+    let selected = try request(sections)
+    altered = legacy
+    altered.lowerings[copyIndex].layout.object?["headingOffset"] = .init(integer: 1)
+    try rejects(altered, selected)
+    sections.sectionReferences[0].recipients = [.local(.antigravity), .local(.codex)]
+    try rejects(legacy, request(sections))
+
+    let plan = try UpdateOperations.preview(selected, scope: .user, environment: f.environment)
+    let copy = try #require(plan.instructions.outputs.first { $0.recipient == .chatGPTApp })
+    let output = String(decoding: copy.content, as: UTF8.self)
+    #expect(output.hasPrefix(String(decoding: initialCopy.content, as: UTF8.self)))
+    #expect(output.contains("New contribution."))
+    try apply(f, request: selected, preview: plan)
+    let updated = try #require(
+      f.store.loadLedger().lowerings.first { $0.format == LockedLowering.instructionCopyFormat })
+    #expect(updated.inputs.count == 2 && updated.layout.object?["sectionCount"]?.integer == 2)
+    #expect(try f.bytes(ruleURL) == initialRule)
+  }
+
+  @Test(arguments: [false, true])
+  func marketplaceLockProvesLegacyRuleBeforeFreezing(_ alterRule: Bool) throws {
+    let f = try UpdateFixture(scope: .user)
+    try declare(f, name: "rules", agents: [.antigravity, .codex, .claudeCode])
+    _ = try f.apply()
+    var declaration = try f.store.loadDeclaration()
+    let legacy = try embeddedRuleLock(f.store.loadLedger(), repository: f.repo)
+    let protectedRule = try #require(legacy.deployments.first { $0.recipients == [.antigravity] })
+    let ruleURL = try protectedRule.target.resolve(roots: f.store.ledgerRoots)
+    let originalRule = try f.bytes(ruleURL)
+    if alterRule {
+      declaration.components[0] = .instructions(
+        .init(agents: [.antigravity], sections: ["fixture:rules"]))
+    }
+    try f.store.save(declaration: declaration, ledger: legacy)
+
+    let author = try UpdateFixture()
+    try author.write(
+      "---\ndescription: Team.\n---\n\n# Team\n\nTeam contribution.\n",
+      to: author.repo.appendingPathComponent("instructions/rules.md"))
+    try author.write(
+      String(contentsOf: f.repo.appendingPathComponent("instructions/rules.md"), encoding: .utf8),
+      to: author.repo.appendingPathComponent("skills/demo/rule-copy.md"))
+    try author.commit()
+    try author.store.save(
+      declaration: Declaration(
+        sources: ["fixture": .init(kind: .local, location: author.repo.path)],
+        skills: ["fixture": .init(select: .all, agents: [.codex], mode: .copy)],
+        instructions: .init(agents: [.codex, .claudeCode], sections: ["fixture:rules"])),
+      ledger: ResolvedLedger())
+    _ = try author.apply()
+    let inventory = try UpdateOperations.inspect(environment: author.environment)
+    let selections = inventory.components.filter { [.instructions, .skills].contains($0.kind) }
+      .map(\.selection)
+    let archive = try BundleOperations.export(
+      .init(name: "team", version: "1.0.0"), selections: selections,
+      scope: .project, environment: author.environment)
+    let catalog = author.root.appendingPathComponent("catalog")
+    try FileManager.default.createDirectory(at: catalog, withIntermediateDirectories: false)
+    try MarketplaceOperations.publishBundle(archive, to: catalog)
+    let origin = try MarketplaceOrigin(kind: .directory, location: catalog.path)
+    let members = try BundleOperations.inspect(archive).components
+    let root = try MarketplaceRoot(
+      name: "team", catalog: origin, package: "team", requirement: .exact("1.0.0"),
+      selections: try members.map {
+        try .init(
+          package: "team", member: $0.marketplaceKey,
+          targets: $0.kind == .instructions ? [.codex, .claudeCode] : [.codex])
+      })
+    if alterRule {
+      do {
+        _ = try MarketplaceOperations.previewLockOnly(
+          .install(root), scope: .user, environment: f.environment)
+        Issue.record("Accepted a changed protected Antigravity contribution")
+      } catch let error as CoreError {
+        #expect(error.description.contains("requiresCombinedUpdate"))
+      }
+    } else {
+      let before = try [.codex, .claudeCode].map { try f.bytes(f.instruction($0)) }
+      let preview = try MarketplaceOperations.previewLockOnly(
+        .install(root), scope: .user, environment: f.environment)
+      try MarketplaceOperations.writeLockOnly(preview)
+      let deployed = try f.store.loadLedger()
+      let pending = try #require(deployed.pendingDeployment)
+      let desired = try pending.desired(in: deployed)
+      let shared = Set(legacy.contentObjects.keys).intersection(desired.contentObjects.keys)
+      #expect(!shared.isEmpty)
+      for digest in shared {
+        #expect(desired.contentObjects[digest] == legacy.contentObjects[digest])
+      }
+      let deployment = try MarketplaceOperations.previewFrozenDeployment(
+        scope: .user, environment: f.environment)
+      _ = try MarketplaceOperations.deployFrozen(deployment)
+      for (index, agent) in [AgentID.codex, .claudeCode].enumerated() {
+        let output = try f.bytes(f.instruction(agent))
+        #expect(output != before[index])
+        let text = String(decoding: output, as: UTF8.self)
+        #expect(text.contains("# Rules") && text.contains("# Team"))
+      }
+    }
+    #expect(try f.bytes(ruleURL) == originalRule)
+  }
+
+  private func embeddedRuleLock(_ ledger: ResolvedLedger, repository: URL) throws -> ResolvedLedger
+  {
+    var legacy = ledger
+    var inputs: [String: String] = [:]
+    for (id, var resource) in ledger.resources where resource.kind == .git {
+      let file = repository.appendingPathComponent(resource.path)
+      let contents = try LedgerResources.capture(
+        file, embed: true, limits: .standard, sourceRoot: repository)
+      resource.kind = .embedded
+      resource.entries = contents.entries
+      resource.support = contents.support
+      let old = try ResolvedLedgerCodec.digest(resource)
+      inputs[id] = old
+      legacy.resources[id] = nil
+      legacy.resources[old] = resource
+      legacy.contentObjects.merge(contents.objects) { known, _ in known }
+    }
+    var owners: [String: String] = [:]
+    for (id, var component) in ledger.components {
+      component.resources = component.resources.map { inputs[$0] ?? $0 }
+      let old = try ResolvedLedgerCodec.digest(component)
+      owners[id] = old
+      legacy.components[id] = nil
+      legacy.components[old] = component
+    }
+    for index in legacy.occurrences.indices {
+      let owner = legacy.occurrences[index].component
+      legacy.occurrences[index].component = owners[owner] ?? owner
+    }
+    for index in legacy.deployments.indices {
+      legacy.deployments[index].owners = legacy.deployments[index].owners.map { owners[$0] ?? $0 }
+    }
+    for index in legacy.lowerings.indices {
+      legacy.lowerings[index].inputs = legacy.lowerings[index].inputs.map { owners[$0] ?? $0 }
+      legacy.lowerings[index].resources = legacy.lowerings[index].resources.map { inputs[$0] ?? $0 }
+    }
+    return legacy
   }
 }

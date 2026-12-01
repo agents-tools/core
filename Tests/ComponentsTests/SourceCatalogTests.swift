@@ -253,8 +253,10 @@ struct SourceCatalogTests {
 }
 
 extension SourceCatalogTests {
-  @Test func portableManifestRecordsItsOwnAdapterAndMetadata() throws {
+  @Test(arguments: [false, true])
+  func portableManifestRecordsItsOwnAdapterAndMetadata(_ git: Bool) throws {
     let fixture = try LinkFixture()
+    if git { try fixture.initialize(fixture.project) }
     try fixture.write(
       """
       {"$schema":"\(AgentPluginManifest.schema)","name":"portable","version":"1.2.3",
@@ -263,6 +265,18 @@ extension SourceCatalogTests {
     try fixture.write(
       "---\nname: review\ndescription: Review skill\n---\nBody\n",
       to: "bundle/skills/review/SKILL.md", base: fixture.project)
+    if git {
+      try fixture.write(
+        "bundle/hidden-marketplace.json export-ignore\n", to: ".gitattributes",
+        base: fixture.project)
+      try fixture.write("{}", to: "bundle/hidden-marketplace.json", base: fixture.project)
+      let directory = fixture.project.appendingPathComponent("bundle/.agents/plugins")
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+      try FileManager.default.createSymbolicLink(
+        atPath: directory.appendingPathComponent("marketplace.json").path,
+        withDestinationPath: "../../hidden-marketplace.json")
+      try fixture.commit(fixture.project)
+    }
     let catalog = try inspect(fixture, path: "bundle")
     let components = catalog.choices.filter {
       if case .componentsPlugin = $0.unit { true } else { false }

@@ -189,8 +189,7 @@ struct RetainedLifecycleTests {
     #expect(!FileManager.default.fileExists(atPath: shared.path))
     #expect(!FileManager.default.fileExists(atPath: antigravity.path))
     #expect(try fixture.store(.user).loadResolved().skills.isEmpty)
-    let materialized = fixture.store(.user).cacheDirectory.appendingPathComponent("materialized")
-    #expect(try FileManager.default.contentsOfDirectory(atPath: materialized.path).isEmpty)
+    #expect(try SourceCache(store: fixture.store(.user)).existingMaterializedPins().isEmpty)
   }
 
   @Test func rejectsRemoteEditAndRestoresDeletedLiveInstallation() throws {

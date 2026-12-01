@@ -7,7 +7,7 @@ import Testing
 
 @Suite("Source cache")
 struct SourceCacheTests {
-  @Test func sharesExactTreesAndPrunesOnlyUnreferencedPins() throws {
+  @Test func exactSnapshotsDoNotPublishPins() throws {
     let root = try temporaryDirectory()
     defer { removeTemporaryDirectory(root) }
     let repo = root.appendingPathComponent("upstream")
@@ -22,15 +22,16 @@ struct SourceCacheTests {
     let id = try source.identity(environment: environment)
     let locked = LockedSource(kind: .local)
     let first = try cache.resolve(source)
-    let tree = try cache.materialize(sourceID: id, source: locked, revision: first.revision)
-    #expect(try cache.materialize(sourceID: id, source: locked, revision: first.revision) == tree)
-    #expect(!FileManager.default.fileExists(atPath: tree.appendingPathComponent(".git").path))
+    try cache.withSnapshot(sourceID: id, source: locked, revision: first.revision) { tree throws in
+      #expect(!FileManager.default.fileExists(atPath: tree.appendingPathComponent(".git").path))
+      #expect(
+        try String(contentsOf: tree.appendingPathComponent("content"), encoding: .utf8) == "A")
+    }
     try Data("B".utf8).write(to: repo.appendingPathComponent("content"))
     try ProcessRunner.run(
       "/usr/bin/env", arguments: ["git", "-C", repo.path, "commit", "-am", "B"])
     let second = try cache.resolve(source)
     #expect(first != second)
-    #expect(try String(contentsOf: tree.appendingPathComponent("content"), encoding: .utf8) == "A")
     try cache.withSnapshot(sourceID: id, source: locked, revision: second.revision) {
       snapshot throws in
       #expect(
@@ -39,13 +40,7 @@ struct SourceCacheTests {
     #expect(
       !FileManager.default.fileExists(
         atPath: cache.materializedURL(sourceID: id, revision: second.revision).path))
-    var references = RetentionReferences()
-    references.git.insert(.init(source: id, revision: first.revision))
-    references.sourceLocations[id] = repo.path
-    try prune(cache, references: references)
-    #expect(FileManager.default.fileExists(atPath: tree.path))
-    try prune(cache, references: RetentionReferences())
-    #expect(!FileManager.default.fileExists(atPath: tree.path))
+
   }
 
   @Test(arguments: [
@@ -71,18 +66,20 @@ struct SourceCacheTests {
     let cache = SourceCache(store: StateStore(scope: .project, environment: environment))
     let source = SourceDeclaration(kind: .local, location: repo.path)
     let pin = try cache.resolve(source)
-    let materialize = {
-      try cache.materialize(
-        sourceID: source.identity(environment: environment), source: LockedSource(kind: .local),
-        revision: pin.revision)
-    }
+    let id = try source.identity(environment: environment)
     if kept {
-      let tree = try materialize()
-      #expect(
-        try FileManager.default.destinationOfSymbolicLink(
-          atPath: tree.appendingPathComponent("docs/link").path) == destination)
+      try cache.withSnapshot(sourceID: id, source: .init(kind: .local), revision: pin.revision) {
+        tree throws in
+        #expect(
+          try FileManager.default.destinationOfSymbolicLink(
+            atPath: tree.appendingPathComponent("docs/link").path) == destination)
+      }
     } else {
-      #expect(throws: CoreError.self) { try materialize() }
+      #expect(throws: CoreError.self) {
+        try cache.withSnapshot(sourceID: id, source: .init(kind: .local), revision: pin.revision) {
+          _ in
+        }
+      }
     }
   }
 
@@ -107,12 +104,14 @@ struct SourceCacheTests {
       let source = SourceDeclaration(kind: .local, location: repo.path, requirement: requirement)
       let pin = try cache.resolve(source)
       #expect(pin.version == expected)
-      let tree = try cache.materialize(
-        sourceID: source.identity(environment: environment), source: LockedSource(kind: .local),
-        revision: pin.revision)
-      #expect(
-        try String(contentsOf: tree.appendingPathComponent("content"), encoding: .utf8)
-          == "committed")
+      try cache.withSnapshot(
+        sourceID: source.identity(environment: environment), source: .init(kind: .local),
+        revision: pin.revision
+      ) { tree throws in
+        #expect(
+          try String(contentsOf: tree.appendingPathComponent("content"), encoding: .utf8)
+            == "committed")
+      }
     }
   }
 
@@ -168,10 +167,7 @@ extension SourceCacheTests {
     try FileManager.default.createDirectory(
       at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
     try FileManager.default.createSymbolicLink(at: link, withDestinationURL: external)
-    var references = RetentionReferences()
-    references.git.insert(.init(source: id, revision: revision))
-    references.sourceLocations[id] = String(id.dropFirst(6))
-    #expect(throws: CoreError.self) { try prune(cache, references: references) }
+    #expect(throws: CoreError.self) { try cache.existingMaterializedPins() }
     #expect(
       try String(contentsOf: external.appendingPathComponent("unrelated"), encoding: .utf8)
         == "keep")

@@ -66,9 +66,12 @@ struct InstallationSafetyTests {
     let cache = SourceCache(store: fixture.store())
     let one = try #require(fixture.store().loadResolved().skills["one"])
     let tree = cache.materializedURL(sourceID: one.source, revision: try #require(one.revision))
+    let legacySkill = tree.appendingPathComponent("skills/two")
+    try FileManager.default.copyItem(
+      at: fixture.repo.appendingPathComponent("skills/two"), to: legacySkill)
     _ = try SkillOperations.add(
       AddOptions(
-        source: tree.appendingPathComponent("skills/two").path, alias: "live", agents: [.codex],
+        source: legacySkill.path, alias: "live", agents: [.codex],
         mode: .edit, environment: fixture.environment))
     _ = try SkillOperations.remove(skillNames: ["one"], environment: fixture.environment)
     #expect(try fixture.body(fixture.target("two")).contains("B"))

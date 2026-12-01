@@ -1,4 +1,5 @@
 import AgentsCore
+import Components
 import Foundation
 
 struct ProducerPatchNativeInputs: Equatable, Sendable {
@@ -99,15 +100,15 @@ struct ProducerPatchPlan {
   }
 
   mutating func compare(
-    _ copy: ProducerPatchRoutes.Copy, resources: [String: URL], lineage: ProducerPatchLineage
+    _ copy: ProducerPatchRoutes.Copy, resources: ReplayedResources, lineage: ProducerPatchLineage
   ) throws {
-    let origin = try lineage.origin(for: copy, replayed: resources)
+    let origin = try lineage.origin(for: copy, replayed: resources.files)
     guard case .owned(let context) = origin else {
       if case .skip(let reason) = origin { try skip(copy.target, reason) }
       return
     }
     let record = lineage.resource(copy.resource)
-    guard let source = resources[copy.resource] else {
+    guard let source = resources.files[copy.resource] else {
       throw ProducerPatchError.lockedInputUnavailable
     }
     var pending: [Edit] = []
@@ -115,9 +116,8 @@ struct ProducerPatchPlan {
       record.entries, source: source, target: copy.target, prefix: record.path,
       context: context, pending: &pending)
     if let support = copy.support {
-      var root = source
-      for _ in record.path.split(separator: "/") where record.path != "." {
-        root.deleteLastPathComponent()
+      guard let root = resources.snapshotRoots[copy.resource] else {
+        throw ProducerPatchError.lockedInputUnavailable
       }
       try scan(
         record.support, source: root, target: support, prefix: ".",

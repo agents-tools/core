@@ -30,6 +30,9 @@ final class TransactionSession {
 
   var privateTreeBytes = 0
   var privateNativeArrays: [Int: [PrivateNativeArrayRecord]] = [:]
+  private(set) var persistedByteCount = 0
+  var preimageSizes: [Int: FileSnapshot.CaptureSize] = [:]
+  var stagedSizes: [Int: FileSnapshot.CaptureSize] = [:]
 
   func sealNativeArrays(_ arrays: [PrivateNativeArrayRecord]?, for index: Int) throws {
     var candidate = privateNativeArrays
@@ -56,10 +59,16 @@ final class TransactionSession {
       with: bytes,
       afterWrite: {
         try emit(.persisted(journal.phase, change, .written))
+        if case .terminal = change, journal.phase == .committed {
+          for index in journal.entries.indices where journal.entries[index].progress == .skipped {
+            try requirePreimage(index)
+          }
+        }
       },
       afterRename: {
         try emit(.persisted(journal.phase, change, .renamed))
       })
+    persistedByteCount = bytes.count
   }
 
   /// Transitions and their durable evidence promises are changed together. The first
@@ -67,9 +76,9 @@ final class TransactionSession {
   func advance(_ index: Int, to next: TransactionJournal.Progress) throws {
     let previous = journal.entries[index].progress
     let legal: [TransactionJournal.Progress: Set<TransactionJournal.Progress>] = [
-      .queued: [.ready], .ready: [.publishing, .cancelled],
+      .queued: [.ready, .skipped], .ready: [.publishing, .cancelled],
       .publishing: [.applied, .restoring, .cancelled], .applied: [.restoring],
-      .restoring: [.restored], .restored: [], .cancelled: [],
+      .restoring: [.restored], .restored: [], .cancelled: [], .skipped: [],
     ]
     guard legal[previous]?.contains(next) == true else {
       throw conflict(index, "illegal progress transition: \(previous) -> \(next)")
@@ -137,7 +146,9 @@ final class TransactionSession {
 
   func recordConflict(_ index: Int, _ error: Error) throws {
     journal.entries[index].conflict = .init(
-      reason: String(describing: error),
+      reason: String(
+        decoding: String(describing: error).utf8.prefix(
+          TransactionJournal.Conflict.reasonBytes - 3), as: UTF8.self),
       locations: [journal.entries[index].path, containerLocation(index)])
     try persist(.conflict(index, journal.entries[index].progress))
   }
@@ -145,12 +156,12 @@ final class TransactionSession {
   func container(_ index: Int) throws -> DirectoryHandle {
     let record = journal.containers[index]
     let parent = parents[record.entry]
-    guard let expected = record.identity,
-      try parent.info(record.name).map(FileObjectIdentity.init) == expected
+    guard let expected = record.identity, let observed = try parent.info(record.name),
+      FileObjectIdentity(observed) == expected, observed.st_mode & 0o7777 == 0o700
     else {
       throw conflict(record.entry, "private container identity changed or is missing")
     }
-    let handle = try parent.child(record.name)
+    let handle = try parent.child(record.name, matching: observed)
     guard try handle.objectIdentity == expected else {
       throw conflict(record.entry, "private container changed while opening")
     }
@@ -266,14 +277,20 @@ final class TransactionSession {
     let entry = journal.entries[index]
     let allowed: Set<TransactionJournal.Progress>
     switch journal.phase {
-    case .preparing: allowed = [.queued, .ready]
-    case .applying: allowed = [.ready, .publishing, .applied, .restoring, .restored, .cancelled]
-    case .committed: allowed = [.applied]
-    case .rolledBack: allowed = [.queued, .ready, .restored, .cancelled]
+    case .preparing: allowed = [.queued, .ready, .skipped]
+    case .applying:
+      allowed = [.ready, .publishing, .applied, .restoring, .restored, .cancelled, .skipped]
+    case .committed: allowed = [.applied, .skipped]
+    case .rolledBack: allowed = [.queued, .ready, .restored, .cancelled, .skipped]
     }
-    let requiresStaging = entry.action == .install && entry.progress != .queued
+    let skipped = entry.progress == .skipped
+    let requiresStaging = entry.action == .install && entry.progress != .queued && !skipped
     guard allowed.contains(entry.progress),
       (entry.staged != nil) == requiresStaging,
+      !skipped
+        || (entry.path == "state/" + StateStore.resolvedFileName
+          && entry.action == .install && entry.preimage?.isRegular == true
+          && !entry.security.isPrivate),
       !journal.disposing || journal.phase == .committed || journal.phase == .rolledBack
     else {
       throw conflict(index, "operation progress contradicts its evidence or journal phase")
@@ -282,12 +299,15 @@ final class TransactionSession {
 
   /// Matches the target and every recovery slot against the operation/progress table.
   /// Only interrupted publishing or restoring may observe a leased owner-write bit.
-  func distribution(_ index: Int, permittingDirectoryWrite: Bool = false) throws
+  func distribution(
+    _ index: Int, permittingDirectoryWrite: Bool = false, rollingBack: Bool = false
+  ) throws
     -> TransactionLayout
   {
     let entry = journal.entries[index]
     try requireParent(index)
-    let layouts = TransactionLayout.expected(entry)
+    let layouts = TransactionLayout.expected(
+      entry, checkingSkippedPreimage: !rollingBack && journal.phase != .rolledBack)
     if entry.progress == .queued {
       if entry.security.preimage == .privateMaterialization, let original = entry.preimage {
         try entry.security.validateObject(original, named: entry.name, in: parents[index])
@@ -298,7 +318,11 @@ final class TransactionSession {
     let permitsWrite = permittingDirectoryWrite && entry.progress.permitsDirectoryWrite
     var objects: [TransactionSlot: FileSnapshot] = [:]
     for slot in TransactionSlot.objectSlots {
-      if let value = try FileSnapshot.read(slot.name(index), from: container) {
+      let streaming = entry.streamingPreimage.flatMap { identity in
+        layouts.contains { $0.objects[slot]?.identity == identity } ? identity : nil
+      }
+      if let value = try FileSnapshot.read(slot.name(index), from: container, streaming: streaming)
+      {
         try entry.security.validateObject(
           value, named: slot.name(index), in: container, permittingDirectoryWrite: permitsWrite)
         objects[slot] = value
@@ -322,7 +346,8 @@ final class TransactionSession {
           expected, named: entry.name, in: parents[index], permittingDirectoryWrite: permitsWrite)
       }
       if try layout.target.matches(
-        entry.name, from: parents[index], permittingDirectoryWrite: permitsWrite)
+        entry.name, from: parents[index], permittingDirectoryWrite: permitsWrite,
+        streamingPreimage: entry.streamingPreimage)
       {
         return layout
       }

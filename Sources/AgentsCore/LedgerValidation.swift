@@ -554,3 +554,21 @@ private enum NativeAddressStep: Hashable {
   case stableID(Data, Data)
   case position(Int)
 }
+
+extension ResolvedLedger {
+  package mutating func retainReachableContentObjects() throws {
+    func ownObjects(_ ledger: Self) -> Set<String> {
+      var result = Set(
+        ledger.resources.values.flatMap { ($0.entries + $0.support).compactMap(\.object) })
+      result.formUnion(
+        (ledger.marketplaceGraph?.nodes ?? []).filter { $0.hostedEvidence != nil }.map(
+          \.archiveDigest))
+      return result
+    }
+    var reachable = ownObjects(self)
+    if let pendingDeployment {
+      reachable.formUnion(ownObjects(try pendingDeployment.desired(in: self)))
+    }
+    contentObjects = contentObjects.filter { reachable.contains($0.key) }
+  }
+}

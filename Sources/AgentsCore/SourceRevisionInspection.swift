@@ -8,28 +8,18 @@ extension SourceCache {
     if case .archive = route {
       return try withResolvedSnapshot(source, cacheSource: false) { pin, _ in pin }
     }
-    let id = try source.identity(environment: store.environment)
     try source.requirement?.validate()
     guard source.kind != .wellKnown else {
       throw CoreError.invalidSource("well-known sources have no Git revisions")
     }
     if source.kind == .local {
-      let root = source.localURL(environment: store.environment)
-      func git(_ arguments: [String], operation: GitError.Operation) throws -> String {
-        try ProcessRunner.git(
-          ["--no-optional-locks", "-C", root.path] + arguments,
-          operation: operation, source: source.location
-        ).stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+      return try SourceResolutionSession.withTemporaryRead(
+        store: store, sourcePolicy: sourcePolicy, requireRecordedTransport: requireRecordedTransport
+      ) { session in
+        try session.inspectLocalRevision(source)
       }
-      let tags = try git(["tag", "--list"], operation: .listTags).split(separator: "\n").map(
-        String.init)
-      let ref = try SourceReference(requirement: source.requirement, tags: tags)
-      return try SourceRevision(
-        revision: git(
-          ["rev-parse", "--verify", ref.name + "^{commit}"],
-          operation: .resolveRevision(revision: ref.name)),
-        version: ref.version)
     }
+    let id = try source.identity(environment: store.environment)
     func cachedCommit(_ object: String) throws -> String? {
       try? inspectCommit(object, sourceID: id, source: source.location)
     }
@@ -78,6 +68,8 @@ extension SourceCache {
   }
 
   package static func isObjectID(_ value: String) -> Bool {
-    value.range(of: #"^[0-9a-f]{40}([0-9a-f]{24})?$"#, options: .regularExpression) != nil
+    let bytes = value.utf8
+    return (bytes.count == 40 || bytes.count == 64)
+      && bytes.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
   }
 }

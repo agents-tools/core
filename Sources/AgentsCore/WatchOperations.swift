@@ -644,11 +644,10 @@ public struct WatchOperations: Sendable {
   private func units(
     _ source: SourceDeclaration, revision: String, cache: SourceCache
   ) throws -> [WatchItemKey: WatchUnit] {
-    let id = try source.identity(environment: cache.store.environment)
-    let locked = LockedSource(
-      kind: source.kind, url: source.kind == .git ? source.gitURL : nil,
-      requirement: source.requirement, path: source.path)
-    return try cache.withSnapshot(sourceID: id, source: locked, revision: revision) { snapshot in
+    try cache.withGitSelection(
+      source, revision: revision,
+      selections: [.init(path: source.path ?? ".", optional: true)], offline: false
+    ) { snapshot in
       let root = try PathSafety.resolvedChild(base: snapshot, subpath: source.path ?? ".")
       guard FileManager.default.fileExists(atPath: root.path) else { return [:] }
       var result: [WatchItemKey: WatchUnit] = [:]

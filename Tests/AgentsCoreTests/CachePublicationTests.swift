@@ -9,8 +9,7 @@ import Testing
 @Suite("Durable cache publication")
 struct CachePublicationTests {
   @Test(
-    arguments: ["cache-content", "cache-git"],
-    [
+    arguments: [
       TransactionCheckpoint.copy(
         0, .init(path: TransactionSlot.staged.name(0), step: .directoryCreated)
       ).name,
@@ -20,9 +19,9 @@ struct CachePublicationTests {
       TransactionCheckpoint.publication(0, .created).name,
       TransactionCheckpoint.persisted(.committed, .terminal, .renamed).name,
     ])
-  func interruptedTreePublicationRecoversAndRetries(_ kind: String, _ point: String) throws {
-    let fixture = try CacheFixture(git: kind == "cache-git")
-    try interrupt(fixture, kind: kind, point: point)
+  func interruptedTreePublicationRecoversAndRetries(_ point: String) throws {
+    let fixture = try CacheFixture()
+    try interrupt(fixture, kind: "cache-content", point: point)
     let committed = point == TransactionCheckpoint.persisted(.committed, .terminal, .renamed).name
     if committed || point == TransactionCheckpoint.publication(0, .created).name {
       #expect(try FileHash.folderHash(fixture.destination) == fixture.hash)
@@ -62,26 +61,6 @@ struct CachePublicationTests {
       try cache.storeArtifact(payload, digest: fixture.digest)
     }
     #expect(try Data(contentsOf: url) == payload)
-    #expect(try Data(contentsOf: fixture.store.resolvedURL) == fixture.lockBytes)
-  }
-
-  @Test(arguments: [
-    TransactionCheckpoint.stage(0, .workCreated).name,
-    TransactionCheckpoint.stage(0, .workPrepared).name,
-  ])
-  func interruptedExtractionCleansJournalOwnedWork(_ point: String) throws {
-    let fixture = try CacheFixture(git: true)
-    try interrupt(fixture, kind: "cache-git", point: point)
-    #expect(try FileSnapshot.read(at: fixture.destination) == nil)
-    #expect(throws: CoreError.transactionRecovered(fixture.store.directory.path)) {
-      try fixture.store.withLock {}
-    }
-    #expect(
-      try FileManager.default.contentsOfDirectory(
-        atPath: fixture.destination.deletingLastPathComponent().path
-      ).isEmpty)
-    try fixture.publish()
-    #expect(try FileHash.folderHash(fixture.destination) == fixture.hash)
     #expect(try Data(contentsOf: fixture.store.resolvedURL) == fixture.lockBytes)
   }
 
@@ -192,10 +171,7 @@ private final class CacheFixture {
   let digest: String
   let destination: URL
   let lockBytes: Data
-  private let sourceID: String
-  private let revision: String?
-
-  init(git: Bool = false) throws {
+  init() throws {
     root = try temporaryDirectory()
     do {
       let tree = root.appendingPathComponent("new")
@@ -212,41 +188,15 @@ private final class CacheFixture {
         environment: RuntimeEnvironment(
           projectDirectory: root, homeDirectory: root.appendingPathComponent("home"),
           environment: [:]))
-      let source: LockedSource
-      let skill: LockedSkill
-      let cache = SourceCache(store: store)
-      if git {
-        try initGitRepo(tree)
-        revision = try gitHead(tree)
-        sourceID = "local:" + tree.path
-        source = LockedSource(kind: .local)
-        skill = LockedSkill(
-          source: sourceID, revision: revision, path: ".", hash: "sha256:" + hash,
-          installs: ["codex": .link])
-        destination = cache.materializedURL(sourceID: sourceID, revision: revision!)
-      } else {
-        revision = nil
-        sourceID = "https://example.test"
-        source = LockedSource(kind: .wellKnown)
-        skill = LockedSkill(
-          source: sourceID,
-          artifact: LockedArtifact(
-            type: .archive, url: sourceID + "/archive.tar.gz", digest: digest),
-          hash: "sha256:" + hash, installs: ["codex": .link])
-        destination = store.cacheDirectory.appendingPathComponent(
-          "artifact-content/" + digest.dropFirst(7))
-      }
+      let source = "https://example.test"
+      let artifact = LockedArtifact(type: .archive, url: source + "/archive.tar.gz", digest: digest)
+      destination = store.cacheDirectory.appendingPathComponent(
+        "artifact-content/" + digest.dropFirst(7))
       var ledger = ResolvedLedger()
-      ledger.sources["source"] = LedgerSource(
-        kind: source.kind,
-        transport: source.kind == .wellKnown ? sourceID : source.url,
-        location: source.kind == .local
-          ? .init(kind: .absolute, path: String(sourceID.dropFirst(6))) : nil,
-        revision: revision ?? digest)
+      ledger.sources["source"] = LedgerSource(kind: .wellKnown, transport: source, revision: digest)
       ledger.resources["resource"] = LedgerResource(
-        kind: revision == nil ? .artifact : .git,
-        source: "source", path: ".", hash: skill.hash!,
-        entries: [.init(path: ".", kind: .directory, executable: false)], artifact: skill.artifact)
+        kind: .artifact, source: "source", path: ".", hash: "sha256:" + hash,
+        entries: [.init(path: ".", kind: .directory, executable: false)], artifact: artifact)
       try store.save(declaration: Declaration(), ledger: ledger)
       lockBytes = try Data(contentsOf: store.resolvedURL)
     } catch {
@@ -259,13 +209,8 @@ private final class CacheFixture {
   func publish() throws {
     let cache = SourceCache(store: store)
     try store.withLock {
-      if let revision {
-        _ = try cache.materialize(
-          sourceID: sourceID, source: LockedSource(kind: .local), revision: revision)
-      } else {
-        _ = try cache.materializeArtifact(
-          root.appendingPathComponent("new"), digest: digest, hash: "sha256:" + hash)
-      }
+      _ = try cache.materializeArtifact(
+        root.appendingPathComponent("new"), digest: digest, hash: "sha256:" + hash)
     }
   }
 }

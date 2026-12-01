@@ -119,7 +119,10 @@ enum UpdateReporting {
       let physicalMembers = Dictionary(grouping: membership) {
         InstructionLocations.physical(URL(fileURLWithPath: $0.path)).path
       }
-      for target in physicalMembers.keys.sorted() {
+      let physical = changes.contains {
+        $0.deployment.route == "agents/skill@1" && physicalMembers[$0.url.path] != nil && $0.changed
+      }
+      for target in physicalMembers.keys.sorted() where old != new || physical {
         let members = physicalMembers[target]!
         let retained = members.contains { $0.after != .absent }
         let oldFiles = try entries(URL(fileURLWithPath: target))
@@ -143,10 +146,6 @@ enum UpdateReporting {
                 ? target : URL(fileURLWithPath: target).appendingPathComponent(path).path,
               before: oldFiles[path], after: newFiles[path]))
         }
-      }
-      let paths = Set(physicalMembers.keys)
-      let physical = changes.contains {
-        $0.deployment.route == "agents/skill@1" && paths.contains($0.url.path) && $0.changed
       }
       return UpdateResult(
         skill: name, sourceIdentity: new?.source ?? old?.source ?? "",

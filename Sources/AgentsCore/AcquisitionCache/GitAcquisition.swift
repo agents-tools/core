@@ -280,7 +280,12 @@ struct GitAcquisition {
     let root = repository.deletingLastPathComponent()
     // Scope paths may carry ordinary config. Run init from a clean external workspace.
     try workspace { clean in
-      _ = try initialize(named: repository.path, in: clean, object: object)
+      let format = object.utf8.count == 64 ? "sha256" : "sha1"
+      _ = try git(
+        [
+          "init", "--bare", "--template=", "--initial-branch=unborn", "--object-format=" + format,
+          repository.path,
+        ], in: clean, .extractRevision)
       _ = try git(
         ["-C", repository.path, "config", "remote.origin.url", url], in: clean, .readOrigin)
       _ = try git(
@@ -292,23 +297,11 @@ struct GitAcquisition {
     try DirectoryHandle(at: root).sync()
   }
 
-  func archive(_ revision: String, repository: URL, to archive: URL) throws {
-    try workspace { root in
-      _ = try git(
-        ["-C", repository.path, "archive", "--format=tar", "--output=" + archive.path, revision],
-        in: root, .extractRevision)
-    }
-  }
-
-  private func initialize(named name: String = "repository", in root: URL, object: String) throws
-    -> URL
-  {
+  private func initialize(in root: URL, object: String) throws -> URL {
     let format = object.utf8.count == 64 ? "sha256" : "sha1"
-    _ = try git(
-      ["init", "--bare", "--template=", "--object-format=" + format, name], in: root, .clone)
-    return URL(
-      fileURLWithPath: name, relativeTo: URL(fileURLWithPath: root.path, isDirectory: true)
-    ).standardizedFileURL
+    let repository = root.appendingPathComponent("repository", isDirectory: true)
+    try GitObjectDirectory.initializeBare(at: repository, format: format)
+    return repository
   }
 
   private func workspace<T>(_ body: (URL) throws -> T) throws -> T {

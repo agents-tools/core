@@ -63,6 +63,12 @@ package typealias LedgerRenderer = (
   _ lowering: LockedLowering, _ ledger: ResolvedLedger, _ resources: [String: URL]
 ) throws -> [ReplayedArtifact]
 
+/// A snapshot root is present when the borrowed file retains its locked source coordinates.
+package struct ReplayedResources {
+  package let files: [String: URL]
+  package let snapshotRoots: [String: URL]
+}
+
 package enum LedgerReplay {
   /// Only formats with implemented production semantics are registered here. Tests explicitly
   /// supply their own renderer table; a format is never selected by agent or current version.
@@ -99,12 +105,14 @@ package enum LedgerReplay {
     _ ledger: ResolvedLedger, store: StateStore, roots: [String: URL], limits: LedgerLimits,
     offline: Bool = false, sourcePolicy: EffectiveSourcePolicy = .init(),
     requireRecordedTransport: Bool = false, acquisitions: GitAcquisitionCaptures? = nil,
-    _ body: (ResolvedLedger, [ReplayedArtifact], [String: URL], URL) throws -> T
+    previous: ResolvedLedger? = nil, borrowed: SourceResolutionSession? = nil,
+    _ body: (ResolvedLedger, [ReplayedArtifact], ReplayedResources, URL) throws -> T
   ) throws -> T {
     try run(
       ledger, store: store, roots: roots, limits: limits, renderers: nil, recording: true,
       offline: offline, sourcePolicy: sourcePolicy,
-      requireRecordedTransport: requireRecordedTransport, acquisitions: acquisitions
+      requireRecordedTransport: requireRecordedTransport, acquisitions: acquisitions,
+      previous: previous, borrowed: borrowed
     ) {
       artifacts, lowerings, resources, workspace in
       var candidate = ledger
@@ -120,13 +128,15 @@ package enum LedgerReplay {
     sourcePolicy: EffectiveSourcePolicy = .init(), requireRecordedTransport: Bool = false,
     acquisitions: GitAcquisitionCaptures? = nil,
     additionalResources: Set<String> = [], anchorLockedGit: Bool = false,
-    _ body: ([ReplayedArtifact], [String: URL], URL) throws -> T
+    previous: ResolvedLedger? = nil,
+    _ body: ([ReplayedArtifact], ReplayedResources, URL) throws -> T
   ) throws -> T {
     try run(
       ledger, store: store, roots: roots, limits: limits, renderers: nil, recording: false,
       selectedLowerings: selected, offline: offline, sourcePolicy: sourcePolicy,
       requireRecordedTransport: requireRecordedTransport, acquisitions: acquisitions,
-      additionalResources: additionalResources, anchorLockedGit: anchorLockedGit
+      additionalResources: additionalResources, anchorLockedGit: anchorLockedGit,
+      previous: previous
     ) {
       artifacts, _, resources, workspace in try body(artifacts, resources, workspace)
     }
@@ -241,9 +251,10 @@ package enum LedgerReplay {
     sourcePolicy: EffectiveSourcePolicy = .init(), requireRecordedTransport: Bool = false,
     acquisitions: GitAcquisitionCaptures? = nil, selectedResources: Set<String>? = nil,
     additionalResources: Set<String> = [], anchorLockedGit: Bool = false,
-    completeSourceAdmission: Bool = true,
+    completeSourceAdmission: Bool = true, previous: ResolvedLedger? = nil,
+    borrowed: SourceResolutionSession? = nil,
     observeResource: ((String, URL, URL?) throws -> Void)? = nil,
-    _ body: ([ReplayedArtifact], [LockedLowering], [String: URL], URL) throws -> T
+    _ body: ([ReplayedArtifact], [LockedLowering], ReplayedResources, URL) throws -> T
   ) throws -> T {
     try ResolvedLedgerCodec.checkModel(ledger, limits: limits)
     try ledger.validate()
@@ -288,7 +299,7 @@ package enum LedgerReplay {
         remaining -= size
       }
     }
-    for id in additionalResources.subtracting(lowerings.flatMap(\.resources)) {
+    for id in resourceIDs.subtracting(lowerings.flatMap(\.resources)) {
       let size = sizes[id]!
       guard size <= remaining else { throw CoreError.invalidState("replay input byte budget") }
       remaining -= size
@@ -300,13 +311,81 @@ package enum LedgerReplay {
       acquisitions: acquisitions
     ) { session in
       var acquired: [String: URL] = [:]
+      var snapshotRoots: [String: URL] = [:]
+      let cache = SourceCache(
+        store: store, sourcePolicy: sourcePolicy,
+        requireRecordedTransport: requireRecordedTransport,
+        acquisitions: session.acquisitions)
+      let pins = try LedgerGitPin.collect(ledger, roots: roots, ids: resourceIDs)
+      let priorPins = try previous.map { try LedgerGitPin.collect($0, roots: roots) } ?? [:]
+      var trees: [String: (LedgerGitPin, URL)] = [:]
+      for pin in pins.values.sorted(by: {
+        ($0.key.source, $0.key.revision) < ($1.key.source, $1.key.revision)
+      }) {
+        try cache.requireGit(pin.source)
+        let existing = try cache.existingPinnedTree(
+          sourceID: pin.key.source, revision: pin.key.revision)
+        let prior = priorPins[pin.key]
+        let grows =
+          prior.map { prior in
+            pin.resources.keys.contains { prior.resources[$0] == nil }
+          } ?? false
+        if let prior {
+          if let existing {
+            try session.verifyRetainedGitTree(prior, in: existing, offline: offline)
+          } else if !recording && grows {
+            let canonical = try session.lockedGitTree(prior, offline: offline)
+            for resource in prior.resources.values.sorted(by: { $0.path < $1.path }) {
+              try prior.verify(resource, in: canonical, authenticatingSupportFrom: canonical)
+            }
+          }
+        }
+        let pair = pin.resources.sorted(by: { $0.key < $1.key })
+        if let existing, !recording && !grows {
+          try session.verifyRetainedGitTree(pin, in: existing, offline: offline)
+          for (id, _) in pair { trees[id] = (pin, existing) }
+          continue
+        }
+        func verifying(_ tree: URL, support: URL?) throws -> URL {
+          for (_, resource) in pair {
+            try pin.verify(resource, in: tree, authenticatingSupportFrom: support)
+          }
+          return tree
+        }
+        let canonical: URL
+        do {
+          canonical =
+            try (pin.needsSupportAuthentication ? nil : borrowed?.borrowedGitTree(pin))
+            ?? session.lockedGitTree(pin, offline: offline)
+        } catch let context as UnverifiableGitArchive {
+          do {
+            let historical = try session.lockedGitTree(pin, offline: offline, historical: true)
+            _ = try verifying(historical, support: historical)
+            for (id, _) in pair { trees[id] = (pin, historical) }
+          } catch { throw context }
+          continue
+        }
+        let tree: URL
+        do {
+          tree = try verifying(canonical, support: canonical)
+        } catch let error as CoreError {
+          guard case .invalidState = error else { throw error }
+          // Historical substitution requires covering locked hashes for external support.
+          let historical = try session.lockedGitTree(pin, offline: offline, historical: true)
+          do {
+            tree = try verifying(historical, support: historical)
+          } catch { throw error }
+        }
+        for (id, _) in pair { trees[id] = (pin, tree) }
+      }
       for (id, resource) in ledger.resources.sorted(by: { $0.key < $1.key })
       where resourceIDs.contains(id) {
         try Task.checkCancellation()
         let file: URL
-        var snapshotRoot: URL?
+        let snapshotRoot: URL?
         if resource.kind == .liveEdit {
           file = try LedgerResources.liveEditSource(resource, ledger: ledger, roots: roots).authored
+          snapshotRoot = nil
         } else if resource.kind == .embedded || resource.kind == .artifact {
           if !completeSourceAdmission, let artifact = resource.artifact {
             for origin in EffectiveSourcePolicy.artifactOrigins(artifact) {
@@ -317,92 +396,52 @@ package enum LedgerReplay {
               try store.environment.sourceAccess.requireDirectHTTP(url)
             }
           }
-          file = try materialize(
+          (file, snapshotRoot) = try materialize(
             resource, objects: ledger.contentObjects, in: workspace,
             preserveSpelling: anchorLockedGit)
-        } else {
-          var sourceID = resource.source
-          while let parent = ledger.sources[sourceID]?.container { sourceID = parent }
-          let source = ledger.sources[sourceID]!
-          let identity = try ledger.sourceIdentity(sourceID, roots: roots)
-          let cache = SourceCache(
-            store: store, sourcePolicy: sourcePolicy,
-            requireRecordedTransport: requireRecordedTransport,
-            acquisitions: session.acquisitions)
-          let declaration: SourceDeclaration
-          if let transport = source.transport {
-            declaration = SourceDeclaration(
-              kind: .git, location: transport, requirement: .revision(source.revision))
-          } else if let location = source.location {
-            declaration = SourceDeclaration(
-              kind: .local, location: try location.resolve(roots: roots).path,
-              requirement: .revision(source.revision))
-          } else {
-            throw CoreError.invalidState("missing pinned source coordinates")
-          }
-          if source.archive == nil { try cache.requireGit(declaration) }
-          let view: SourceSnapshot
-          let verifySupport = offline && observeResource != nil && !resource.support.isEmpty
-          if let archive = source.archive {
-            view = try session.snapshot(
-              declaration,
-              at: .init(revision: source.revision, version: source.version, archive: archive),
-              offline: offline)
-          } else if (offline || resource.support.isEmpty) && !verifySupport,
-            let tree = try cache.existingPinnedTree(sourceID: identity, revision: source.revision)
-          {
-            view = try SourceSnapshot(
-              snapshot: .init(source: identity, revision: source.revision), pin: nil, root: tree)
-          } else if offline {
-            let tree = try cache.withOfflineSnapshot(
-              sourceID: identity, source: LockedSource(kind: source.kind, url: source.transport),
-              revision: source.revision, useMaterializedTree: !verifySupport,
-              lockedPaths: anchorLockedGit
-                ? [resource.path] + resource.support.filter { $0.kind != .directory }.map(\.path)
-                : nil
-            ) { tree, durable in
-              if durable { return tree }
-              let copy = workspace.appendingPathComponent(UUID().uuidString)
-              try FileManager.default.moveItem(at: tree, to: copy)
-              return copy
-            }
-            view = try SourceSnapshot(
-              snapshot: .init(source: identity, revision: source.revision), pin: nil, root: tree)
-          } else {
-            view = try session.snapshot(declaration, at: SourceRevision(revision: source.revision))
-          }
-          snapshotRoot = view.root
+        } else if let (pin, tree) = trees[id] {
           if anchorLockedGit {
-            let captured = try LedgerResources.captureLockedGit(resource, snapshotRoot: view.root)
+            let captured = try LedgerResources.captureLockedGit(resource, snapshotRoot: tree)
             var frozen = resource
             frozen.kind = .embedded
             frozen.entries = captured.entries
             frozen.support = captured.support
-            file = try materialize(
+            (file, snapshotRoot) = try materialize(
               frozen, objects: captured.objects, in: workspace, preserveSpelling: true)
           } else {
-            file = try view.resource(resource.path)
+            file = try pin.file(resource, in: tree)
+            snapshotRoot = tree
           }
+        } else {
+          let source = try ledger.rootSource(resource.source)
+          guard let archive = source.archive, let transport = source.transport else {
+            throw CoreError.invalidState("missing pinned archive coordinates")
+          }
+          let view = try session.snapshot(
+            .init(kind: .git, location: transport),
+            at: .init(revision: source.revision, version: source.version, archive: archive),
+            offline: offline)
+          snapshotRoot = view.root
+          file = try view.resource(resource.path)
         }
-        if resource.kind != .liveEdit
-          && !(anchorLockedGit && resource.kind == .git)
-          && !(offline && observeResource != nil && resource.kind == .git)
-        {
+        if resource.kind != .liveEdit && resource.kind != .git {
+          let verificationRoot = resource.kind == .archive ? snapshotRoot : nil
           let captured = try LedgerResources.capture(
-            file, embed: false, limits: limits, sourceRoot: snapshotRoot)
+            file, embed: false, limits: limits, sourceRoot: verificationRoot)
           let expected = resource.entries.map { entry -> LedgerEntry in
             var entry = entry
             entry.object = nil
             return entry
           }
           guard captured.hash == resource.hash, captured.entries == expected,
-            snapshotRoot == nil || captured.support == resource.support
+            verificationRoot == nil || captured.support == resource.support
           else {
             throw CoreError.invalidState("locked resource content or execute bits changed")
           }
         }
         try observeResource?(id, file, snapshotRoot)
         acquired[id] = file
+        snapshotRoots[id] = snapshotRoot
       }
       var result: [ReplayedArtifact] = []
       var sealed: [LockedLowering] = []
@@ -444,14 +483,15 @@ package enum LedgerReplay {
         sealed.append(locked)
         result += rendered
       }
-      return try body(result, sealed, acquired, workspace)
+      return try body(
+        result, sealed, .init(files: acquired, snapshotRoots: snapshotRoots), workspace)
     }
   }
 
   private static func materialize(
     _ resource: LedgerResource, objects: [String: Data], in workspace: URL,
     preserveSpelling: Bool
-  ) throws -> URL {
+  ) throws -> (URL, URL?) {
     var embedded = resource
     embedded.kind = .embedded
     let name = UUID().uuidString
@@ -471,8 +511,8 @@ package enum LedgerReplay {
     } else {
       try LedgerResources.materialize(embedded, objects: objects, at: destination)
     }
-    return resource.support.isEmpty
-      ? destination : try PathSafety.resolvedChild(base: destination, subpath: resource.path)
+    if resource.support.isEmpty { return (destination, nil) }
+    return (try PathSafety.resolvedChild(base: destination, subpath: resource.path), destination)
   }
 
   private static func skill(

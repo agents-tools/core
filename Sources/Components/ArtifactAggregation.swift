@@ -32,9 +32,11 @@ package final class ArtifactAggregation: PreparedEvidence {
   package private(set) var antigravityConflicts: [String] = []
   package private(set) var instructionDecisionLocations: [URL] = []
   package private(set) var needsRetainedArtifactPublication = false
+  package var hasDeferredLedgerEvidence: Bool { !nativePrivateWrites.isEmpty }
   private let store: StateStore
   private let roots: [String: URL]
   private let resources: [String: URL]
+  private let snapshotRoots: [String: URL]
   private let replace: Bool
   private let selectedKinds: Set<DeclaredComponentKind>?
   private let selectedNames: Set<String>
@@ -64,7 +66,7 @@ package final class ArtifactAggregation: PreparedEvidence {
 
   package init(
     ledger: ResolvedLedger, previous: ResolvedLedger, artifacts: [ReplayedArtifact],
-    resources: [String: URL], workspace: URL, store: StateStore, roots: [String: URL],
+    resources replayed: ReplayedResources, workspace: URL, store: StateStore, roots: [String: URL],
     replace: Bool,
     changingAccess: Bool,
     kinds: Set<DeclaredComponentKind>? = nil, names: Set<String> = [],
@@ -76,7 +78,9 @@ package final class ArtifactAggregation: PreparedEvidence {
     self.ledger = ledger
     self.store = store
     self.roots = roots
+    let resources = replayed.files
     self.resources = resources
+    snapshotRoots = replayed.snapshotRoots
     self.replace = replace
     if ledger.sources.values.contains(where: { $0.archive != nil }) {
       try SourceCache(store: store).requireArchivePublicationAccess()
@@ -87,6 +91,11 @@ package final class ArtifactAggregation: PreparedEvidence {
     self.selectedIdentities = selectedIdentities
     self.retargetedInstructions = retargetedInstructions
     for (id, file) in resources where ledger.resources[id]?.kind != .liveEdit {
+      if let resource = ledger.resources[id], resource.kind == .git,
+        try file.standardizedFileURL == resourceDestination(id).standardizedFileURL
+      {
+        continue
+      }
       resourceEvidence.append(try TargetPrecondition(file))
     }
     func selected(_ deployment: LedgerDeployment, in ledger: ResolvedLedger) throws -> Bool {
@@ -102,7 +111,8 @@ package final class ArtifactAggregation: PreparedEvidence {
           retainedArtifactEvidence[destination.path] = input
           resourceEvidence.append(input)
         }
-      } else if resource.kind != .archive, FileManager.default.fileExists(atPath: destination.path)
+      } else if resource.kind != .archive, resource.kind != .git,
+        FileManager.default.fileExists(atPath: destination.path)
       {
         resourceEvidence.append(try TargetPrecondition(destination))
       }
@@ -114,9 +124,8 @@ package final class ArtifactAggregation: PreparedEvidence {
           try FileManager.default.copyItem(
             at: source, to: capsule.appendingPathComponent("payload"))
         } else {
-          var sourceRoot = source
-          if resource.path != "." {
-            for _ in resource.path.split(separator: "/") { sourceRoot.deleteLastPathComponent() }
+          guard let sourceRoot = snapshotRoots[id] else {
+            throw CoreError.invalidState("missing retained resource snapshot root")
           }
           let captured = try LedgerResources.capture(
             source, embed: true, limits: .standard, sourceRoot: sourceRoot)
@@ -367,7 +376,15 @@ package final class ArtifactAggregation: PreparedEvidence {
       if deployment.route == "agents/skill@1" {
         if let prior = old.first,
           previous.components[prior.owners[0]]?.payload.object?["mode"]?.text != "edit",
-          let resolved = PathSafety.realPath(url.path), resolved != url.path
+          let resolved = PathSafety.realPath(url.path), resolved != url.path,
+          try !prior.owners.contains(where: { owner in
+            try (previous.components[owner]?.resources ?? []).contains { id in
+              guard previous.resources[id]?.kind == .git else { return false }
+              let destination = try resourceDestination(id, in: previous)
+              return PathSafety.realPath(destination.path)?.utf8.elementsEqual(resolved.utf8)
+                == true
+            }
+          })
         {
           resourceEvidence.append(try TargetPrecondition(URL(fileURLWithPath: resolved)))
         }
@@ -575,11 +592,11 @@ package final class ArtifactAggregation: PreparedEvidence {
       guard let evidence = source.archive, let transport = source.transport else {
         throw SourceAccessError.invalidArchive
       }
-      return SourceCache(store: store).archiveTree(transport: transport, evidence: evidence)
-        .appendingPathComponent(resource.path)
+      let root = SourceCache(store: store).archiveTree(transport: transport, evidence: evidence)
+      return resource.path == "." ? root : root.appendingPathComponent(resource.path)
     }
     if let root = try gitDestination(resource, ledger: ledger, store: store, roots: roots) {
-      return root.appendingPathComponent(resource.path)
+      return resource.path == "." ? root : root.appendingPathComponent(resource.path)
     }
     let base = store.cacheDirectory.appendingPathComponent(
       "artifact-content/" + String(id.dropFirst(7)))
@@ -1812,12 +1829,8 @@ package final class ArtifactAggregation: PreparedEvidence {
             guard let source = resources[placement.resource],
               let resource = ledger.resources[placement.resource]
             else { throw CoreError.invalidState("missing generated native resource") }
-            var sourceRoot = source
-            if resource.path != "." {
-              for _ in resource.path.split(separator: "/") { sourceRoot.deleteLastPathComponent() }
-            }
             let captured = try LedgerResources.capture(
-              source, embed: true, limits: .standard, sourceRoot: sourceRoot)
+              source, embed: true, limits: .standard, sourceRoot: snapshotRoots[placement.resource])
             guard captured.hash == resource.hash else {
               throw CoreError.invalidState("generated native resource changed")
             }
@@ -2117,17 +2130,14 @@ package final class ArtifactAggregation: PreparedEvidence {
     var staged = Set<String>()
     for (id, source) in resources.sorted(by: { $0.key < $1.key }) {
       guard let resource = ledger.resources[id], resource.kind != .liveEdit,
-        resource.kind != .archive
+        resource.kind != .archive, resource.kind != .git
       else { continue }
       let destination = try Self.resourceDestination(id, ledger: ledger, store: store, roots: roots)
-      let git = try Self.gitDestination(resource, ledger: ledger, store: store, roots: roots)
       let retainedArtifact = resource.kind == .artifact && resource.location != nil
       let container =
-        git
-        ?? (retainedArtifact
-          ? destination
-          : store.cacheDirectory.appendingPathComponent(
-            "artifact-content/" + String(id.dropFirst(7))))
+        retainedArtifact
+        ? destination
+        : store.cacheDirectory.appendingPathComponent("artifact-content/" + String(id.dropFirst(7)))
       guard staged.insert(container.path).inserted else { continue }
       let artifactFlags =
         retainedArtifact
@@ -2140,12 +2150,6 @@ package final class ArtifactAggregation: PreparedEvidence {
         guard actual.hash == resource.hash, artifactFlags.map({ $0 == actual.flags }) ?? true else {
           throw CoreError.invalidState("retained resource mismatch")
         }
-      } else if git != nil {
-        var root = source
-        if resource.path != "." {
-          for _ in resource.path.split(separator: "/") { root.deleteLastPathComponent() }
-        }
-        try transaction.replace(container, with: .copy(root))
       } else if retainedArtifact {
         try transaction.replace(
           container, with: .copy(source), expectedHash: resource.hash,

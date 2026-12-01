@@ -266,10 +266,13 @@ package struct SourceCatalog: Sendable {
           label: label("Instruction", instruction.name),
           origin: .init(document: instruction.path, pointer: ""))
       }
+      let discovery = try view.directory(requiringContents: false)
       let manifest = try view.relativePath(
-        view.directory().appendingPathComponent(
-          view.directory().lastPathComponent == ".agent" ? "agents.yaml" : ".agent/agents.yaml"))
-      if FileManager.default.fileExists(atPath: try view.resource(manifest).path) {
+        discovery.appendingPathComponent(
+          discovery.lastPathComponent == ".agent" ? "agents.yaml" : ".agent/agents.yaml"))
+      if FileManager.default.fileExists(
+        atPath: try view.resource(manifest, recursive: false, optional: true).path)
+      {
         let document = try DeclarationDocument(
           bytes: Array("version: 1\n".utf8), identity: .init("catalog/agents.yaml"))
         let linker = Linking(

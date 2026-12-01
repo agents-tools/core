@@ -47,6 +47,9 @@ final class UpdatePlan {
   private let watch: WatchState
   private let declarationChange: DeclarationChange?
   private let aggregation: ArtifactAggregation
+  private let pins: MaterializedPinPlan
+  private let ledgerReplacement: Data?
+  private let stagesDeferredLedger: Bool
   private let checkpoint: (String) throws -> Void
   private let provider: any RuntimeBindingProvider
   private let inputs: UpdateInputs
@@ -253,10 +256,10 @@ final class UpdatePlan {
         offline: request.restoresOffline,
         sourcePolicy: sourcePolicy.effective,
         requireRecordedTransport: organization.evaluator.requiresRecordedGitOrigin,
-        acquisitions: acquisitions
+        acquisitions: acquisitions, previous: request.deployPendingMarketplace ? previous : nil
       ) { artifacts, resources, workspace in
         let publications = try MarketplaceGraphChange.restoreProducers(
-          next.marketplaceGraph, replayed: resources, store: store)
+          next.marketplaceGraph, replayed: resources.files, store: store)
         let removals =
           try request.deployPendingMarketplace
           ? MarketplaceGraphChange.pruneProducers(
@@ -439,11 +442,13 @@ final class UpdatePlan {
       let native = try MarketplaceChanges.pin(
         lowered, declaration: candidate, previous: previous, request: request, store: store,
         sourceIDs: frozen.sources, producers: bundleSources.producers)
+      let migration = try AntigravityLedgerMigration(previous: previous, next: native)
+      let projectedPrevious = migration.projecting(previous, as: native)
       if marketplaceLock != nil {
         let identities = try MarketplaceGraphChange.deploymentIdentities(
           from: previous, to: native, roots: roots)
         try LedgerImpact.requireProtected(
-          previous: previous, next: native, kinds: Set(DeclaredComponentKind.allCases),
+          previous: projectedPrevious, next: native, kinds: Set(DeclaredComponentKind.allCases),
           roots: roots,
           selectedIdentities: identities)
       }
@@ -456,10 +461,12 @@ final class UpdatePlan {
       let routes = try DeploymentConstruction.routes(native).union(
         DeploymentConstruction.routes(previous))
       guard routes.isSubset(of: admitted) else { throw RequiredRoutes(routes: routes) }
-      if request.kinds != nil || !request.names.isEmpty || request.selectedIdentities != nil {
+      let filtered =
+        request.kinds != nil || !request.names.isEmpty || request.selectedIdentities != nil
+      if filtered {
         let kinds = request.kinds ?? Set(DeclaredComponentKind.allCases)
         try LedgerImpact.requireProtected(
-          previous: previous, next: native, kinds: kinds, names: Set(request.names),
+          previous: projectedPrevious, next: native, kinds: kinds, names: Set(request.names),
           roots: roots, selectedIdentities: request.selectedIdentities,
           retargetedInstructions: retargetedInstructions)
       }
@@ -495,38 +502,61 @@ final class UpdatePlan {
         desired, store: store, roots: roots, limits: .standard,
         sourcePolicy: sourcePolicy.effective,
         requireRecordedTransport: organization.evaluator.requiresRecordedGitOrigin,
-        acquisitions: session.acquisitions
-      ) { next, artifacts, resources, workspace in
-        try MarketplaceGraphChange.validateProducers(next.marketplaceGraph, replayed: resources)
+        acquisitions: session.acquisitions, previous: previous, borrowed: session
+      ) { sealed, artifacts, resources, workspace in
+        try migration.prove(previous: previous, sealed: sealed, inputs: resources)
+        var next = sealed
+        try next.retainReachableContentObjects()
+        try MarketplaceGraphChange.validateProducers(
+          next.marketplaceGraph, replayed: resources.files)
         if let marketplaceLock, let graphChange = request.marketplaceGraphChange {
           return try marketplaceLock(
             MarketplaceLockPlan(
               store: store, baseline: baseline, sourcePolicy: sourcePolicy,
               organization: organization, initialFindings: initialFindings,
               graphChange: graphChange, previous: previous, desired: next, declaration: change,
-              roots: roots, resources: resources,
+              roots: roots, resources: resources.files,
               decisionInputs: complete.inputs,
               originalInputs: originals + importInputs + bundleSources.preconditions,
               acquisitions: session.acquisitions))
         }
-        let removals = try MarketplaceGraphChange.pruneProducers(
-          previous: previous, next: next, store: store, roots: roots,
-          declaration: candidate, watch: watch)
-        return try body(
-          UpdatePlan(
-            request: request, store: store, roots: roots, baseline: baseline,
-            sourcePolicy: sourcePolicy, organization: organization,
-            initialFindings: initialFindings,
-            previous: previous,
-            next: next,
-            watch: watch, change: change, artifacts: artifacts, resources: resources,
-            workspace: workspace,
-            decisionInputs: complete.inputs,
-            originalInputs: originals + importInputs + bundleSources.preconditions,
-            checkpoint: checkpoint, provider: provider, installations: Array(installations.values),
-            retargetedInstructions: retargetedInstructions,
-            bundlePublications: bundleSources.publications, bundleRemovals: removals,
-            acquisitions: session.acquisitions))
+        func prepare(
+          _ next: ResolvedLedger, _ artifacts: [ReplayedArtifact], _ resources: ReplayedResources,
+          _ workspace: URL, preserveLedger: Bool = false
+        ) throws -> T {
+          let removals = try MarketplaceGraphChange.pruneProducers(
+            previous: previous, next: next, store: store, roots: roots,
+            declaration: candidate, watch: watch)
+          return try body(
+            UpdatePlan(
+              request: request, store: store, roots: roots, baseline: baseline,
+              sourcePolicy: sourcePolicy, organization: organization,
+              initialFindings: initialFindings,
+              previous: previous,
+              next: next,
+              watch: watch, change: change, artifacts: artifacts, resources: resources,
+              workspace: workspace,
+              decisionInputs: complete.inputs,
+              originalInputs: originals + importInputs + bundleSources.preconditions,
+              checkpoint: checkpoint, provider: provider,
+              installations: Array(installations.values),
+              retargetedInstructions: retargetedInstructions,
+              bundlePublications: bundleSources.publications, bundleRemovals: removals,
+              acquisitions: session.acquisitions, preserveLedger: preserveLedger))
+        }
+        if filtered, change == nil,
+          migration.onlyRepresentationChanged(previous: previous, sealed: next)
+        {
+          return try LedgerReplay.withLockedResources(
+            previous, store: store, roots: roots, limits: .standard,
+            sourcePolicy: sourcePolicy.effective,
+            requireRecordedTransport: organization.evaluator.requiresRecordedGitOrigin,
+            acquisitions: session.acquisitions
+          ) { artifacts, resources, workspace in
+            try prepare(previous, artifacts, resources, workspace, preserveLedger: true)
+          }
+        }
+        return try prepare(next, artifacts, resources, workspace)
       }
     }
   }
@@ -578,13 +608,15 @@ final class UpdatePlan {
     sourcePolicy: SourcePolicySnapshot, organization: OrganizationInstallEvaluation,
     initialFindings: [OrganizationPolicyFinding], previous: ResolvedLedger, next: ResolvedLedger,
     watch: WatchState,
-    change: DeclarationChange?, artifacts: [ReplayedArtifact], resources: [String: URL],
+    change: DeclarationChange?, artifacts: [ReplayedArtifact],
+    resources replayed: ReplayedResources,
     workspace: URL,
     decisionInputs: [TargetPrecondition], originalInputs: [TargetPrecondition],
     checkpoint: @escaping (String) throws -> Void, provider: any RuntimeBindingProvider,
     installations: [SkillInstallationTarget], retargetedInstructions: Set<String>,
     bundlePublications: [BundleSourceInputs.Publication] = [],
-    bundleRemovals: [TargetPrecondition] = [], acquisitions: GitAcquisitionCaptures
+    bundleRemovals: [TargetPrecondition] = [], acquisitions: GitAcquisitionCaptures,
+    preserveLedger: Bool = false
   ) throws {
     self.store = store
     self.baseline = baseline
@@ -601,13 +633,14 @@ final class UpdatePlan {
     deployPendingMarketplace = request.deployPendingMarketplace
     restoresOffline = request.restoresOffline
     self.acquisitions = acquisitions
+    let resources = replayed.files
     self.resources = resources
     inputs = try UpdateInputs(
       ledger: next, roots: roots, resources: resources, decisions: decisionInputs,
       originals: originalInputs + bundlePublications.map(\.destination) + bundleRemovals)
     aggregation = try ArtifactAggregation(
       ledger: next, previous: previous, artifacts: artifacts,
-      resources: resources, workspace: workspace, store: store, roots: roots,
+      resources: replayed, workspace: workspace, store: store, roots: roots,
       replace: request.replace,
       changingAccess: request.changingAccess, kinds: request.kinds,
       names: Set(request.names), selectedIdentities: request.selectedIdentities,
@@ -635,7 +668,7 @@ final class UpdatePlan {
         }
       }
     }
-    self.next = aggregation.ledger
+    self.next = preserveLedger ? previous : aggregation.ledger
     try self.next.validate()
     workspacePolicy = try OrganizationWorkspaceInspection(
       evaluator: organization.evaluator, store: store, ledger: self.next, previous: previous,
@@ -643,7 +676,21 @@ final class UpdatePlan {
     let policyReport = try organization.policy.report(
       initialFindings + organization.closure(self.next, roots: roots) + workspacePolicy.findings)
     try policyReport.requireAdmission()
-    let lockMissing = try baseline.bytes(for: store.resolvedURL) == nil
+    let lockBytes = try baseline.bytes(for: store.resolvedURL)
+    let lockMissing = lockBytes == nil
+    let stagesLedger =
+      try baseline.bytes(for: store.declarationURL) != nil || change != nil
+      || !lockMissing || previous.deployments != self.next.deployments
+    stagesDeferredLedger = stagesLedger && aggregation.hasDeferredLedgerEvidence
+    if stagesLedger {
+      ledgerReplacement = try ResolvedLedgerCodec.replacement(
+        self.next, existing: lockBytes, limits: .standard)
+    } else {
+      ledgerReplacement = nil
+    }
+    pins = try MaterializedPinPlan(
+      request: request, previous: previous, next: self.next, store: store, roots: roots,
+      snapshotRoots: replayed.snapshotRoots, workspace: workspace)
     let before = try previous.domainProjection(roots: roots)
     let after = try self.next.domainProjection(roots: roots)
     let allResults = try UpdateReporting.skills(
@@ -701,6 +748,7 @@ final class UpdatePlan {
       let declaration: String?
       let marketplaceState: String?
       let targets: [String]
+      let pins: [MaterializedPinPlan.Decision]
       let instructionOutputs: [String: String]
       let sourcePolicy: String?
       let organizationPolicy: String?
@@ -724,6 +772,7 @@ final class UpdatePlan {
           ? try MarketplaceGraphChange.stateDigest(in: baseline, store: store) : nil,
         targets: (aggregation.fingerprints
           + (try decisionInputs.map { try $0.displayEvidence(includeContent: false) })).sorted(),
+        pins: pins.decisions,
         instructionOutputs: Dictionary(
           uniqueKeysWithValues: instructions.outputs.map {
             ($0.id, FileHash.sha256Hex(data: $0.content))
@@ -746,7 +795,7 @@ final class UpdatePlan {
     let readPaths =
       try UpdateOperations.readLocations(
         declarations: readDeclarations, ledgers: [previous, self.next], store: store, roots: roots)
-      + decisionInputs.map(\.url) + installations.map(\.url)
+      + decisionInputs.map(\.url) + installations.map(\.url) + pins.locations
       + aggregation.instructionDecisionLocations + sourcePolicy.readDependencies.map(\.url)
       + organization.policy.readDependencies.map(\.url)
       + (marketplaceGraphChange?.directoryInputs.flatMap(\.readLocations) ?? [])
@@ -754,7 +803,7 @@ final class UpdatePlan {
     report = CombinedUpdateReport(
       scope: store.scope, skills: publicResults, instructions: instructions,
       lockMissing: lockMissing,
-      hasChanges: self.next != previous || change != nil
+      hasChanges: ledgerReplacement != nil || pins.hasChanges || change != nil
         || !bundlePublications.isEmpty || !bundleRemovals.isEmpty
         || aggregation.needsRetainedArtifactPublication
         || aggregation.changes.contains(where: \.changed),
@@ -825,6 +874,7 @@ final class UpdatePlan {
     try aggregation.validate()
     try aggregation.requireOwnership()
     try inputs.validate()
+    if !report.hasChanges { try pins.validate() }
     if report.hasChanges {
       let ledgerReferences = try RetentionReferences(ledger: next, roots: roots)
       var references = ledgerReferences
@@ -838,7 +888,10 @@ final class UpdatePlan {
         previous: priorReferences, next: ledgerReferences, offline: restoresOffline
       ) {
         // A watch subscription is independent from install policy and already owns its own pins.
-        if !deployPendingMarketplace {
+        if !deployPendingMarketplace,
+          ledgerReplacement != nil || pins.createsPins
+            || aggregation.changes.contains(where: \.changed)
+        {
           try cache.retain(
             references: sourcePolicy.effective.isConfigured ? ledgerReferences : references,
             offline: restoresOffline)
@@ -850,7 +903,9 @@ final class UpdatePlan {
         try marketplaceGraphChange?.validateCatalogs(in: store)
         let transaction = FileTransaction(store: store, outcome: outcome, checkpoint: checkpoint)
         transaction.requireUnchanged(
-          since: baseline, aggregation, inputs, sourcePolicy, organization.policy, workspacePolicy)
+          since: baseline, aggregation, inputs, pins, sourcePolicy, organization.policy,
+          workspacePolicy)
+        try pins.stage(in: transaction)
         for publication in bundlePublications { try publication.stage(in: transaction) }
         for removal in bundleRemovals { try transaction.delete(removal.url, expecting: removal) }
         try aggregation.stage(
@@ -858,13 +913,17 @@ final class UpdatePlan {
           roots: store.ledgerRoots(recordedIn: previous)
         )
         try store.stageDeclaration(declarationChange, in: transaction, prepared: baseline)
-        // Empty scopes need no lock file; a declaration edit always accompanies first deployment.
-        if try store.declarationBytes(prepared: baseline) != nil || declarationChange != nil
-          || previous.deployments != next.deployments
-        {
-          try store.stageLedger(
-            producing: { self.aggregation.ledger }, limits: .standard, transaction: transaction,
-            prepared: baseline)
+        if stagesDeferredLedger {
+          let original = try baseline.bytes(for: store.resolvedURL)
+          try transaction.stageResolvedLedger(expecting: baseline.evidence(for: store.resolvedURL))
+          {
+            try ResolvedLedgerCodec.replacement(
+              self.aggregation.ledger, existing: original, limits: .standard)
+          }
+        } else if let ledgerReplacement {
+          try transaction.replace(
+            store.resolvedURL, with: .data(ledgerReplacement),
+            expecting: baseline.evidence(for: store.resolvedURL))
         }
         try cache.prune(references: references, transaction: transaction)
         try transaction.commit()

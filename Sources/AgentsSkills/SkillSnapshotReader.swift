@@ -33,17 +33,20 @@ package enum SkillSnapshotReader {
       }
       base = root
     } else {
+      _ = try view.directory()
       base = view.root
     }
     let selected = try SourceSnapshot(
       snapshot: view.snapshot, pin: view.pin, root: base,
       discoveryPath: view.discoveryPath, localEnvironment: view.localEnvironment,
       liveRoot: view.liveRoot,
-      packageIdentity: view.packageIdentity)
+      packageIdentity: view.packageIdentity, expand: live ? nil : view.expand)
     var options = DiscoveryOptions(fullDepth: true)
     options.strict = true
     options.selecting = selecting
-    let skills = try Discovery.discover(in: base, subpath: selected.discoveryPath, options: options)
+    let skills = try Discovery.discover(
+      in: base, subpath: selected.discoveryPath, options: options,
+      snapshot: selected.expand == nil ? nil : selected)
     return try skills.filter {
       selecting?($0.name, URL(fileURLWithPath: $0.path).lastPathComponent) ?? true
     }.map {

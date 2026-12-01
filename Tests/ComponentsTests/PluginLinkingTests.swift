@@ -1,7 +1,8 @@
 import AgentsCore
-import Components
 import Foundation
 import Testing
+
+@testable import Components
 
 @Suite("Plugin occurrence linking", .serialized)
 struct PluginLinkingTests {
@@ -135,6 +136,52 @@ struct PluginLinkingTests {
     let decoded = try ResolvedLedgerCodec.decode(
       ResolvedLedgerCodec.encode(ledger, limits: .standard), limits: .standard)
     #expect(decoded.occurrences == ledger.occurrences)
+  }
+
+  @Test(arguments: [false, true])
+  func pluginDiscoverySkipsLinkWithExportIgnoredTarget(_ warm: Bool) throws {
+    let fixture = try LinkFixture()
+    let repository = fixture.root.appendingPathComponent("producer")
+    try fixture.initialize(repository)
+    let claude = "review/.claude-plugin/plugin.json"
+    try fixture.write(#"{"name":"review"}"#, to: claude, base: repository)
+    try fixture.write(
+      #"{"name":"hidden","version":"1.0.0"}"#, to: "review/hidden.json", base: repository)
+    try fixture.write("review/hidden.json export-ignore\n", to: ".gitattributes", base: repository)
+    try FileManager.default.createSymbolicLink(
+      atPath: repository.appendingPathComponent("review/gemini-extension.json").path,
+      withDestinationPath: "hidden.json")
+    try FileManager.default.createSymbolicLink(
+      atPath: repository.appendingPathComponent("review/plugin.json").path,
+      withDestinationPath: "hidden.json")
+    let revision = try fixture.commit(repository)
+    let source = SourceDeclaration(
+      kind: .local, location: repository.path, requirement: .revision(revision))
+    let document = try fixture.document(
+      """
+      version: 1
+      sources: {p: {path: "\(repository.path)", requirement: {revision: "\(revision)"}}}
+      components: [{kind: plugin, name: review, path: review, source: p, select: []}]
+      """)
+    try SourceResolutionSession.withTemporaryRead(store: fixture.store) { session in
+      let pin = SourceRevision(revision: revision)
+      let view = try session.snapshot(source, at: pin)
+      let gemini = view.root.appendingPathComponent("review/gemini-extension.json")
+      if warm {
+        _ = try view.directory()
+        #expect(
+          try FileManager.default.destinationOfSymbolicLink(atPath: gemini.path) == "hidden.json")
+      }
+      let linker = Linking(
+        document: document, store: fixture.store, platform: .macOS,
+        session: session, directPins: [:], retainedLedger: nil)
+      let graph = try linker.solve(preserving: [view.snapshot.source: pin])
+      let plugin = try #require(graph.components.first { $0.key.kind == .plugin })
+      #expect(plugin.origins.first?.pluginExpansion?.document == claude)
+      #expect(
+        try FileManager.default.destinationOfSymbolicLink(atPath: gemini.path) == "hidden.json")
+      #expect(!FileManager.default.fileExists(atPath: gemini.path))
+    }
   }
 
   @Test func memberIdentityDoesNotInheritDeclaringParentGroup() throws {

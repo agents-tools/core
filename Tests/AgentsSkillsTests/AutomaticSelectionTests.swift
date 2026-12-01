@@ -122,10 +122,11 @@ struct AutomaticSelectionTests {
       /usr/bin/git "$@"
       result=$?
       [ "$result" -eq 0 ] || exit "$result"
+      root=${0%/bin/git}
       for argument in "$@"; do
-        if [ "$argument" = archive ] && [ ! -e "$SELECTION_TEST_ROOT/discovery-ready" ]; then
-          touch "$SELECTION_TEST_ROOT/discovery-ready"
-          read -r resume < "$SELECTION_TEST_ROOT/resume-discovery"
+        if [ "$argument" = archive ] && [ ! -e "$root/discovery-ready" ]; then
+          touch "$root/discovery-ready"
+          read -r resume < "$root/resume-discovery"
         fi
       done
       """.utf8
@@ -142,7 +143,6 @@ struct AutomaticSelectionTests {
     child.arguments = [root.path, "automatic-add", kind]
     var environment = ProcessInfo.processInfo.environment
     environment["PATH"] = bin.path + ":" + (environment["PATH"] ?? "/usr/bin:/bin")
-    environment["SELECTION_TEST_ROOT"] = root.path
     child.environment = environment
     try child.run()
     return child

@@ -1,3 +1,4 @@
+import Crypto
 import Foundation
 
 package struct FileObjectIdentity: Codable, Hashable, Sendable {
@@ -34,6 +35,8 @@ struct DirectoryWriteLease: Equatable {
 /// Content and physical ownership are separate evidence. Descendant identities let
 /// terminal disposal resume after partial deletion without adopting new entries.
 struct FileSnapshot: Codable, Equatable, Sendable {
+  @TaskLocal static var captureLimits = LedgerLimits.standard
+
   let identity: FileObjectIdentity
   let digest: String
   let executable: Bool
@@ -54,13 +57,17 @@ struct FileSnapshot: Codable, Equatable, Sendable {
   }
 
   static func read(at url: URL) throws -> FileSnapshot? {
+    try measure(at: url).0
+  }
+
+  static func measure(at url: URL) throws -> (FileSnapshot?, CaptureSize) {
     var info = stat()
     if lstat(url.path, &info) != 0 {
-      if errno == ENOENT { return nil }
+      if errno == ENOENT { return (nil, .init()) }
       throw FileSystem.posixError(errno, at: url, otherwise: .unsafePath("cannot inspect target"))
     }
     let parent = try DirectoryHandle(at: url.deletingLastPathComponent().resolvingSymlinksInPath())
-    return try read(url.lastPathComponent, from: parent)
+    return try measure(url.lastPathComponent, from: parent)
   }
 
   struct Capture {
@@ -68,6 +75,7 @@ struct FileSnapshot: Codable, Equatable, Sendable {
     let contentHash: String
     let executableFlags: [String: Bool]
     let bytes: Data?
+    let size: CaptureSize
   }
 
   static func captureFile(at url: URL, maximumFileBytes: Int? = nil) throws -> Capture {
@@ -75,7 +83,8 @@ struct FileSnapshot: Codable, Equatable, Sendable {
     if lstat(url.path, &info) != 0 {
       if errno == ENOENT {
         return Capture(
-          snapshot: nil, contentHash: FileHash.hashRecords([]), executableFlags: [:], bytes: nil)
+          snapshot: nil, contentHash: FileHash.hashRecords([]), executableFlags: [:], bytes: nil,
+          size: .init())
       }
       throw FileSystem.posixError(errno, at: url, otherwise: .unsafePath("cannot inspect target"))
     }
@@ -115,12 +124,25 @@ struct FileSnapshot: Codable, Equatable, Sendable {
     return Capture(
       snapshot: value,
       contentHash: value?.isRegular == true ? value!.digest : FileHash.hashRecords(records),
-      executableFlags: flags, bytes: rootBytes)
+      executableFlags: flags, bytes: rootBytes, size: budget.size)
   }
 
-  static func read(_ name: String, from parent: DirectoryHandle) throws -> FileSnapshot? {
+  static func read(
+    _ name: String, from parent: DirectoryHandle, streaming identity: FileObjectIdentity? = nil,
+    streamingChildren: [String: FileObjectIdentity] = [:]
+  ) throws -> FileSnapshot? {
+    try measure(name, from: parent, streaming: identity, streamingChildren: streamingChildren).0
+  }
+
+  static func measure(
+    _ name: String, from parent: DirectoryHandle, streaming identity: FileObjectIdentity? = nil,
+    streamingChildren: [String: FileObjectIdentity] = [:]
+  ) throws -> (FileSnapshot?, CaptureSize) {
     var budget = CaptureBudget()
-    return try read(name, from: parent, relative: "", budget: &budget, collect: nil)
+    let snapshot = try read(
+      name, from: parent, relative: "", budget: &budget, streamingIdentity: identity,
+      streamingChildren: streamingChildren, collect: nil)
+    return (snapshot, budget.size)
   }
 
   static func capturePortableTree(
@@ -169,58 +191,78 @@ struct FileSnapshot: Codable, Equatable, Sendable {
     return (entries.sorted { $0.path.utf8.lexicographicallyPrecedes($1.path.utf8) }, objects)
   }
 
+  struct CaptureSize: Sendable {
+    var entries = 0
+    var bytes = 0
+    var depth = 0
+
+    func validate(limits: LedgerLimits = FileSnapshot.captureLimits) throws {
+      guard entries <= limits.entries, bytes <= limits.resourceBytes, depth < limits.depth / 4
+      else { throw CoreError.invalidState("transaction tree exceeds resource limits") }
+    }
+  }
+
   private struct CaptureBudget {
     let maximumFileBytes: Int?
     let limits: LedgerLimits
     let recursive: Bool
-    var entries = 0
-    var bytes = 0
+    var size = CaptureSize()
 
     init(
-      maximumFileBytes: Int? = nil, limits: LedgerLimits = .standard, recursive: Bool = true
+      maximumFileBytes: Int? = nil, limits: LedgerLimits = FileSnapshot.captureLimits,
+      recursive: Bool = true
     ) {
       self.maximumFileBytes = maximumFileBytes
       self.limits = limits
       self.recursive = recursive
     }
-    mutating func consume(_ name: String, info: stat, depth: Int) throws {
-      entries += 1
-      let size = info.st_mode & S_IFMT == S_IFREG ? info.st_size : 0
-      guard entries <= limits.entries, depth < limits.depth / 4,
-        size >= 0, size <= limits.resourceBytes - bytes,
-        name.utf8.count <= limits.resourceBytes - bytes - Int(size)
+    mutating func consume(_ name: String, info: stat, depth: Int, streaming: Bool) throws {
+      let bytes = !streaming && info.st_mode & S_IFMT == S_IFREG ? info.st_size : 0
+      guard bytes >= 0, bytes <= limits.resourceBytes - size.bytes,
+        name.utf8.count <= limits.resourceBytes - size.bytes - Int(bytes)
       else { throw CoreError.invalidState("transaction tree exceeds resource limits") }
       if let maximumFileBytes,
-        depth != 0 || info.st_mode & S_IFMT != S_IFREG || size > maximumFileBytes
+        depth != 0 || info.st_mode & S_IFMT != S_IFREG || bytes > maximumFileBytes
       {
         throw CoreError.invalidState("file exceeds the admitted byte limit")
       }
-      bytes += Int(size) + name.utf8.count
+      size.entries += 1
+      size.bytes += Int(bytes) + name.utf8.count
+      size.depth = max(size.depth, depth)
+      try size.validate(limits: limits)
     }
   }
 
   private static func read(
     _ name: String, from parent: DirectoryHandle, relative: String, budget: inout CaptureBudget,
+    streaming: Bool = false, streamingIdentity: FileObjectIdentity? = nil,
+    streamingChildren: [String: FileObjectIdentity] = [:],
     admit: ((String, stat) throws -> Void)? = nil,
     collect: ((String, mode_t, Data, Bool) throws -> Void)?
   ) throws -> FileSnapshot? {
     guard let before = try parent.info(name) else { return nil }
+    let streaming = streaming || streamingIdentity == FileObjectIdentity(before)
     try admit?(relative, before)
-    try budget.consume(name, info: before, depth: relative.split(separator: "/").count)
+    try budget.consume(
+      name, info: before,
+      depth: relative.utf8.filter { $0 == 47 }.count + (relative.isEmpty ? 0 : 1),
+      streaming: streaming)
     let children: [Member]?
     let payload: Data
+    var streamedDigest: String?
     switch before.st_mode & S_IFMT {
     case S_IFDIR:
       let directory = try parent.child(name, matching: before)
       var entries: [Member] = []
       let names =
         try budget.recursive
-        ? directory.names(maximumCount: budget.limits.entries - budget.entries) : []
+        ? directory.names(maximumCount: budget.limits.entries - budget.size.entries) : []
       for child in names {
         guard
           let value = try read(
             child, from: directory, relative: relative.isEmpty ? child : relative + "/" + child,
-            budget: &budget, admit: admit, collect: collect)
+            budget: &budget, streaming: streaming, streamingIdentity: streamingChildren[child],
+            admit: admit, collect: collect)
         else {
           throw CoreError.invalidState("entry changed while reading: \(child)")
         }
@@ -235,9 +277,24 @@ struct FileSnapshot: Codable, Equatable, Sendable {
         })
     case S_IFREG:
       children = nil
-      payload = try parent.read(
-        name, matching: before,
-        maximumBytes: budget.maximumFileBytes ?? budget.limits.resourceBytes)
+      if streaming {
+        guard let size = Int(exactly: before.st_size), size >= 0 else {
+          throw CoreError.invalidState("invalid transaction file size: " + name)
+        }
+        var hasher = SHA256()
+        let read = try parent.readChunks(name, matching: before, maximumBytes: size) {
+          hasher.update(bufferPointer: $0)
+        }
+        guard read == size else {
+          throw CoreError.invalidState("file size changed while reading: " + name)
+        }
+        streamedDigest = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        payload = Data()
+      } else {
+        payload = try parent.read(
+          name, matching: before,
+          maximumBytes: budget.maximumFileBytes ?? budget.limits.resourceBytes)
+      }
     case S_IFLNK:
       children = nil
       payload = try parent.readLinkData(name)
@@ -248,7 +305,8 @@ struct FileSnapshot: Codable, Equatable, Sendable {
     }
     try collect?(relative, before.st_mode & S_IFMT, payload, before.st_mode & 0o111 != 0)
     return FileSnapshot(
-      identity: FileObjectIdentity(before), digest: FileHash.sha256Hex(data: payload),
+      identity: FileObjectIdentity(before),
+      digest: streamedDigest ?? FileHash.sha256Hex(data: payload),
       executable: before.st_mode & S_IFMT == S_IFREG && before.st_mode & 0o111 != 0,
       mode: before.st_mode & 0o7777,
       children: children)
@@ -294,11 +352,16 @@ struct FileSnapshot: Codable, Equatable, Sendable {
   func containsRemaining(_ current: FileSnapshot) -> Bool {
     guard identity == current.identity else { return false }
     guard let children, let remaining = current.children else { return self == current }
+    guard permitsDisposalMode(current.mode) else { return false }
     let recorded = Dictionary(
       uniqueKeysWithValues: children.map { (Data($0.name.utf8), $0.snapshot) })
     return remaining.allSatisfy { member in
       recorded[Data(member.name.utf8)]?.containsRemaining(member.snapshot) == true
     }
+  }
+
+  func permitsDisposalMode(_ observed: mode_t) -> Bool {
+    observed == mode || observed == mode | S_IRWXU
   }
 }
 

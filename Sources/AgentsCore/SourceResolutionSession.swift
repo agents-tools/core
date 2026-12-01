@@ -22,6 +22,14 @@ package final class SourceResolutionSession {
   private var archiveTrees: [PrivateSourceRecovery.Reference: URL] = [:]
   private var commits: [SourceSnapshotID: String] = [:]
   private var catalogs: [String: SourceCatalog] = [:]
+  private var localRepositoryChecks: [URL: Bool] = [:]
+  private var localCatalogs: [String: LocalGitCatalog] = [:]
+  private var expandedGit: [SourceSnapshotID: [GitTreeArchive.Selection: SourceSnapshot.Lookup]] =
+    [:]
+  private var expandedPaths: [SourceSnapshotID: GitTreeArchive.Coverage] = [:]
+  private var expandedSubtrees: [SourceSnapshotID: Set<String>] = [:]
+  private var retainedPins: [RetentionReferences.Git: LedgerGitPin] = [:]
+  private var verifiedRetainedPins = Set<RetentionReferences.Git>()
   private var advertisements: [String: GitAcquisition.Advertisement] = [:]
   private var observedSelections: [SourceSnapshotID: Set<String>] = [:]
   private var exact: [SourceSnapshotID: SourceSnapshot] = [:]
@@ -90,6 +98,13 @@ package final class SourceResolutionSession {
     closed = true
     snapshots.removeAll()
     exact.removeAll()
+    expandedGit.removeAll()
+    localRepositoryChecks.removeAll()
+    expandedPaths.removeAll()
+    expandedSubtrees.removeAll()
+    retainedPins.removeAll()
+    verifiedRetainedPins.removeAll()
+    localCatalogs.removeAll()
     localTrees.removeAll()
     borrowed.removeAll()
     evidence.removeAll()
@@ -153,7 +168,9 @@ package final class SourceResolutionSession {
       return Set(selected).count == 1 ? [SourceRevision(revision: selected[0])] : []
     }
     if catalogs[id] == nil {
-      if let acquisition = cache.anonymousAcquisition(source),
+      if source.kind == .local, try isGitSource(source) {
+        catalogs[id] = try localCatalog(source, identity: id, spending: spending).catalog
+      } else if let acquisition = cache.anonymousAcquisition(source),
         let advertisement = try cache.attemptAnonymous({ try acquisition.discover() }),
         remoteResolves(requirements, in: advertisement.catalog)
       {
@@ -189,6 +206,17 @@ package final class SourceResolutionSession {
           catalog.references[expression] =
             GitAcquisition.reference(
               expression, in: advertisement.catalog)?.1
+        } else if let local = localCatalogs[id] {
+          if local.resolvesInAdvertisement(expression) {
+            catalog.references[expression] = try local.revision(expression)
+          } else {
+            catalog.references[expression] = try local.transportRevision(
+              expression, source: source.localURL(environment: store.environment),
+              workspace: workspace, spending: spending)
+          }
+          if let revision = catalog.references[expression] {
+            commits[.init(source: id, revision: revision)] = revision
+          }
         } else {
           catalog.references[expression] = try temporaryCache.catalogRevision(
             expression, source: source)
@@ -197,6 +225,14 @@ package final class SourceResolutionSession {
     }
     catalogs[id] = catalog
     let selected = try catalog.candidates(requirements: requirements, spending: spending)
+    if let local = localCatalogs[id] {
+      let unchecked = Set(
+        selected.map(\.revision).filter {
+          commits[.init(source: id, revision: $0)] != $0
+        })
+      try local.validateCommits(unchecked, in: workspace)
+      for revision in unchecked { commits[.init(source: id, revision: revision)] = revision }
+    }
     if let advertisement = advertisements[id] {
       for pin in selected {
         let availableTags = advertisement.catalog.tags.filter { $0.value == pin.revision }
@@ -302,49 +338,30 @@ package final class SourceResolutionSession {
         route: route, request: request, offline: offline)
     }
     let source = declaringSource(source)
+    let identity = try source.identity(environment: store.environment)
     var pin = pin
-    pin.revision = try commit(pin.revision, source: source)
-    let id = try source.identity(environment: store.environment)
-    let key = SourceSnapshotID(source: id, revision: pin.revision)
-    let base: SourceSnapshot
+    if !offline { pin.revision = try commit(pin.revision, source: source) }
+    let key = SourceSnapshotID(source: identity, revision: pin.revision)
+    let root: URL
     if let existing = exact[key] {
-      base = existing
+      root = existing.root
     } else {
-      var selected = source
-      selected.requirement = .revision(pin.revision)
-      selected.path = nil
-      func copy(_ tree: URL) throws -> SourceSnapshot {
-        let root = workspace.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.copyItem(at: tree, to: root)
-        return try SourceSnapshot(
-          snapshot: key, pin: pin, root: root,
-          localEnvironment: localEnvironment(for: source),
-          liveRoot: source.kind == .local && source.requirement == nil
-            ? source.localURL(environment: store.environment) : nil)
+      root = workspace.appendingPathComponent(UUID().uuidString, isDirectory: true)
+      try FileSystem.createDirectory(at: root)
+      let view = try SourceSnapshot(snapshot: key, pin: pin, root: root) {
+        [weak self] path, recursive, followsLinks, optional in
+        guard let self else { throw CoreError.invalidState("source session is closed") }
+        return try self.expandGit(
+          .init(path: path, recursive: recursive, followsLinks: followsLinks, optional: optional),
+          key: key, source: source, in: root, offline: offline)
       }
-      let available: SourceCache?
-      if try temporaryCache.catalogRevision(pin.revision, source: selected) == pin.revision {
-        available = temporaryCache
-      } else if try objectCache.catalogRevision(pin.revision, source: selected) == pin.revision {
-        available = objectCache
-      } else {
-        available = nil
-      }
-      if let available {
-        base = try available.withSnapshot(
-          sourceID: id,
-          source: LockedSource(
-            kind: selected.kind, url: selected.kind == .git ? selected.gitURL : nil,
-            requirement: selected.requirement), revision: pin.revision, copy)
-      } else {
-        base = try cache.withResolvedSnapshot(selected, cacheSource: false) { resolved, tree in
-          guard resolved.revision == pin.revision else {
-            throw CoreError.invalidState("resolved snapshot differs from its commit pin")
-          }
-          return try copy(tree)
-        }
-      }
-      if let refs = observedSelections[key], let advertisement = advertisements[id],
+      exact[key] = view
+      register(
+        view,
+        source: LockedSource(
+          kind: source.kind, url: source.kind == .git ? source.gitURL : nil,
+          requirement: .revision(pin.revision)))
+      if let refs = observedSelections[key], let advertisement = advertisements[identity],
         let acquisition = cache.anonymousAcquisition(source),
         let pack = try acquisition.exact(pin.revision, offline: true)
       {
@@ -352,20 +369,243 @@ package final class SourceResolutionSession {
           acquisition.note(ref, pack: pack, observedAt: advertisement.time)
         }
       }
-      exact[key] = base
-      register(
-        base,
-        source: LockedSource(
-          kind: source.kind,
-          url: source.kind == .git ? source.gitURL : nil, requirement: .revision(pin.revision)))
-      try Task.checkCancellation()
     }
     return try SourceSnapshot(
-      snapshot: key, pin: pin, root: base.root,
-      discoveryPath: source.path ?? ".",
+      snapshot: key, pin: pin, root: root, discoveryPath: source.path ?? ".",
       localEnvironment: localEnvironment(for: source),
       liveRoot: source.kind == .local && source.requirement == nil
-        ? source.localURL(environment: store.environment) : nil)
+        ? source.localURL(environment: store.environment) : nil,
+      expand: exact[key]?.expand)
+  }
+
+  package func borrowedGitTree(_ pin: LedgerGitPin) throws -> URL? {
+    let key = SourceSnapshotID(source: pin.key.source, revision: pin.key.revision)
+    guard let view = exact[key] else { return nil }
+    for request in pin.selection {
+      _ = try view.resource(
+        request.path, recursive: request.recursive, followsLinks: request.followsLinks)
+    }
+    return view.root
+  }
+
+  package func preservingRetainedGit(in ledger: ResolvedLedger, roots: [String: URL]) throws {
+    retainedPins = try LedgerGitPin.collect(ledger, roots: roots)
+  }
+
+  /// One exact archive selection serves all requested resources of a locked pin.
+  package func lockedGitTree(
+    _ pin: LedgerGitPin, offline: Bool, historical: Bool = false
+  ) throws -> URL {
+    try lockedGitTree(
+      pin, selections: pin.selection, uncoveredSupport: pin.uncoveredSupportPaths(),
+      offline: offline, historical: historical)
+  }
+
+  /// A retained pin can prove historical support through another selected resource's hash.
+  package func verifyRetainedGitTree(_ pin: LedgerGitPin, in root: URL, offline: Bool) throws {
+    let uncovered = try pin.uncoveredSupportPaths()
+    let selections = pin.selection.filter {
+      !$0.recursive && uncovered.contains(Data($0.path.utf8))
+    }
+    let canonical =
+      try selections.isEmpty
+      ? nil
+      : lockedGitTree(pin, selections: selections, uncoveredSupport: uncovered, offline: offline)
+    for resource in pin.resources.values.sorted(by: { $0.path < $1.path }) {
+      try pin.verify(
+        resource, in: root, authenticatingSupportFrom: canonical, uncoveredSupport: uncovered)
+    }
+  }
+
+  private func lockedGitTree(
+    _ pin: LedgerGitPin, selections: [GitTreeArchive.Selection], uncoveredSupport: Set<Data>,
+    offline: Bool, historical: Bool = false
+  ) throws -> URL {
+    try requireOpen()
+    let root = workspace.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    func take(_ tree: URL) throws -> URL {
+      try FileManager.default.moveItem(at: tree, to: root)
+      return root
+    }
+    do {
+      return try cache.withGitSelection(
+        pin.source, revision: pin.key.revision, selections: selections, offline: true,
+        historical: historical, uncoveredSupport: uncoveredSupport, take)
+    } catch CoreError.notFound where !offline {
+      return try objectCache.withGitSelection(
+        declaringSource(pin.source), revision: pin.key.revision, selections: selections,
+        offline: false, historical: historical, uncoveredSupport: uncoveredSupport, take)
+    } catch CoreError.notFound where pin.firstSupportFile != nil {
+      throw CoreError.invalidState(
+        "unverifiable locked Git support at \(pin.key.source) \(pin.key.revision)/\(pin.firstSupportFile!)"
+      )
+    }
+  }
+
+  private func expandGit(
+    _ selection: GitTreeArchive.Selection, key: SourceSnapshotID, source: SourceDeclaration,
+    in root: URL, offline: Bool
+  ) throws -> SourceSnapshot.Lookup {
+    try requireOpen()
+    let exactPin = RetentionReferences.Git(source: key.source, revision: key.revision)
+    if let prior = retainedPins[exactPin], !verifiedRetainedPins.contains(exactPin) {
+      if let existing = try cache.existingPinnedTree(sourceID: key.source, revision: key.revision) {
+        try verifyRetainedGitTree(prior, in: existing, offline: offline)
+      }
+      verifiedRetainedPins.insert(exactPin)
+    }
+    if let lookup = expandedGit[key]?[selection] { return lookup }
+    if expandedSubtrees[key, default: []].contains(where: {
+      $0 == "." || selection.path.utf8.elementsEqual($0.utf8)
+        || selection.path.utf8.starts(with: ($0 + "/").utf8)
+    }),
+      let lookup = try Self.coveredAvailability(
+        selection, in: root, coverage: expandedPaths[key, default: .init()])
+    {
+      return lookup
+    }
+    // The two disposable caches may already own the exact objects behind a frozen selection.
+    let available: SourceCache
+    if try temporaryCache.catalogRevision(key.revision, source: source) == key.revision {
+      available = temporaryCache
+    } else if try objectCache.catalogRevision(key.revision, source: source) == key.revision {
+      available = objectCache
+    } else {
+      available = cache
+    }
+    var coverage = GitTreeArchive.Coverage()
+    try available.withGitSelection(
+      source, revision: key.revision, selections: [selection], offline: true,
+      observingCoverage: { coverage = $0 },
+      { tree in
+        let source = try DirectoryHandle(at: tree)
+        let destination = try DirectoryHandle(at: root)
+        try Self.mergeGitTree(source, into: destination, adding: false)
+        try Self.mergeGitTree(source, into: destination, adding: true)
+        // Recursive extraction checks nested links under either policy. Only a plain
+        // directory path can stand as coverage for future requests.
+        if selection.recursive,
+          try Self.coveredAvailability(selection, in: tree, coverage: coverage, directoryOnly: true)
+            == .available
+        {
+          expandedSubtrees[key, default: []].insert(selection.path)
+        }
+      }
+    )
+    expandedPaths[key, default: .init()].entries.formUnion(coverage.entries)
+    expandedPaths[key, default: .init()].links.formUnion(coverage.links)
+    expandedPaths[key, default: .init()].gitlinks.formUnion(coverage.gitlinks)
+    expandedPaths[key, default: .init()].omittedDirectories.formUnion(coverage.omittedDirectories)
+    let lookup =
+      selection.optional ? coverage.optionalSelections[selection] ?? .spellingMiss : .available
+    expandedGit[key, default: [:]][selection] = lookup
+    return lookup
+  }
+
+  /// A nil result requires an exact tree walk.
+  private static func coveredAvailability(
+    _ selection: GitTreeArchive.Selection, in root: URL, coverage: GitTreeArchive.Coverage,
+    directoryOnly: Bool = false
+  ) throws -> SourceSnapshot.Lookup? {
+    var parent = try DirectoryHandle(at: root)
+    var components = selection.path.utf8.split(separator: 47)[...]
+    var path = Data()
+    while let part = components.popFirst() {
+      if part.elementsEqual(".".utf8) { continue }
+      let name = String(decoding: part, as: UTF8.self)
+      if !path.isEmpty { path.append(47) }
+      path.append(contentsOf: part)
+      let exact = coverage.entries.contains(path)
+      let info = try exact ? parent.info(name) : nil
+      if coverage.links.contains(path) || (info?.st_mode ?? 0) & S_IFMT == S_IFLNK {
+        if !selection.followsLinks {
+          throw CoreError.unsafePath(
+            "Git input is a link: " + String(decoding: path, as: UTF8.self))
+        }
+        // A dangling link and a missing ordinary suffix have different admission rules.
+        return nil
+      }
+      guard let info else {
+        // A scoped request can materialize a directory omitted from a recursive archive.
+        if components.isEmpty, selection.optional, !directoryOnly,
+          !coverage.omittedDirectories.contains(path)
+        {
+          return .spellingMiss
+        }
+        return nil
+      }
+      if coverage.gitlinks.contains(path) {
+        // Tar represents gitlinks as directories. The committed entry is not traversable.
+        return components.isEmpty && !directoryOnly ? .available : nil
+      }
+      let kind = info.st_mode & S_IFMT
+      if components.isEmpty { return !directoryOnly || kind == S_IFDIR ? .available : nil }
+      guard kind == S_IFDIR else { return nil }
+      parent = try parent.child(name, matching: info)
+    }
+    return .available
+  }
+
+  private static func mergeGitTree(
+    _ source: DirectoryHandle, into destination: DirectoryHandle, adding: Bool
+  ) throws {
+    var names = Set(try destination.names().map { Data($0.utf8) })
+    for name in try source.names() {
+      guard let incoming = try source.info(name) else {
+        throw CoreError.invalidState("archive entry disappeared: " + name)
+      }
+      if let current = try destination.info(name) {
+        guard names.contains(Data(name.utf8)),
+          current.st_mode & S_IFMT == incoming.st_mode & S_IFMT
+        else { throw CoreError.invalidState("conflicting archive entry: " + name) }
+        if incoming.st_mode & S_IFMT == S_IFDIR {
+          try mergeGitTree(
+            source.child(name, matching: incoming),
+            into: destination.child(name, matching: current),
+            adding: adding)
+        } else if !adding {
+          guard let a = try FileSnapshot.read(name, from: source),
+            let b = try FileSnapshot.read(name, from: destination),
+            a.digest == b.digest, a.executable == b.executable
+          else { throw CoreError.invalidState("conflicting archive bytes: " + name) }
+        }
+      } else if adding {
+        try destination.copy(name, from: source, named: name, durable: false) { _ in
+          try Task.checkCancellation()
+        }
+        names.insert(Data(name.utf8))
+      }
+    }
+  }
+
+  private func localCatalog(
+    _ source: SourceDeclaration, identity: String, spending: (Int) throws -> Void = { _ in }
+  ) throws -> LocalGitCatalog {
+    if let captured = localCatalogs[identity] { return captured }
+    let captured = try LocalGitCatalog(
+      source: source.localURL(environment: store.environment), workspace: workspace,
+      spending: spending)
+    localCatalogs[identity] = captured
+    return captured
+  }
+
+  func inspectLocalRevision(_ source: SourceDeclaration) throws -> SourceRevision {
+    if let pin = try candidates(for: source, requirements: [source.requirement]).first {
+      return pin
+    }
+    let local = try localCatalog(source, identity: source.identity(environment: store.environment))
+    let ref = try SourceReference(
+      requirement: source.requirement, tags: Array(local.catalog.tags.keys))
+    let arguments = ["rev-parse", "--verify", "--end-of-options", ref.name + "^{commit}"]
+    let output = try ProcessRunner.isolatedGit(arguments, in: local.repository)
+    // Alternate objects may explain a missing ref, but cannot extend the advertisement.
+    guard output.exitCode != 0 else {
+      throw CoreError.notFound("source reference is not advertised: " + ref.name)
+    }
+    throw GitError(
+      operation: .resolveRevision(revision: ref.name), source: source.location,
+      stderr: output.stderr, command: ["git"] + arguments, exitCode: output.exitCode,
+      replacingPaths: [local.repository, workspace])
   }
 
   private func commit(_ object: String, source: SourceDeclaration) throws -> String {
@@ -384,6 +624,12 @@ package final class SourceResolutionSession {
       resolved = pack.revision
     } else if let cached = try cache.catalogRevision(object, source: source) {
       resolved = cached
+    } else if source.kind == .local, try isGitSource(source) {
+      let local = try localCatalog(source, identity: key.source)
+      guard let admitted = try local.admittedCommit(object) else {
+        throw CoreError.notFound("Git object is outside the advertised closure: " + object)
+      }
+      resolved = admitted
     } else if let frozen = try temporaryCache.catalogRevision(object, source: source) {
       resolved = frozen
     } else {
@@ -591,16 +837,10 @@ package final class SourceResolutionSession {
     guard source.kind == .local else { return source.kind == .git }
     let local = source.localURL(environment: store.environment)
     if BundleSourceLocation.container(of: local, in: store) != nil { return false }
-    // Validate this directory's metadata, including worktree gitfiles, without ancestor discovery.
-    for path in [".git", "."] {
-      if (try? ProcessRunner.git(
-        ["--no-optional-locks", "-C", local.path, "rev-parse", "--resolve-git-dir", path],
-        operation: .findRepositoryRoot, source: source.location)) != nil
-      {
-        return true
-      }
-    }
-    return false
+    if let checked = localRepositoryChecks[local] { return checked }
+    let checked = try SourceCache.isLocalRepository(local)
+    localRepositoryChecks[local] = checked
+    return checked
   }
 
   private func localEnvironment(for source: SourceDeclaration) -> SourceEnvironment? {
@@ -637,6 +877,15 @@ package final class SourceResolutionSession {
     if let snapshot = snapshots.first(where: { $0.identity == identity && $0.source == effective })
     {
       return try body(snapshot.pin, snapshot.root)
+    }
+    if source.kind == .local, try isGitSource(source) {
+      guard let first = try candidates(for: source, requirements: [source.requirement]).first else {
+        throw CoreError.notFound("Git source has no matching revision: " + source.location)
+      }
+      let view = try snapshot(source, at: first)
+      _ = try view.directory()
+      snapshots.append(.init(identity: identity, source: effective, pin: first, root: view.root))
+      return try body(first, view.root)
     }
     let snapshot = try cache.withResolvedSnapshot(source, cacheSource: mode == .persistentCache) {
       pin, tree in

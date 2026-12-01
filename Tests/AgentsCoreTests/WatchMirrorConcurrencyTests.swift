@@ -64,16 +64,35 @@ struct WatchMirrorConcurrencyTests {
     #expect(!exists(fixture.store.cacheDirectory))
     try FileManager.default.removeItem(at: listingResult)
 
-    let template = fixture.root.appendingPathComponent("template")
-    let pause = try GitTransactionPause(
-      root: fixture.root, hooks: template.appendingPathComponent("hooks"),
-      condition: "[ \"${ref#refs/heads/}\" != \"$ref\" ]")
-    defer { pause.terminate() }
+    let ready = try ProcessSignal(at: fixture.root.appendingPathComponent("archive-ready"))
+    let release = try ProcessSignal(at: fixture.root.appendingPathComponent("archive-release"))
+    let bin = fixture.root.appendingPathComponent("bin")
+    try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: false)
+    let git = bin.appendingPathComponent("git")
+    try Data(
+      """
+      #!/bin/sh
+      /usr/bin/git "$@" || exit "$?"
+      root=${0%/bin/git}
+      for argument in "$@"; do
+        if [ "$argument" = archive ] && [ ! -e "$root/archive-paused" ]; then
+          touch "$root/archive-paused"
+          printf '%s\\n' ready > "$root/archive-ready"
+          read -r released < "$root/archive-release"
+        fi
+      done
+      """.utf8
+    ).write(to: git)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: git.path)
+    let path = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin"
     let listing = try stateTestProcess(
       root: fixture.root, arguments: ["instruction-list", ""],
-      environment: ["GIT_TEMPLATE_DIR": template.path])
-    defer { terminateProcess(listing) }
-    try pause.wait()
+      environment: ["PATH": bin.path + ":" + path])
+    defer {
+      try? release.send("release")
+      terminateProcess(listing)
+    }
+    #expect(try ready.receive() == "ready")
     #expect(listing.isRunning)
     #expect(!exists(listingResult))
     #expect(!exists(fixture.store.directory))
@@ -90,7 +109,8 @@ struct WatchMirrorConcurrencyTests {
     #expect(try gitLocks(fixture).isEmpty)
     let published = try FileHash.folderHash(fixture.store.directory)
 
-    try finishProcesses([listing], root: fixture.root, resuming: pause)
+    try release.send("release")
+    try finishProcesses([listing], root: fixture.root)
     #expect(try String(contentsOf: listingResult, encoding: .utf8) == "rule")
     #expect(try FileHash.folderHash(fixture.store.directory) == published)
     #expect(try fixture.store.loadWatch().sources[fixture.id]?.seen == .revision(fixture.head()))

@@ -94,11 +94,12 @@ enum Discovery {
   }
 
   static func discover(
-    in base: URL, subpath: String? = nil, options: DiscoveryOptions = DiscoveryOptions()
+    in base: URL, subpath: String? = nil, options: DiscoveryOptions = DiscoveryOptions(),
+    snapshot: SourceSnapshot? = nil
   ) throws -> [Skill] {
     let searchRoot =
       try subpath.map { try PathSafety.resolvedChild(base: base, subpath: $0) } ?? base
-    let plugins = try pluginSkills(base: searchRoot)
+    let plugins = try pluginSkills(base: searchRoot, snapshot: snapshot)
     let projectInstalledSkillNames = projectInstalledAgentSkillNames(base: searchRoot)
     var skills: [Skill] = []
     var seen = Set<String>()
@@ -301,7 +302,7 @@ enum Discovery {
     (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
   }
 
-  private static func pluginSkills(base: URL) throws
+  private static func pluginSkills(base: URL, snapshot: SourceSnapshot?) throws
     -> (directories: [URL], groups: [String: String])
   {
     var directories: [URL] = []
@@ -310,7 +311,20 @@ enum Discovery {
     let maximumManifestBytes = 16 * 1024 * 1024
 
     func metadataBytes(_ path: String) throws -> Data? {
-      let file = base.appendingPathComponent(path).resolvingSymlinksInPath()
+      let candidate = base.appendingPathComponent(path)
+      let source: URL
+      if let snapshot {
+        // Discovery already expanded this subtree. Only an on-disk entry can supply metadata.
+        var info = stat()
+        if lstat(candidate.path, &info) != 0, errno == ENOENT || errno == ENOTDIR {
+          return nil
+        }
+        source = try snapshot.discoveryResource(path, recursive: false, optional: true)
+        guard FileManager.default.fileExists(atPath: source.path) else { return nil }
+      } else {
+        source = candidate
+      }
+      let file = source.resolvingSymlinksInPath()
       guard !isDirectory(file) else { return nil }
       let input = try TargetPrecondition.readingFile(file, maximumFileBytes: maximumManifestBytes)
       return input.bytes

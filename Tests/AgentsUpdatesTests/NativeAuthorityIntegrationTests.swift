@@ -290,6 +290,9 @@ struct NativeAuthorityIntegrationTests {
     var original = try Data(contentsOf: f.store.resolvedURL)
     original.append(Data("\n  \n".utf8))
     try original.write(to: f.store.resolvedURL)
+    let inode =
+      try FileManager.default.attributesOfItem(atPath: f.store.resolvedURL.path)[
+        .systemFileNumber] as? NSNumber
     let inspection = try UpdateOperations.inspect(environment: f.environment)
     let target = try #require(inspection.deployments.first?.location)
     let output = try Data(contentsOf: target)
@@ -297,19 +300,26 @@ struct NativeAuthorityIntegrationTests {
     _ = try UpdateOperations.restore(environment: f.environment)
     #expect(try Data(contentsOf: target) == output)
     #expect(try Data(contentsOf: f.store.resolvedURL) == original)
+    #expect(
+      try FileManager.default.attributesOfItem(atPath: f.store.resolvedURL.path)[.systemFileNumber]
+        as? NSNumber == inode)
   }
 
   @Test func generatedPrivatePluginUsesProductionBindingsAndRetainsFrozenTree() throws {
     let f = try UpdateFixture()
     let source = f.root.appendingPathComponent("bundle")
+    // Replay stores this executable directly under its workspace despite the authored depth.
+    let depth = FileManager.default.temporaryDirectory.pathComponents.count + 2
+    let executable = Array(repeating: "bin", count: depth).joined(separator: "/") + "/server"
+    let program = source.appendingPathComponent(executable)
     try f.write(
-      #"{"name":"upstream","mcpServers":{"native":{"command":"${CLAUDE_PLUGIN_ROOT}/bin/server","env":{"TOKEN":"source-private-canary"}}}}"#,
+      #"{"name":"upstream","mcpServers":{"native":{"command":"${CLAUDE_PLUGIN_ROOT}/\#(executable)","env":{"TOKEN":"source-private-canary"}}}}"#,
       to: source.appendingPathComponent(".claude-plugin/plugin.json"))
     try f.write(
       "#!/bin/sh\n# fixture source; never executed\n",
-      to: source.appendingPathComponent("bin/server"))
+      to: program)
     try FileManager.default.setAttributes(
-      [.posixPermissions: 0o755], ofItemAtPath: source.appendingPathComponent("bin/server").path)
+      [.posixPermissions: 0o755], ofItemAtPath: program.path)
     try f.store.save(
       declaration: Declaration(components: [
         .plugin(
@@ -330,6 +340,10 @@ struct NativeAuthorityIntegrationTests {
       environment: f.environment,
       bindingProvider: Bindings(value: "actual-generated-private-canary")
     ) { try $0.apply(ifUnchangedFrom: preview.displayedFingerprint) }
+    #expect(
+      try f.store.readLedger().resources.values.contains {
+        $0.kind == .embedded && $0.support.isEmpty && $0.path.hasSuffix(executable)
+      })
     let snapshot = try UpdateOperations.inspect(environment: f.environment)
     #expect(snapshot.deployments.allSatisfy { $0.status == .current })
     let plugin = try #require(snapshot.components.first { $0.kind == .plugin })

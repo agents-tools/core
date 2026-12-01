@@ -5,6 +5,31 @@ import Foundation
 struct TransactionPaths {
   let store: StateStore
 
+  static func isMaterializedPin(_ path: String) -> Bool {
+    let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+    guard parts.count == 5, parts[0] == "state", parts[1] == "cache", parts[2] == "materialized",
+      SourceCache.isObjectID(String(parts[4]))
+    else { return false }
+    let key = parts[3].utf8
+    guard (66...125).contains(key.count), key.dropLast(64).last == 45 else { return false }
+    let prefix = key.dropLast(65)
+    return prefix.first != 45 && prefix.first != 46
+      && prefix.allSatisfy {
+        (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 46 || $0 == 95
+      }
+      && key.suffix(64).allSatisfy { (97...102).contains($0) || (48...57).contains($0) }
+  }
+
+  func pinParent(_ path: String) throws -> DirectoryHandle? {
+    let coordinates = try components(path)
+    guard Self.isMaterializedPin(path) else {
+      throw CoreError.unsafePath("invalid materialized pin destination")
+    }
+    var parent = try store.openDirectoryIfPresent()
+    for part in coordinates.descendants.dropLast() { parent = try parent?.directory(part) }
+    return parent
+  }
+
   func path(
     for destination: URL, skillInitialization: SkillInitializationTarget? = nil,
     installation: SkillInstallationTarget? = nil

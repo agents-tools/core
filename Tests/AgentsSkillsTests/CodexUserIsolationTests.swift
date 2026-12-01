@@ -63,8 +63,10 @@ struct CodexUserIsolationTests {
     }
   }
 
-  @Test(arguments: [false, true])
-  func instructionOnlyRestoreOrUpdatePreservesLegacySkillOwnership(_ restore: Bool) throws {
+  @Test(arguments: [false, true], [false, true])
+  func instructionOnlyRestoreOrUpdatePreservesLegacySkillOwnership(
+    _ restore: Bool, _ withLiveEdit: Bool
+  ) throws {
     let fixture = try SkillFixture()
     try fixture.skill("demo", body: "managed")
     let instructions = fixture.repo.appendingPathComponent("instructions")
@@ -77,6 +79,7 @@ struct CodexUserIsolationTests {
       InstructionAddOptions(
         source: fixture.repo.path, names: ["rules"], agents: [.codex], scope: .user,
         environment: fixture.environment))
+    let edit = try withLiveEdit ? installLiveRootSkill(fixture) : nil
     let instructionTarget = fixture.environment.homeDirectory.appendingPathComponent(
       ".codex/AGENTS.md")
     try FileManager.default.removeItem(at: instructionTarget)
@@ -93,14 +96,30 @@ struct CodexUserIsolationTests {
     }
     let ledger = try fixture.store(.user).loadLedger()
     #expect(
-      ledger.deployments.first { $0.route == "agents/skill@1" }?.target.root == "skills-codex")
+      ledger.deployments.first { $0.route == "agents/skill@1" && $0.target.path == "demo" }?
+        .target.root == "skills-codex")
     #expect(try String(contentsOf: instructionTarget, encoding: .utf8).contains("Restored rules"))
     #expect(try fixture.body(sharedSkill).contains("managed"))
-    try SkillOperations.remove(
-      skillNames: ["demo"], scope: .user, agents: [.codex], environment: fixture.environment)
-
     #expect(try fixture.body(privateSkill) == "unmanaged private")
-    #expect(!FileManager.default.fileExists(atPath: sharedSkill.path))
+    if let edit {
+      let live = try #require(
+        ledger.components.values.first { $0.kind == "skills" && $0.name == "live" })
+      let resource = try #require(live.resources.first.flatMap { ledger.resources[$0] })
+      #expect(resource.kind == .liveEdit && resource.path == ".")
+      #expect(
+        ledger.deployments.contains {
+          $0.route == "agents/skill@1" && $0.target.root == "skills-codex-private"
+            && $0.target.path == "live"
+        })
+      try edit.target.validate()
+      #expect(
+        try Data(contentsOf: edit.target.url.appendingPathComponent("SKILL.md")) == edit.bytes)
+    } else {
+      try SkillOperations.remove(
+        skillNames: ["demo"], scope: .user, agents: [.codex], environment: fixture.environment)
+      #expect(try fixture.body(privateSkill) == "unmanaged private")
+      #expect(!FileManager.default.fileExists(atPath: sharedSkill.path))
+    }
   }
 
   @Test func migrationKeepsCursorOwnedSharedLeafAndWarnsOnlyAboutUnmanagedLinks() throws {
@@ -161,6 +180,23 @@ struct CodexUserIsolationTests {
       ).map(\.name) == ["demo"])
   }
 
+  private func installLiveRootSkill(_ fixture: SkillFixture) throws
+    -> (target: TargetPrecondition, bytes: Data)
+  {
+    let liveRoot = fixture.root.appendingPathComponent("live-root")
+    try FileManager.default.createDirectory(at: liveRoot, withIntermediateDirectories: false)
+    let liveFile = liveRoot.appendingPathComponent("SKILL.md")
+    let original = Data("---\nname: live\ndescription: Live skill\n---\n\n# Live\n".utf8)
+    try original.write(to: liveFile)
+    _ = try SkillOperations.add(
+      AddOptions(
+        source: liveRoot.path, agents: [.codex], scope: .user, mode: .edit, all: true,
+        environment: fixture.environment))
+    let edited = original + Data("\nEdited at the source\n".utf8)
+    try edited.write(to: liveFile)
+    return (try TargetPrecondition(fixture.target("live", scope: .user)), edited)
+  }
+
   private func seedLegacy(_ fixture: SkillFixture) throws -> (URL, URL) {
     let privateSkill = fixture.target("demo", scope: .user)
     let sharedSkill = fixture.environment.homeDirectory.appendingPathComponent(
@@ -175,7 +211,9 @@ struct CodexUserIsolationTests {
     let store = fixture.store(.user)
     var ledger = try store.loadLedger()
     let index = try #require(
-      ledger.deployments.firstIndex { $0.route == "agents/skill@1" && $0.recipients == [.codex] })
+      ledger.deployments.firstIndex {
+        $0.route == "agents/skill@1" && $0.recipients == [.codex] && $0.target.path == "demo"
+      })
     ledger.deployments[index].target.root = "skills-codex"
     try ResolvedLedgerCodec.encode(ledger, limits: .standard).write(to: store.resolvedURL)
     return (privateSkill, sharedSkill)

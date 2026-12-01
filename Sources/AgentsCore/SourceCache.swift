@@ -21,8 +21,8 @@ package struct SourceRevision: Equatable, Sendable {
 package struct SourceCache {
   package let store: StateStore
 
-  private let sourcePolicy: EffectiveSourcePolicy
-  private let requireRecordedTransport: Bool
+  let sourcePolicy: EffectiveSourcePolicy
+  let requireRecordedTransport: Bool
   private let checkpoint: (String) throws -> Void
   private let acquisitions: GitAcquisitionCaptures?
 
@@ -123,57 +123,11 @@ package struct SourceCache {
     {
       return try body(tree, true)
     }
-    let location = declared.location
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(
-      "agents-snapshot-" + UUID().uuidString)
-    try FileSystem.createDirectory(at: root)
-    defer { try? FileManager.default.removeItem(at: root) }
-    func export(_ repository: URL, lock: Int32?) throws -> URL? {
-      let arguments = [
-        "--no-optional-locks", "rev-parse", "--quiet", "--verify", revision + "^{commit}",
-      ]
-      do {
-        let result =
-          try lockedPaths == nil
-          ? ProcessRunner.git(
-            Self.gitOptions + ["-C", repository.path] + arguments,
-            operation: .resolveRevision(revision: revision), source: location,
-            inheritingLock: lock, offline: true)
-          : ProcessRunner.isolatedGit(arguments, in: repository, inheritingLock: lock)
-        guard result.exitCode == 0,
-          result.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == revision
-        else {
-          return nil
-        }
-      } catch let error as GitError where error.exitCode == 1 && error.stderr.isEmpty {
-        return nil
-      }
-      return try extract(
-        revision: revision, mirror: repository, source: location, root: root, lock: lock,
-        offline: true, lockedPaths: lockedPaths)
-    }
-    if let tree = try withExistingMirror(
-      sourceID: sourceID,
-      { mirror, lock in
-        try export(mirror, lock: lock)
-      }) ?? nil
-    {
-      return try body(tree, false)
-    }
-    if source.kind == .local {
-      let repository = URL(fileURLWithPath: location)
-      if FileManager.default.fileExists(atPath: repository.appendingPathComponent(".git").path),
-        let tree = try export(repository, lock: nil)
-      {
-        return try body(tree, false)
-      }
-    }
-    if let acquisition = anonymousAcquisition(declared),
-      let pack = try acquisition.exact(revision, offline: true)
-    {
-      return try withAnonymousTree(acquisition, pack: pack) { try body($0, false) }
-    }
-    throw CoreError.notFound("cached Git commit \(revision) for \(sourceID)")
+    return try withGitSelection(
+      declared, revision: revision,
+      selections: (lockedPaths ?? ["."]).map { .init(path: $0) },
+      offline: true
+    ) { try body($0, false) }
   }
 
   package func artifactURL(digest: String) throws -> URL {
@@ -250,7 +204,7 @@ package struct SourceCache {
           ],
           operation: .resolveRevision(revision: expression), source: source.location,
           lock: descriptor)
-      } catch let error as GitError where error.exitCode == 1 && error.stderr.isEmpty {
+      } catch let error as GitError where error.exitCode == 1 {
         return nil
       }
     } ?? nil
@@ -315,49 +269,61 @@ package struct SourceCache {
   func retainWatchRevision(sourceID: String, source: String, revision: String) throws {
     let url = mirrorURL(sourceID: sourceID)
     try withMirrorLock(at: url) { descriptor in
-      try beginWatchReferenceUpdate()
-      let mirror = try DirectoryHandle(at: url)
-      let objects = try mirror.child("objects")
-      if try objects.info("info") != nil {
-        let info = try objects.child("info")
-        if try info.info("alternates") != nil, try !info.read("alternates").isEmpty {
-          throw CoreError.invalidState("watch requires self-contained mirror objects")
+      try retainWatchRevisions([revision], at: url, source: source, descriptor: descriptor)
+    }
+  }
+
+  private func retainWatchRevisions(
+    _ revisions: [String], at url: URL, source: String, descriptor: Int32
+  ) throws {
+    try beginWatchReferenceUpdate()
+    let mirror = try DirectoryHandle(at: url)
+    let objects = try mirror.child("objects")
+    if try objects.info("info") != nil {
+      let info = try objects.child("info")
+      if try info.info("alternates") != nil, try !info.read("alternates").isEmpty {
+        throw CoreError.invalidState("watch requires self-contained mirror objects")
+      }
+    }
+    // Explicit barriers cover pre-existing objects as well as newly fetched objects.
+    func syncObjects(_ directory: DirectoryHandle) throws {
+      for name in try directory.names() {
+        if try (directory.info(name)?.st_mode ?? 0) & 0o170000 == 0o040000 {
+          try syncObjects(directory.child(name))
+        } else {
+          try directory.syncFile(name)
         }
       }
-      // Explicit barriers cover pre-existing objects as well as newly fetched objects.
-      func syncObjects(_ directory: DirectoryHandle) throws {
-        for name in try directory.names() {
-          if try (directory.info(name)?.st_mode ?? 0) & 0o170000 == 0o040000 {
-            try syncObjects(directory.child(name))
-          } else {
-            try directory.syncFile(name)
-          }
-        }
-        try directory.sync()
-      }
-      try syncObjects(objects)
-      try checkpoint("watch.objects.synced")
-      let refs = try mirror.child("refs")
-      if try refs.info("agents-watch") == nil { try refs.makeDirectory("agents-watch") }
-      let retained = try refs.child("agents-watch")
+      try directory.sync()
+    }
+    try syncObjects(objects)
+    try checkpoint("watch.objects.synced")
+    let refs = try mirror.child("refs")
+    if try refs.info("agents-watch") == nil { try refs.makeDirectory("agents-watch") }
+    let retained = try refs.child("agents-watch")
+    for (index, revision) in revisions.enumerated() {
       _ = try git(
         url, ["update-ref", "--no-deref", "refs/agents-watch/" + revision, revision],
         operation: .updateReference, source: source, lock: descriptor)
-      try checkpoint("watch.ref.updated")
-      // Updating an already packed ref to the same commit can leave it packed.
-      if try retained.info(revision) != nil { try retained.syncFile(revision) }
-      if try mirror.info("packed-refs") != nil { try mirror.syncFile("packed-refs") }
-      try retained.sync()
-      try checkpoint("watch.ref.synced")
-      try refs.sync()
-      try mirror.syncFile("config")
-      try mirror.syncFile("HEAD")
-      let mirrors = try DirectoryHandle(at: url.deletingLastPathComponent())
-      try mirrors.sync()
-      try DirectoryHandle(at: store.cacheDirectory).sync()
-      try store.openDirectoryIfPresent()?.sync()
-      try checkpoint("watch.mirror.synced")
+      try checkpoint(revisions.count == 1 ? "watch.ref.updated" : "watch.ref.\(index).updated")
     }
+    // Updating an already packed ref to the same commit can leave it packed.
+    for revision in revisions where try retained.info(revision) != nil {
+      try retained.syncFile(revision)
+    }
+    if try mirror.info("packed-refs") != nil { try mirror.syncFile("packed-refs") }
+    try retained.sync()
+    for index in revisions.indices {
+      try checkpoint(revisions.count == 1 ? "watch.ref.synced" : "watch.ref.\(index).synced")
+    }
+    try refs.sync()
+    try mirror.syncFile("config")
+    try mirror.syncFile("HEAD")
+    let mirrors = try DirectoryHandle(at: url.deletingLastPathComponent())
+    try mirrors.sync()
+    try DirectoryHandle(at: store.cacheDirectory).sync()
+    try store.openDirectoryIfPresent()?.sync()
+    try checkpoint("watch.mirror.synced")
   }
 
   /// The marker precedes ref preparation or a state change that can release an existing pin.
@@ -400,7 +366,7 @@ package struct SourceCache {
         (key($0.key) + ".git", $0.value)
       })
     var retained: [String: Set<String>] = [:]
-    for pin in references.git {
+    for pin in references.protectedGitRefs {
       retained[key(pin.source) + ".git", default: []].insert(pin.revision)
     }
     // Even a manually supplied generation must reach storage before its obsolete pins go away.
@@ -510,36 +476,6 @@ package struct SourceCache {
     try syncDirectories(mirror)
   }
 
-  package func materialize(sourceID: String, source: LockedSource, revision: String) throws -> URL {
-    guard revision.range(of: #"^[0-9a-f]{40}([0-9a-f]{24})?$"#, options: .regularExpression) != nil
-    else {
-      throw CoreError.invalidState("materialization requires an exact commit")
-    }
-    try requireGit(declaration(sourceID: sourceID, source: source))
-    try validatePath(materializedURL(sourceID: sourceID, revision: revision))
-    try validatePath(store.cacheDirectory.appendingPathComponent("locks"))
-    return try FileLock.withLock(
-      at: store.cacheDirectory.appendingPathComponent("locks/\(key(sourceID))-\(revision).lock")
-    ) {
-      let destination = materializedURL(sourceID: sourceID, revision: revision)
-      if FileManager.default.fileExists(atPath: destination.path) { return destination }
-      let mirror = try pinnedMirror(sourceID: sourceID, source: source, revision: revision)
-      let transaction = FileTransaction(store: store, checkpoint: checkpoint)
-      try transaction.replace(
-        destination,
-        with: .prepared { work in
-          try extract(
-            revision: revision, mirror: mirror,
-            source: declaration(sourceID: sourceID, source: source).location, root: work)
-        })
-      try transaction.commit()
-      return destination
-    }
-  }
-
-  /// Inspection extracts to disposable storage; only applied operations retain materializations.
-  /// With `cacheSource: false`, existing exact pins are read without mutation;
-  /// new mirrors and their locks live in disposable storage.
   package func withResolvedSnapshot<T>(
     _ source: SourceDeclaration, cacheSource: Bool = true,
     _ body: (SourceRevision, URL) throws -> T
@@ -620,16 +556,19 @@ package struct SourceCache {
   }
 
   private func withAnonymousTree<T>(
-    _ acquisition: GitAcquisition, pack: GitAcquisition.Pack, _ body: (URL) throws -> T
+    _ acquisition: GitAcquisition, pack: GitAcquisition.Pack,
+    selections: [GitTreeArchive.Selection] = [.init(path: ".")], historical: Bool = false,
+    uncoveredSupport: Set<Data> = [], observingCoverage: ((GitTreeArchive.Coverage) -> Void)? = nil,
+    _ body: (URL) throws -> T
   ) throws -> T {
     try acquisition.withVerifiedRepository(pack) { repository, _ in
-      let root = FileManager.default.temporaryDirectory.appendingPathComponent(
-        "agents-snapshot-" + UUID().uuidString)
-      try FileSystem.createDirectory(at: root)
+      let root = try Self.privateWorkspace(prefix: "agents-snapshot-")
       defer { try? FileManager.default.removeItem(at: root) }
-      let archive = root.appendingPathComponent("tree.tar")
-      try acquisition.archive(pack.revision, repository: repository, to: archive)
-      return try body(unpack(archive, at: root))
+      return try body(
+        extract(
+          revision: pack.revision, mirror: repository, source: acquisition.url, root: root,
+          selections: selections, historical: historical, uncoveredSupport: uncoveredSupport,
+          observingCoverage: observingCoverage))
     }
   }
 
@@ -707,20 +646,21 @@ package struct SourceCache {
   package func withSnapshot<T>(
     sourceID: String, source: LockedSource, revision: String, _ body: (URL) throws -> T
   ) throws -> T {
-    try requireGit(declaration(sourceID: sourceID, source: source))
-    let mirror = try pinnedMirror(sourceID: sourceID, source: source, revision: revision)
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(
-      "agents-snapshot-" + UUID().uuidString)
-    try FileSystem.createDirectory(at: root)
+    let declared = try declaration(sourceID: sourceID, source: source)
+    try requireGit(declared)
+    let root = try Self.privateWorkspace(prefix: "agents-snapshot-")
     defer { try? FileManager.default.removeItem(at: root) }
-    return try body(
-      extract(
-        revision: revision, mirror: mirror,
-        source: declaration(sourceID: sourceID, source: source).location, root: root))
+    let tree = try withMirrorLock(at: mirrorURL(sourceID: sourceID)) { lock in
+      let mirror = try pinnedMirror(
+        sourceID: sourceID, source: source, revision: revision, offline: false, lock: lock)
+      return try extract(
+        revision: revision, mirror: mirror, source: declared.location, root: root, lock: lock)
+    }
+    return try body(tree)
   }
 
   private func pinnedMirror(
-    sourceID: String, source: LockedSource, revision: String, offline: Bool = false
+    sourceID: String, source: LockedSource, revision: String, offline: Bool, lock: Int32
   ) throws -> URL {
     guard revision.range(of: #"^[0-9a-f]{40}([0-9a-f]{24})?$"#, options: .regularExpression) != nil
     else {
@@ -733,25 +673,25 @@ package struct SourceCache {
     if (try? git(
       mirror, ["cat-file", "-e", revision + "^{commit}"],
       operation: .resolveRevision(revision: revision), source: declaration.location,
-      offline: offline)) == nil
+      lock: lock, offline: offline)) == nil
     {
       if let acquisition = anonymousAcquisition(declaration),
         let pack = try attemptAnonymous({ try acquisition.exact(revision, offline: offline) }),
         pack.revision == revision
       {
-        mirror = try importAnonymous(pack, from: acquisition, sourceID: sourceID)
+        mirror = try importAnonymous(pack, from: acquisition, into: mirror)
         acquisition.remember(pack)
       } else if offline && declaration.kind != .local {
         throw CoreError.notFound("cached Git commit \(revision) for \(sourceID)")
       } else {
-        mirror = try fetch(declaration, id: sourceID)
+        mirror = try fetchMirror(declaration, id: sourceID, lock: lock)
       }
     }
     guard
       try git(
         mirror, ["rev-parse", "--verify", revision + "^{commit}"],
         operation: .resolveRevision(revision: revision), source: declaration.location,
-        offline: offline) == revision
+        lock: lock, offline: offline) == revision
     else {
       throw CoreError.invalidState("locked commit is unavailable")
     }
@@ -765,26 +705,33 @@ package struct SourceCache {
   ) throws -> URL {
     let mirror = mirrorURL(sourceID: sourceID)
     return try withMirrorLock(at: mirror) { _ in
-      try acquisition.withVerifiedRepository(pack) { repository, stem in
-        let parent = try DirectoryHandle(at: mirror.deletingLastPathComponent(), create: true)
-        let name = mirror.lastPathComponent
-        let existing = try parent.directory(name)
-        let directory: DirectoryHandle
-        if let existing {
-          directory = existing
-        } else {
-          let staging = name + ".staging-" + UUID().uuidString
-          let provisioned = try parent.makeDirectory(staging)
-          let identity = try provisioned.objectIdentity
-          defer { try? parent.remove(staging, identity: identity) }
-          try acquisition.initializeMirror(at: provisioned.url, object: pack.revision)
-          try installPack(repository, stem: stem, into: provisioned)
-          try parent.move(staging, to: parent, named: name, mode: .exclusive)
-          return mirror
-        }
-        try installPack(repository, stem: stem, into: directory)
+      try importAnonymous(pack, from: acquisition, into: mirror)
+    }
+  }
+
+  /// The caller holds this mirror's lock through installation.
+  private func importAnonymous(
+    _ pack: GitAcquisition.Pack, from acquisition: GitAcquisition, into mirror: URL
+  ) throws -> URL {
+    try acquisition.withVerifiedRepository(pack) { repository, stem in
+      let parent = try DirectoryHandle(at: mirror.deletingLastPathComponent(), create: true)
+      let name = mirror.lastPathComponent
+      let existing = try parent.directory(name)
+      let directory: DirectoryHandle
+      if let existing {
+        directory = existing
+      } else {
+        let staging = name + ".staging-" + UUID().uuidString
+        let provisioned = try parent.makeDirectory(staging)
+        let identity = try provisioned.objectIdentity
+        defer { try? parent.remove(staging, identity: identity) }
+        try acquisition.initializeMirror(at: provisioned.url, object: pack.revision)
+        try installPack(repository, stem: stem, into: provisioned)
+        try parent.move(staging, to: parent, named: name, mode: .exclusive)
         return mirror
       }
+      try installPack(repository, stem: stem, into: directory)
+      return mirror
     }
   }
 
@@ -821,40 +768,110 @@ package struct SourceCache {
 
   private func extract(
     revision: String, mirror: URL, source: String, root: URL, lock: Int32? = nil,
-    offline: Bool = false, lockedPaths: [String]? = nil
+    selections: [GitTreeArchive.Selection] = [.init(path: ".")], historical: Bool = false,
+    uncoveredSupport: Set<Data> = [], observingCoverage: ((GitTreeArchive.Coverage) -> Void)? = nil
   ) throws -> URL {
-    let archive = root.appendingPathComponent("tree.tar")
-    let arguments = [
-      "--no-optional-locks", "archive", "--format=tar", "--output=" + archive.path, revision,
-    ]
-    if let lockedPaths {
-      let selection = lockedPaths.contains(".") ? [] : ["--"] + lockedPaths
-      let result = try ProcessRunner.isolatedGit(
-        ["--literal-pathspecs"] + arguments + selection, in: mirror, inheritingLock: lock)
-      guard result.exitCode == 0 else { throw CoreError.notFound("locked producer Git paths") }
-    } else if offline {
-      _ = try ProcessRunner.git(
-        Self.gitOptions + ["-C", mirror.path] + arguments,
-        operation: .extractRevision, source: source, replacingPaths: [root, mirror],
-        inheritingLock: lock, offline: true)
-    } else if let lock {
-      _ = try git(
-        mirror, arguments, operation: .extractRevision, source: source,
-        replacingPaths: [root], lock: lock)
-    } else {
-      _ = try git(
-        mirror, arguments, operation: .extractRevision, source: source,
-        replacingPaths: [root])
+    let objects = try GitObjectDirectory(repository: mirror, source: source, lock: lock)
+    let archive = try objects.borrow(in: root, named: "archive")
+    if historical {
+      // A compatibility read may try currently available refs. Callers must prove its bytes
+      // against the locked hashes before interpreting any result as historical evidence.
+      let args = ["for-each-ref", "--format=%(objectname) %(refname)", "refs/tags", "refs/heads"]
+      let output = try ProcessRunner.isolatedGit(args, in: mirror, inheritingLock: lock)
+      guard output.exitCode == 0, output.validUTF8 else {
+        throw GitError(
+          operation: .listReferences, source: source, stderr: output.stderr,
+          command: ["git"] + args, exitCode: output.exitCode, replacingPaths: [mirror, root])
+      }
+      try Data(output.stdout.utf8).write(to: archive.appendingPathComponent("packed-refs"))
     }
-    return try unpack(archive, at: root)
+    let tree = root.appendingPathComponent("tree")
+    try GitTreeArchive(
+      repository: archive, workspace: root, revision: revision, source: source, lock: lock,
+      historical: historical, committedAttributesOnly: true
+    ).extract(
+      selections, into: tree, uncoveredSupport: uncoveredSupport,
+      observingCoverage: observingCoverage)
+    return tree
   }
 
-  private func unpack(_ archive: URL, at root: URL) throws -> URL {
-    let tree = root.appendingPathComponent("tree")
-    try FileSystem.createDirectory(at: tree)
-    try ProcessRunner.unpackGitArchive(archive, into: tree)
-    try validateTree(tree)
-    return tree
+  static func isLocalRepository(_ root: URL) throws -> Bool {
+    var directory: ObjCBool = false
+    guard FileManager.default.fileExists(atPath: root.path, isDirectory: &directory),
+      directory.boolValue
+    else { return false }
+    let manager = FileManager.default
+    var candidates: [String] = []
+    if manager.fileExists(atPath: root.appendingPathComponent(".git").path) {
+      candidates.append(".git")
+    }
+    var head = stat()
+    if lstat(root.appendingPathComponent("HEAD").path, &head) == 0,
+      manager.fileExists(atPath: root.appendingPathComponent("objects").path)
+        || manager.fileExists(atPath: root.appendingPathComponent("commondir").path)
+    {
+      candidates.append(".")
+    }
+    // Both --resolve-git-dir forms are local to this path, rather than searching parents.
+    return try candidates.contains {
+      try ProcessRunner.isolatedGit(["rev-parse", "--resolve-git-dir", $0], in: root).exitCode == 0
+    }
+  }
+
+  /// Reads selected entries from an exact object store, with the mirror lock held during archive.
+  func withGitSelection<T>(
+    _ source: SourceDeclaration, revision: String, selections: [GitTreeArchive.Selection],
+    offline: Bool, historical: Bool = false, uncoveredSupport: Set<Data> = [],
+    observingCoverage: ((GitTreeArchive.Coverage) -> Void)? = nil,
+    _ body: (URL) throws -> T
+  ) throws -> T {
+    try requireGit(source)
+    let id = try source.identity(environment: store.environment)
+    let root = try Self.privateWorkspace(prefix: "agents-snapshot-")
+    defer { try? FileManager.default.removeItem(at: root) }
+    func read(_ repository: URL, lock: Int32?) throws -> T? {
+      let tree: URL
+      do {
+        tree = try extract(
+          revision: revision, mirror: repository, source: source.location, root: root, lock: lock,
+          selections: selections, historical: historical, uncoveredSupport: uncoveredSupport,
+          observingCoverage: observingCoverage)
+      } catch is GitTreeArchive.MissingCommit {
+        return nil
+      }
+      return try body(tree)
+    }
+    if historical, source.kind == .local {
+      let local = source.localURL(environment: store.environment)
+      if try Self.isLocalRepository(local), let found = try read(local, lock: nil) { return found }
+    }
+    if let found = try withExistingMirror(sourceID: id, { try read($0, lock: $1) }) ?? nil {
+      return found
+    }
+    if source.kind == .local {
+      let local = source.localURL(environment: store.environment)
+      if try Self.isLocalRepository(local), let found = try read(local, lock: nil) { return found }
+    }
+    if let acquisition = anonymousAcquisition(source),
+      let pack = try attemptAnonymous({ try acquisition.exact(revision, offline: offline) }),
+      pack.revision == revision
+    {
+      acquisition.remember(pack)
+      return try withAnonymousTree(
+        acquisition, pack: pack, selections: selections, historical: historical,
+        uncoveredSupport: uncoveredSupport, observingCoverage: observingCoverage, body)
+    }
+    guard !offline else { throw CoreError.notFound("cached Git commit \(revision) for \(id)") }
+    return try withMirrorLock(at: mirrorURL(sourceID: id)) { lock in
+      let mirror = try pinnedMirror(
+        sourceID: id,
+        source: .init(kind: source.kind, url: source.kind == .git ? source.gitURL : nil),
+        revision: revision, offline: false, lock: lock)
+      guard let result = try read(mirror, lock: lock) else {
+        throw CoreError.notFound("locked Git commit \(revision) for \(id)")
+      }
+      return result
+    }
   }
 
   package func storeArtifact(_ data: Data, digest: String) throws -> URL {
@@ -893,26 +910,27 @@ package struct SourceCache {
   /// Makes exact Git objects durable before the caller's journal can reference the new ledger.
   /// A failed preparation leaves a cleanup marker; reconciliation keeps the committed closure.
   package func retain(references: RetentionReferences, offline: Bool = false) throws {
-    for (ordinal, pin) in references.git.sorted(by: {
-      ($0.source, $0.revision) < ($1.source, $1.revision)
-    }).enumerated() {
-      guard let location = references.sourceLocations[pin.source], Self.isObjectID(pin.revision)
-      else {
+    let groups = Dictionary(grouping: references.requiredGitObjects, by: \.source)
+    for (ordinal, identity) in groups.keys.sorted().enumerated() {
+      guard let location = references.sourceLocations[identity] else {
         throw CoreError.invalidState("missing exact retention coordinates")
       }
-      let kind: SourceKind = pin.source.hasPrefix("local:") ? .local : .git
-      let source = LockedSource(
-        kind: kind, url: kind == .git ? location : nil,
-        requirement: .revision(pin.revision))
-      _ = try pinnedMirror(
-        sourceID: pin.source, source: source, revision: pin.revision, offline: offline)
-      let retained = SourceCache(
-        store: store,
-        checkpoint: { point in
-          try checkpoint("retention.\(ordinal)." + point)
-        })
-      try retained.retainWatchRevision(
-        sourceID: pin.source, source: location, revision: pin.revision)
+      let kind: SourceKind = identity.hasPrefix("local:") ? .local : .git
+      let pins = groups[identity]!.map(\.revision).sorted()
+      let mirror = mirrorURL(sourceID: identity)
+      try withMirrorLock(at: mirror) { descriptor in
+        for revision in pins {
+          let source = LockedSource(
+            kind: kind, url: kind == .git ? location : nil, requirement: .revision(revision))
+          _ = try pinnedMirror(
+            sourceID: identity, source: source, revision: revision, offline: offline,
+            lock: descriptor)
+        }
+        let retained = SourceCache(
+          store: store, checkpoint: { try checkpoint("retention.\(ordinal)." + $0) })
+        try retained.retainWatchRevisions(
+          pins, at: mirror, source: location, descriptor: descriptor)
+      }
     }
   }
 
@@ -947,35 +965,11 @@ package struct SourceCache {
       throw CoreError.invalidState("transaction recovery must precede pruning")
     }
     let cache = try scope.child("cache")
-    let transactionToUse = transaction
-    let paths = Set(
-      references.git.map {
-        materializedURL(sourceID: $0.source, revision: $0.revision).standardizedFileURL.path
-      })
     let digests = Set(references.artifacts.map { String($0.dropFirst(7)) })
     let edits = references.live
     func edited(_ url: URL) -> Bool {
       edits.contains { PathSafety.isContained($0, in: url) }
-    }
-    if try cache.info("materialized") != nil {
-      let materialized = try cache.child("materialized")
-      for name in try materialized.names() {
-        let source = try materialized.child(name)
-        let pins = try source.names()
-        var unused: [String] = []
-        for pin in pins {
-          let tree = try source.child(pin)
-          if !paths.contains(tree.url.path) && !edited(tree.url) { unused.append(pin) }
-        }
-        let retainsDescendant = paths.contains {
-          PathSafety.isContained(URL(fileURLWithPath: $0), in: source.url)
-        }
-        if unused.count == pins.count && !retainsDescendant {
-          try transactionToUse.delete(materialized.url.appendingPathComponent(name))
-        } else {
-          for pin in unused { try transactionToUse.delete(source.url.appendingPathComponent(pin)) }
-        }
-      }
+        || references.liveAliases.contains { PathSafety.isContained($0, in: url) }
     }
     for container in ["artifacts", "artifact-content"] where try cache.info(container) != nil {
       let directory = try cache.child(container)
@@ -987,10 +981,28 @@ package struct SourceCache {
           throw CoreError.unsafePath("unexpected artifact cache entry")
         }
         if !digests.contains(name) && !edited(url) {
-          try transactionToUse.delete(url)
+          try transaction.delete(url)
         }
       }
     }
+  }
+
+  package func existingMaterializedPins() throws -> [URL] {
+    guard let scope = try store.openDirectoryIfPresent(), let cache = try scope.directory("cache"),
+      let materialized = try cache.directory("materialized")
+    else { return [] }
+    var result: [URL] = []
+    for key in try materialized.names() {
+      let source = try materialized.child(key)
+      for revision in try source.names() {
+        let path = "state/cache/materialized/" + key + "/" + revision
+        guard TransactionPaths.isMaterializedPin(path) else {
+          throw CoreError.unsafePath("unexpected materialized pin: " + path)
+        }
+        result.append(try source.child(revision).url)
+      }
+    }
+    return result
   }
 
   package func validatePath(_ url: URL, directory: Bool = true) throws {
@@ -1200,6 +1212,10 @@ package struct SourceCache {
       mirror.deletingPathExtension().lastPathComponent + ".lock")
     return try FileLock.withExistingDescriptor(at: lock) { descriptor in
       try validatePath(mirror)
+      let directory = try DirectoryHandle(at: mirror)
+      guard let config = try directory.info("config"), config.st_mode & S_IFMT == S_IFREG else {
+        throw CoreError.unsafePath("mirror configuration must be a regular file")
+      }
       return try body(mirror, descriptor)
     }
   }
@@ -1228,7 +1244,7 @@ package struct SourceCache {
       source = try git(
         mirror, ["config", "--get", "remote.origin.url"],
         operation: .readOrigin, source: "the cached source", lock: lock)
-    } catch let error as GitError where error.exitCode == 1 && error.stderr.isEmpty {
+    } catch let error as GitError where error.exitCode == 1 {
       throw CoreError.invalidState("cached Git source has no origin URL")
     }
     guard !source.isEmpty else {
@@ -1247,18 +1263,4 @@ package struct SourceCache {
       + FileHash.sha256Hex(data: Data(sourceID.utf8))
   }
 
-  /// Rejects a symbolic link that can lead outside the extracted tree. A dangling link that stays
-  /// inside, such as one to an uncommitted file, cannot be followed and is kept.
-  private func validateTree(_ tree: URL) throws {
-    guard let root = PathSafety.realPath(tree.path),
-      let enumerator = FileManager.default.enumerator(
-        at: tree, includingPropertiesForKeys: [.isSymbolicLinkKey])
-    else { return }
-    for case let url as URL in enumerator
-    where try url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == true {
-      guard try PathSafety.linkStaysInside(url, root: root) else {
-        throw CoreError.unsafePath("source symlink escapes committed tree")
-      }
-    }
-  }
 }

@@ -88,8 +88,10 @@ package struct StatePrecondition: PreparedEvidence {
 package struct TargetPrecondition: Sendable {
   package let url: URL
   let snapshot: FileSnapshot?
+  let size: FileSnapshot.CaptureSize
   private let identity: PathIdentity
   private let maximumFileBytes: Int?
+  private let pinStore: StateStore?
   private(set) var access: TargetAccessPrecondition?
   package var exists: Bool { snapshot != nil }
 
@@ -102,16 +104,51 @@ package struct TargetPrecondition: Sendable {
   package init(_ url: URL) throws {
     self.url = url.standardizedFileURL
     maximumFileBytes = nil
+    pinStore = nil
     identity = try PathIdentity(url)
-    snapshot = try FileSnapshot.read(at: url)
+    (snapshot, size) = try FileSnapshot.measure(at: url)
     try identity.validate()
   }
 
-  private init(url: URL, snapshot: FileSnapshot?, identity: PathIdentity, maximumFileBytes: Int?) {
+  private init(
+    url: URL, snapshot: FileSnapshot?, size: FileSnapshot.CaptureSize, identity: PathIdentity,
+    maximumFileBytes: Int?
+  ) {
     self.url = url.standardizedFileURL
     self.snapshot = snapshot
+    self.size = size
     self.identity = identity
     self.maximumFileBytes = maximumFileBytes
+    self.pinStore = nil
+  }
+
+  /// A pin precondition reads the old tree through the scope's checked cache ancestry.
+  package init(materializedPin url: URL, store: StateStore) throws {
+    let paths = TransactionPaths(store: store)
+    let path = try paths.path(for: url)
+    let parent = try paths.pinParent(path)
+    let receipts = try store.materializationReceipts(for: path)
+    let receipt = receipts.records.targets[try store.materializationReceiptKey(for: path)]
+    let observed = try parent?.info(url.lastPathComponent).map(FileObjectIdentity.init)
+    let streaming = receipt == nil && observed?.isDirectory == true ? observed : nil
+    self.url = url.standardizedFileURL
+    identity = try PathIdentity(url)
+    maximumFileBytes = nil
+    pinStore = store
+    if let parent {
+      (snapshot, size) = try FileSnapshot.measure(
+        url.lastPathComponent, from: parent, streaming: streaming)
+    } else {
+      (snapshot, size) = (nil, .init())
+    }
+    guard snapshot?.identity == observed, snapshot?.identity.isDirectory != false else {
+      throw CoreError.invalidState("materialized pin is not a stable directory: \(url.path)")
+    }
+    try identity.validate()
+  }
+
+  package func snapshotDigest() throws -> String? {
+    try snapshot.map(ResolvedLedgerCodec.digest)
   }
 
   /// Rendering and its expected preimage use the same opened-file bytes and inode.
@@ -127,7 +164,8 @@ package struct TargetPrecondition: Sendable {
     return (
       capture.bytes,
       Self(
-        url: url, snapshot: capture.snapshot, identity: identity, maximumFileBytes: maximumFileBytes
+        url: url, snapshot: capture.snapshot, size: capture.size, identity: identity,
+        maximumFileBytes: maximumFileBytes
       )
     )
   }
@@ -152,10 +190,15 @@ package struct TargetPrecondition: Sendable {
   }
 
   func validateSnapshot() throws {
-    let current =
-      try maximumFileBytes.map {
-        try FileSnapshot.captureFile(at: url, maximumFileBytes: $0).snapshot
-      } ?? FileSnapshot.read(at: url)
+    let current: FileSnapshot?
+    if let pinStore {
+      current = try Self(materializedPin: url, store: pinStore).snapshot
+    } else {
+      current =
+        try maximumFileBytes.map {
+          try FileSnapshot.captureFile(at: url, maximumFileBytes: $0).snapshot
+        } ?? FileSnapshot.read(at: url)
+    }
     guard current == snapshot else {
       throw CoreError.invalidState("target changed during preparation: \(url.path)")
     }
