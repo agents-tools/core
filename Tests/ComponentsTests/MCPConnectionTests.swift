@@ -1,6 +1,7 @@
 import AgentsCore
 import CPlatform
 import Foundation
+import StateTestSupport
 import Testing
 
 @testable import Components
@@ -39,21 +40,23 @@ private final class MCPFixture {
       environment: environment.merging(extra, uniquingKeysWith: { _, new in new }))
   }
   func text(_ name: String) -> String? {
+    Self.text(name, in: root)
+  }
+  static func text(_ name: String, in root: URL) -> String? {
     try? String(contentsOf: root.appendingPathComponent(name), encoding: .utf8)
   }
   func records() -> [[String: Any]] {
-    (text("wire.jsonl") ?? "").split(separator: "\n").compactMap {
+    Self.records(in: root)
+  }
+  static func records(in root: URL) -> [[String: Any]] {
+    (text("wire.jsonl", in: root) ?? "").split(separator: "\n").compactMap {
       (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: Any]
     }
   }
   func methods() -> [String] { records().compactMap { $0["method"] as? String } }
-  func waitFor(_ predicate: () -> Bool) async -> Bool {
-    let deadline = ContinuousClock.now + .seconds(8)
-    while !predicate() {
-      if ContinuousClock.now >= deadline { return false }
-      try? await Task.sleep(for: .milliseconds(2))
-    }
-    return true
+  func waitFor(_ predicate: @escaping @Sendable (URL) -> Bool) async -> Bool {
+    let root = root
+    return await ProcessWait.readiness { predicate(root) }
   }
   func startHTTP(_ mode: String) async throws -> URL {
     let process = Process()
@@ -69,7 +72,7 @@ private final class MCPFixture {
     process.standardError = FileHandle.nullDevice
     try process.run()
     server = process
-    guard await waitFor({ self.text("endpoint") != nil }),
+    guard await waitFor({ Self.text("endpoint", in: $0) != nil }),
       let endpoint = text("endpoint"), let url = URL(string: endpoint),
       url.host == "127.0.0.1", let port = url.port, (1...65535).contains(port)
     else {
@@ -107,8 +110,15 @@ extension MCPConnectionLimits {
 private func runConnection(
   _ input: MCPConnectionInput, limits: MCPConnectionLimits = .fixture
 ) async -> MCPConnectionOutcome {
-  await MCPConnectionRunner.run(
-    input, client: MCPConnectionClient(name: "fixture-client", version: "1"), limits: limits)
+  let task = Task(priority: .high) {
+    await MCPConnectionRunner.run(
+      input, client: MCPConnectionClient(name: "fixture-client", version: "1"), limits: limits)
+  }
+  return await withTaskCancellationHandler {
+    await task.value
+  } onCancel: {
+    task.cancel()
+  }
 }
 
 @Suite struct MCPConnectionTests {
@@ -177,7 +187,9 @@ private func runConnection(
     let input = fixture.input(mode)
     let runner = Task(priority: .high) { [limits] in await runConnection(input, limits: limits) }
     let method = mode == "pending-initialize" ? "initialize" : "tools/list"
-    let received = await fixture.waitFor { fixture.methods().contains(method) }
+    let received = await fixture.waitFor {
+      MCPFixture.records(in: $0).contains { $0["method"] as? String == method }
+    }
     let result = await runner.value
     #expect(received, "The fixture never received the pending request")
     #expect(
@@ -188,6 +200,15 @@ private func runConnection(
   }
 
   @Test func cancellationKillsStubbornChildAndLeavesSameNameProcess() async throws {
+    let task = Task(priority: .high) { try await Self.checkStubbornChildCancellation() }
+    try await withTaskCancellationHandler {
+      try await task.value
+    } onCancel: {
+      task.cancel()
+    }
+  }
+
+  private static func checkStubbornChildCancellation() async throws {
     let fixture = try MCPFixture()
     let unrelated = Process()
     let other = try MCPFixture()
@@ -201,10 +222,10 @@ private func runConnection(
       while unrelated.isRunning && Date() < deadline { usleep(1000) }
       if unrelated.isRunning { Issue.record("Owned unrelated-process fixture did not terminate") }
     }
-    #expect(await other.waitFor { other.text("holder-ready") != nil })
+    #expect(await other.waitFor { MCPFixture.text("holder-ready", in: $0) != nil })
     let input = fixture.input("stubborn")
-    let task = Task { await runConnection(input) }
-    #expect(await fixture.waitFor { fixture.text("stubborn-ready") != nil })
+    let task = Task(priority: .high) { await runConnection(input) }
+    #expect(await fixture.waitFor { MCPFixture.text("stubborn-ready", in: $0) != nil })
     task.cancel()
     let result = await task.value
     #expect(result.status == .incomplete(.cancelled))
@@ -229,7 +250,7 @@ private func runConnection(
       let stat = try? String(contentsOfFile: "/proc/\(child)/stat", encoding: .utf8)
       #expect(stat == nil || stat!.split(separator: ")").last!.hasPrefix(" Z"))
     #else
-      #expect(await fixture.waitFor { kill(child, 0) == -1 })
+      #expect(await fixture.waitFor { _ in kill(child, 0) == -1 })
     #endif
   }
 
@@ -237,7 +258,7 @@ private func runConnection(
     @Test func zombieDescendantLeaderDoesNotHideItsLiveWorker() async throws {
       let fixture = try MCPFixture()
       let process = try OwnedDuplexProcess(fixture.configuration("thread-descendant"))
-      func state(_ pid: Int32) -> (state: String, threads: Int)? {
+      @Sendable func state(_ pid: Int32) -> (state: String, threads: Int)? {
         guard let stat = try? String(contentsOfFile: "/proc/\(pid)/stat", encoding: .utf8),
           let delimiter = stat.lastIndex(of: ")")
         else { return nil }
@@ -245,11 +266,11 @@ private func runConnection(
         guard fields.count > 17, let threads = Int(fields[17]) else { return nil }
         return (String(fields[0]), threads)
       }
-      let ready = await fixture.waitFor {
+      let ready = await fixture.waitFor { root in
         var exited = false
         guard platform_duplex_observe(process.identifier, &exited) == 0, exited,
-          fixture.text("holder-ready") == "ready",
-          let child = fixture.text("descendant-pid").flatMap({ Int32($0) }),
+          MCPFixture.text("holder-ready", in: root) == "ready",
+          let child = MCPFixture.text("descendant-pid", in: root).flatMap({ Int32($0) }),
           let childState = state(child)
         else { return false }
         return childState.state == "Z" && childState.threads > 1
@@ -259,8 +280,10 @@ private func runConnection(
       let observation = platform_duplex_group_quiescent(process.identifier, &quiescent)
       #expect(observation == 0)
       #expect(!quiescent)
-      let cleaned = await process.finish(
-        grace: .milliseconds(5), terminate: .milliseconds(5), killWait: .seconds(1))
+      let cleaned = await Task(priority: .high) {
+        await process.finish(
+          grace: .milliseconds(5), terminate: .milliseconds(5), killWait: .seconds(1))
+      }.value
       #expect(cleaned)
       #expect(kill(process.identifier, 0) == -1 && errno == ESRCH)
       if let child = fixture.text("descendant-pid").flatMap({ Int32($0) }) {
@@ -275,7 +298,7 @@ private func runConnection(
   @Test func blockedKernelPipeWriteIsNonblockingAndCleanupIsFinite() async throws {
     let fixture = try MCPFixture()
     let process = try OwnedDuplexProcess(fixture.configuration("ignore-input"))
-    #expect(await fixture.waitFor { fixture.text("holder-ready") != nil })
+    #expect(await fixture.waitFor { MCPFixture.text("holder-ready", in: $0) != nil })
     let bytes = Data(repeating: 120, count: 256 * 1024)
     var offset = 0
     while offset < bytes.count {
@@ -284,8 +307,10 @@ private func runConnection(
       offset += count
     }
     #expect(offset < bytes.count)
-    let cleaned = await process.finish(
-      grace: .milliseconds(5), terminate: .milliseconds(5), killWait: .seconds(1))
+    let cleaned = await Task(priority: .high) {
+      await process.finish(
+        grace: .milliseconds(5), terminate: .milliseconds(5), killWait: .seconds(1))
+    }.value
     #expect(cleaned)
     #expect(kill(process.identifier, 0) == -1)
   }
@@ -387,7 +412,7 @@ private func runConnection(
       ? .legacySSE(url, headers: headers) : .streamableHTTP(url, headers: headers)
     let runner = Task(priority: .high) { [limits] in await runConnection(input, limits: limits) }
     if mode == "pending-body" {
-      #expect(await fixture.waitFor { fixture.text("body-flushed") == "ready" })
+      #expect(await fixture.waitFor { MCPFixture.text("body-flushed", in: $0) == "ready" })
     }
     let result = await runner.value
     let expected: MCPConnectionIssue

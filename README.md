@@ -367,7 +367,7 @@ process-death and transport tests. The test build enables testability for
   isolated swift build
   isolated swift build -c release
   isolated python3 Scripts/generate-manifest-schema.py --check
-  isolated xcrun swift-format lint --strict --configuration .swift-format \
+  isolated swift format lint --strict --configuration .swift-format \
     --recursive Package.swift Sources Tests
   for cfg in debug release; do
     isolated swift build --build-tests -c "$cfg" -Xswiftc -enable-testing

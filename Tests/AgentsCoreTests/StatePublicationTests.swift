@@ -162,6 +162,13 @@ private enum StateOperationDiagnostic {
         guard child.terminationStatus == 0 else {
           throw CoreError.invalidState("checkpoint recorder exited \(child.terminationStatus)")
         }
+        if recovery {
+          let result = try String(
+            contentsOf: fixture.root.appendingPathComponent("recovery-result"), encoding: .utf8)
+          guard result == "recovered" else {
+            throw CoreError.invalidState("checkpoint recovery recorder failed: " + result)
+          }
+        }
         let trace = try fixture.trace(child)
         guard !trace.isEmpty, Set(trace).count == trace.count else {
           throw CoreError.invalidState("checkpoint names are empty or repeated")

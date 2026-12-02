@@ -19,7 +19,8 @@ done
 unset CODEX_HOME CLAUDE_CONFIG_DIR SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH
 unset AGENTS_TEST_LIFECYCLE_TLS AGENTS_TEST_HOSTED_TLS AGENTS_PUBLICATION_MATRIX
 export HOME="$test_home"
-swift build --build-tests -c "$cfg" --jobs 2 && swift test --skip-build -c "$cfg"
+swift build --build-tests -c "$cfg" --jobs 2 -Xswiftc -enable-testing &&
+  swift test --skip-build -c "$cfg" -Xswiftc -enable-testing
 """
 
 

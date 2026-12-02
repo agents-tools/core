@@ -270,8 +270,8 @@ private struct ManagedMCPFixture {
     defer { try? FileManager.default.removeItem(at: displaced) }
     try FileManager.default.moveItem(at: f.fixture.root, to: displaced)
     try FileManager.default.createDirectory(at: f.fixture.root, withIntermediateDirectories: false)
-    let stale = await MCPConnectionOperations.test(
-      snapshot, environment: f.fixture.environment, bindings: spy)
+    let stale = await runMCPFixture(
+      snapshot, environment: f.fixture.environment, bindings: spy, options: .init())
     #expect(stale.issue == .resourceChanged && stale.cleanupComplete && spy.calls.isEmpty)
     #expect(try FileManager.default.contentsOfDirectory(atPath: f.fixture.root.path).isEmpty)
   }
