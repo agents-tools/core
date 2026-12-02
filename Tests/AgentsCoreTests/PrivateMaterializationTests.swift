@@ -6,7 +6,7 @@ import Testing
 
 @testable import AgentsCore
 
-@Suite("Private materialization transactions")
+@Suite("Private materialization transactions", .functionalFileSystem)
 struct PrivateMaterializationTests {
   @Test func preparationIsSymbolicAndAccessChangesAreExplicit() throws {
     let fixture = try TransactionFixture()

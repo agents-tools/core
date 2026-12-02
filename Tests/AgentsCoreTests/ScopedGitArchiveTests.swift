@@ -7,7 +7,8 @@ import Testing
 
 @Suite("Scoped Git archives")
 struct ScopedGitArchiveTests {
-  @Test func expansionKeepsTraversedDirectoriesWithoutTheirChildren() throws {
+  @Test(.functionalFileSystem) func expansionKeepsTraversedDirectoriesWithoutTheirChildren() throws
+  {
     let fixture = try Repository()
     try fixture.write("observed", "real/file")
     try fixture.write("unrelated", "bridge/omit")
@@ -42,7 +43,8 @@ struct ScopedGitArchiveTests {
     }
   }
 
-  @Test func archiveSubstitutionsUseFullOrderAndIgnoreTagAndProducerConfiguration() throws {
+  @Test(.functionalFileSystem)
+  func archiveSubstitutionsUseFullOrderAndIgnoreTagAndProducerConfiguration() throws {
     let fixture = try Repository()
     try fixture.write("*.txt export-subst\nignored export-ignore\n", ".gitattributes")
     for path in ["a.txt", "b.txt"] {
@@ -74,7 +76,7 @@ struct ScopedGitArchiveTests {
     }
   }
 
-  @Test func substitutesASCIIFormatsInBinaryBlobs() throws {
+  @Test(.functionalFileSystem) func substitutesASCIIFormatsInBinaryBlobs() throws {
     let fixture = try Repository()
     try fixture.write("*.bin export-subst\n", ".gitattributes")
     let prefix = Data([0xFF, 0])
@@ -90,7 +92,7 @@ struct ScopedGitArchiveTests {
     }
   }
 
-  @Test(arguments: ["+", "-", " "])
+  @Test(.functionalFileSystem, arguments: ["+", "-", " "])
   func modifiedDescribeUsesFullArchiveOrder(_ modifier: String) throws {
     let fixture = try Repository()
     try fixture.write("*.txt export-subst\n", ".gitattributes")
@@ -114,7 +116,7 @@ struct ScopedGitArchiveTests {
     #expect(try Data(contentsOf: scoped.appendingPathComponent("b.txt")) == second)
   }
 
-  @Test(arguments: ["%G?", "%GK", "%(unknown)", "%+%G?"])
+  @Test(.functionalFileSystem, arguments: ["%G?", "%GK", "%(unknown)", "%+%G?"])
   func contextualSubstitutionRejectsUncoveredSupport(_ format: String) throws {
     let fixture = try Repository()
     try fixture.write("support export-subst\n", ".gitattributes")
@@ -135,7 +137,7 @@ struct ScopedGitArchiveTests {
     }
   }
 
-  @Test func shortDatesAuthenticateUncoveredSupport() throws {
+  @Test(.functionalFileSystem) func shortDatesAuthenticateUncoveredSupport() throws {
     let fixture = try Repository()
     try fixture.write("support export-subst\n", ".gitattributes")
     try fixture.write("$Format:%as %cs %%G?$\n", "support")
@@ -171,7 +173,7 @@ struct ScopedGitArchiveTests {
     #expect((try directory.child("copy").info("executable")?.st_mode ?? 0) & 0o777 == 0o755)
   }
 
-  @Test func optionalSuffixRequiresTheDirectoryLinkToResolveFirst() throws {
+  @Test(.functionalFileSystem) func optionalSuffixRequiresTheDirectoryLinkToResolveFirst() throws {
     let fixture = try Repository()
     try fixture.write("fixture", "real/file")
     try fixture.write("ignored export-ignore\n", ".gitattributes")
@@ -197,7 +199,7 @@ struct ScopedGitArchiveTests {
     }
   }
 
-  @Test(arguments: [false, true])
+  @Test(.functionalFileSystem, arguments: [false, true])
   func excludedAncestorsDoNotHideBrokenLinks(_ warm: Bool) throws {
     let fixture = try Repository()
     try fixture.write("ignored export-ignore\n", ".gitattributes")
@@ -226,7 +228,7 @@ struct ScopedGitArchiveTests {
     }
   }
 
-  @Test func cachedLookupTestsExactSpellingBeforeSymlinkPolicy() throws {
+  @Test(.functionalFileSystem) func cachedLookupTestsExactSpellingBeforeSymlinkPolicy() throws {
     let fixture = try Repository()
     try fixture.write("file", "original")
     try FileManager.default.createSymbolicLink(
@@ -268,7 +270,7 @@ struct ScopedGitArchiveTests {
     }
   }
 
-  @Test(arguments: [false, true])
+  @Test(.functionalFileSystem, arguments: [false, true])
   func structuralDirectoriesAndGitlinksKeepTheirCommittedKinds(_ warm: Bool) throws {
     let fixture = try Repository()
     try fixture.write("docs export-ignore\n", ".gitattributes")
@@ -346,7 +348,7 @@ struct ScopedGitArchiveTests {
     }
   }
 
-  @Test(arguments: [false, true])
+  @Test(.functionalFileSystem, arguments: [false, true])
   func narrowArchiveReadsBesideAnUnavailableTree(_ recursive: Bool) throws {
     let fixture = try Repository()
     try fixture.write("$Format:%H %T$\n", "selected/manifest")
@@ -378,7 +380,7 @@ struct ScopedGitArchiveTests {
     }
   }
 
-  @Test(arguments: [false, true])
+  @Test(.functionalFileSystem, arguments: [false, true])
   func ordinaryRootSelectionIncludesEmptyCommits(_ empty: Bool) throws {
     let fixture = try Repository()
     if !empty { try fixture.write("contents", "file") }
@@ -393,7 +395,7 @@ struct ScopedGitArchiveTests {
     }
   }
 
-  @Test(arguments: [false, true])
+  @Test(.functionalFileSystem, arguments: [false, true])
   func advertisedTagObjectNeedsCommitTypeEvidence(_ tagFirst: Bool) throws {
     let fixture = try Repository()
     try fixture.write("contents", "file")
@@ -417,7 +419,7 @@ struct ScopedGitArchiveTests {
     }
   }
 
-  @Test func packedBranchCanBackASymlinkHEAD() throws {
+  @Test(.functionalFileSystem) func packedBranchCanBackASymlinkHEAD() throws {
     let fixture = try Repository()
     try fixture.write("contents", "file")
     try fixture.commit()
@@ -435,7 +437,7 @@ struct ScopedGitArchiveTests {
     #expect(try SourceCache.isLocalRepository(bare))
   }
 
-  @Test func newlineBearingObjectDirectorySurvivesBorrowing() throws {
+  @Test(.functionalFileSystem) func newlineBearingObjectDirectorySurvivesBorrowing() throws {
     let fixture = try Repository(name: "producer\n")
     try fixture.write("contents", "file")
     try fixture.commit()
@@ -448,7 +450,7 @@ struct ScopedGitArchiveTests {
     }
   }
 
-  @Test(arguments: [false, true])
+  @Test(.functionalFileSystem, arguments: [false, true])
   func tarSelectionConsumesPAXSizeAcrossReadBoundaries(_ global: Bool) throws {
     let root = try temporaryDirectory()
     defer { removeTemporaryDirectory(root) }
@@ -482,7 +484,7 @@ struct ScopedGitArchiveTests {
     #expect(try Data(contentsOf: output) == (global ? firstPAX : Data()) + selected + end)
   }
 
-  @Test func localAdvertisementOmitsHiddenTagsAndRefExpressions() throws {
+  @Test(.functionalFileSystem) func localAdvertisementOmitsHiddenTagsAndRefExpressions() throws {
     let fixture = try Repository()
     try fixture.write("first", "value")
     try fixture.commit()
@@ -534,7 +536,7 @@ struct ScopedGitArchiveTests {
     }
   }
 
-  @Test func sha256PinsUseTheProducerObjectFormat() throws {
+  @Test(.functionalFileSystem) func sha256PinsUseTheProducerObjectFormat() throws {
     let fixture = try Repository(format: "sha256")
     try fixture.write("sha256", "file")
     try fixture.commit()
@@ -546,7 +548,7 @@ struct ScopedGitArchiveTests {
     }
   }
 
-  @Test func packedTagsRetainCaseDistinctNames() throws {
+  @Test(.functionalFileSystem) func packedTagsRetainCaseDistinctNames() throws {
     let fixture = try Repository()
     try fixture.write("first", "value")
     try fixture.commit()
@@ -570,7 +572,7 @@ struct ScopedGitArchiveTests {
     }
   }
 
-  @Test func fallbackExpressionIgnoresInheritedURLRewrite() throws {
+  @Test(.functionalFileSystem) func fallbackExpressionIgnoresInheritedURLRewrite() throws {
     let fixture = try Repository()
     try fixture.write("original", "value")
     try fixture.commit()
@@ -621,7 +623,7 @@ struct ScopedGitArchiveTests {
     }
   }
 
-  @Test(arguments: ["missing", "escape", "cycle"])
+  @Test(.functionalFileSystem, arguments: ["missing", "escape", "cycle"])
   func requiredLinksReportFailure(_ kind: String) throws {
     let fixture = try Repository()
     try fixture.write("fixture", "file")
@@ -643,7 +645,7 @@ struct ScopedGitArchiveTests {
     }
   }
 
-  @Test func authoringCoordinatesPreserveFilesystemOrder() throws {
+  @Test(.functionalFileSystem) func authoringCoordinatesPreserveFilesystemOrder() throws {
     let root = URL(fileURLWithPath: "/workspace", isDirectory: true)
     let relative = LedgerLocation(
       kind: .authoringRelative, root: "project", path: "base/./alias/../edit")

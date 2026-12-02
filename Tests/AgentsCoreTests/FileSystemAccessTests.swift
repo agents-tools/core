@@ -6,6 +6,7 @@ import Testing
 
 @Suite(
   "Filesystem access policy",
+  .functionalFileSystem,
   .enabled(if: geteuid() != 0, "Permission-denial checks require an unprivileged user"),
   .timeLimit(.minutes(1)))
 struct FileSystemAccessTests {

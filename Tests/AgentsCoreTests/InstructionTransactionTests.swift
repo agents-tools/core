@@ -5,7 +5,7 @@ import Testing
 
 @testable import AgentsCore
 
-@Suite("Instruction transaction destinations")
+@Suite("Instruction transaction destinations", .functionalFileSystem)
 struct InstructionTransactionTests {
   @Test(arguments: [InstallScope.project, .user])
   func instructionFilesAndStateRollBackTogether(_ scope: InstallScope) throws {

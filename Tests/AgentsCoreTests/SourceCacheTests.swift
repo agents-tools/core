@@ -5,7 +5,7 @@ import Testing
 
 @testable import AgentsCore
 
-@Suite("Source cache")
+@Suite("Source cache", .functionalFileSystem)
 struct SourceCacheTests {
   @Test func exactSnapshotsDoNotPublishPins() throws {
     let root = try temporaryDirectory()

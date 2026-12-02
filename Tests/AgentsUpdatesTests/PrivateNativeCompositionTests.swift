@@ -20,10 +20,11 @@ private struct RefuseNativeBindings: RuntimeBindingProvider {
   }
 }
 
+@Suite(.functionalFileSystem)
 struct PrivateNativeCompositionTests {
   @Test(arguments: [false, true])
   func generatedLSPContainerUsesProductionRenderingAndPrivatePublication(_ sensitive: Bool) throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .empty)
     let provider = NativeBindings()
     try f.store.save(
       declaration: Declaration(components: [
@@ -223,7 +224,7 @@ extension PrivateNativeCompositionTests {
 
 extension PrivateNativeCompositionTests {
   @Test func addingBindingToOwnedContainerReportsExplicitMemberAccessChanges() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .empty)
     var declaration = Declaration(components: [
       .lspServer(
         name: "language", run: .init(executable: "fixture-server"), languages: [".swift": "swift"],
@@ -282,7 +283,7 @@ extension PrivateNativeCompositionTests {
 
 extension PrivateNativeCompositionTests {
   @Test func differentSymbolicNativeOwnersCannotShareAProgramRegion() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .empty)
     try f.store.save(
       declaration: Declaration(components: [
         .lspServer(
@@ -302,7 +303,7 @@ extension PrivateNativeCompositionTests {
 
 extension PrivateNativeCompositionTests {
   @Test func generatedEnvironmentValuesStayOutOfPreviewAndLedger() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .empty)
     var environment = f.environment
     let canary = "private-native-environment-canary"
     environment.environment["NATIVE_FIXTURE_VALUE"] = canary

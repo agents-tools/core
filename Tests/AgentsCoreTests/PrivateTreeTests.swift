@@ -5,7 +5,7 @@ import Testing
 
 @testable import AgentsCore
 
-@Suite("Private complete native trees")
+@Suite("Private complete native trees", .functionalFileSystem)
 struct PrivateTreeTests {
   @Test func completeTreeIsPrivateBeforeProviderAndOrdinarySiblingUpdatesRetainItsReceipt() throws {
     let fixture = try TransactionFixture()

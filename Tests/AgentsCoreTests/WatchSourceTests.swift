@@ -5,7 +5,7 @@ import Testing
 
 @testable import AgentsCore
 
-@Suite("Watch source selection")
+@Suite("Watch source selection", .functionalFileSystem)
 struct WatchSourceTests {
   @Test(arguments: ["alias", "identity", "location"])
   func addSelectsTheRequestedRootOfASharedRepository(_ input: String) throws {

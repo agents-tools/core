@@ -2,11 +2,13 @@ import AgentsCore
 import AgentsInstructions
 import AgentsUpdates
 import Foundation
+import StateTestSupport
 import Testing
 
+@Suite(.functionalFileSystem)
 struct InstructionBuildTests {
   @Test func outputPreviewSkipsUnrelatedNativePluginMembers() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .local)
     try fixture.write(
       #"{"name":"review"}"#,
       to: fixture.root.appendingPathComponent("plugin/.claude-plugin/plugin.json"))
@@ -152,7 +154,7 @@ struct InstructionBuildTests {
   }
 
   @Test func previewsAndAppliesTheSameCandidateBytes() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .local)
     let shared = fixture.instruction()
     let forwarding = fixture.root.appendingPathComponent("CLAUDE.md")
     let original = "Custom Claude content.\n"
@@ -355,7 +357,7 @@ struct InstructionBuildTests {
   }
 
   @Test func addingLocalsKeepsPlatformSpecificRoutesDisjoint() throws {
-    let fixture = try UpdateFixture(scope: .user)
+    let fixture = try UpdateFixture(scope: .user, source: .local)
     #if os(macOS)
       let current = DeclarationPlatform.macOS
       let other = DeclarationPlatform.linux
@@ -464,7 +466,7 @@ struct InstructionBuildTests {
   }
 
   @Test func addingLocalCanReuseTheGroupsExactSharedTarget() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .local)
     try fixture.write(
       """
       version: 1

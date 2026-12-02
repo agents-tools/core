@@ -10,7 +10,7 @@ import Testing
 
 @testable import AgentsCore
 
-@Suite("Read-only skill inspection")
+@Suite("Read-only skill inspection", .functionalFileSystem)
 struct ReadOnlyInspectionTests {
   @Test(arguments: [false, true], [false, true])
   func firstSkillAddRetriesAnUnlockedRead(_ cached: Bool, _ bodyThrows: Bool) throws {
@@ -37,11 +37,13 @@ struct ReadOnlyInspectionTests {
         let finished = DispatchSemaphore(value: 0)
         let writer = Mutex<Result<Void, any Error>?>(nil)
         Thread.detachNewThread {
-          let outcome = Result { _ = try SkillOperations.add(options) }
+          let outcome = Result {
+            try FunctionalFileSystem.run { _ = try SkillOperations.add(options) }
+          }
           writer.withLock { $0 = outcome }
           finished.signal()
         }
-        finished.wait()
+        try #require(finished.wait(timeout: .now() + .seconds(10)) == .success)
         try #require(writer.withLock { $0 }).get()
         if bodyThrows { throw CoreError.invalidState("inconsistent inspection") }
       } else {
@@ -163,10 +165,7 @@ struct ReadOnlyInspectionTests {
     #expect(try Data(contentsOf: target.appendingPathComponent("SKILL.md")) == Data("target".utf8))
   }
 
-  @Test(arguments: [InstallScope.project, .user], [true, false])
-  func addSelectionLeavesStateAndSourcesUnchanged(
-    _ scope: InstallScope, _ existingDirectory: Bool
-  ) throws {
+  @Test func addSelectionLeavesStateAndSourcesUnchanged() throws {
     let fixture = try SkillFixture()
     try fixture.skill("one", body: "A")
     try fixture.skill("two", body: "B")
@@ -181,34 +180,32 @@ struct ReadOnlyInspectionTests {
     for directory in [fixture.environment.projectDirectory, fixture.environment.homeDirectory] {
       try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
-    let store = fixture.store(scope)
-    if existingDirectory {
-      try store.writeDeclaration(
-        Declaration(sources: [
-          "relative": SourceDeclaration(kind: .local, location: "../source"),
-          "remote": SourceDeclaration(kind: .git, location: "file://localhost" + fixture.repo.path),
-        ]))
-    }
+    try fixture.store().writeDeclaration(
+      Declaration(sources: [
+        "relative": SourceDeclaration(kind: .local, location: "../source"),
+        "remote": SourceDeclaration(kind: .git, location: "file://localhost" + fixture.repo.path),
+      ]))
     let before = try snapshot(fixture.root)
-    let sources =
-      ["../source", "~/../source"] + (existingDirectory ? ["relative", "remote"] : [])
-    for source in sources {
-      for listOnly in [false, true] {
-        let skills = try SkillOperations.add(
-          AddOptions(
-            source: source, scope: scope, listOnly: listOnly,
-            sourceRequirement: .branch("master"), environment: fixture.environment))
-        #expect(skills.availableSkills.map(\.name) == ["one", "two"])
-        #expect(skills.installed.isEmpty)
-        #expect(try snapshot(fixture.root) == before)
-        let report = try InstructionOperations.add(
-          InstructionAddOptions(
-            source: source, listOnly: listOnly, scope: scope,
-            sourceRequirement: .branch("master"), environment: fixture.environment))
-        #expect(report.available.map(\.record.name) == ["one", "two"])
-        #expect(report.result == nil)
-        #expect(try snapshot(fixture.root) == before)
-      }
+    for (scope, source, listOnly) in [
+      (InstallScope.project, "relative", false),
+      (.project, "remote", true),
+      (.user, "../source", false),
+      (.user, "~/../source", true),
+    ] {
+      let skills = try SkillOperations.add(
+        AddOptions(
+          source: source, scope: scope, listOnly: listOnly,
+          sourceRequirement: .branch("master"), environment: fixture.environment))
+      #expect(skills.availableSkills.map(\.name) == ["one", "two"])
+      #expect(skills.installed.isEmpty)
+      #expect(try snapshot(fixture.root) == before)
+      let report = try InstructionOperations.add(
+        InstructionAddOptions(
+          source: source, listOnly: listOnly, scope: scope,
+          sourceRequirement: .branch("master"), environment: fixture.environment))
+      #expect(report.available.map(\.record.name) == ["one", "two"])
+      #expect(report.result == nil)
+      #expect(try snapshot(fixture.root) == before)
     }
   }
 

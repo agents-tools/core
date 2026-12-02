@@ -61,19 +61,39 @@ changelog entry in the requirement's final delivery candidate.
   superseding development CI runs; development CI is not release validation.
   All commands must exit zero, and strict formatting must produce no warnings.
 
-  ```bash
-  rm -rf .build/release-validation
-  swift build -c release --scratch-path .build/release-validation \
-    --disable-dependency-cache --manifest-cache none
-  env -u CODEX_HOME -u CLAUDE_CONFIG_DIR -u XDG_CONFIG_HOME \
-    -u XDG_STATE_HOME -u XDG_CACHE_HOME swift test \
-    --scratch-path .build/release-validation \
-    --disable-dependency-cache --manifest-cache none
-  xcrun swift-format lint --strict --configuration .swift-format --recursive Package.swift Sources Tests
-  ```
+  ```sh
+  (
+    set -eu
+    isolated() (
+      set -eu
+      test_home=$(mktemp -d)
+      trap 'rm -rf "$test_home"' 0
+      trap 'exit 1' HUP INT TERM
+      for key in $(env | sed -n -e 's/^\(XDG_[A-Za-z0-9_]*\)=.*/\1/p' \
+                              -e 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p'); do
+        unset "$key"
+      done
+      env -u CODEX_HOME -u CLAUDE_CONFIG_DIR -u SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH \
+          -u AGENTS_TEST_LIFECYCLE_TLS -u AGENTS_TEST_HOSTED_TLS -u AGENTS_PUBLICATION_MATRIX \
+          HOME="$test_home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null "$@"
+    )
 
-  The test command clears agent configuration overrides while keeping `HOME`,
-  `TMPDIR`, and `PATH` at their defaults.
+    mkdir -p .build
+    scratch=$(mktemp -d .build/release-validation.XXXXXX)
+    trap 'rm -rf "$scratch"' 0
+    trap 'exit 1' HUP INT TERM
+    set -- --scratch-path "$scratch" --disable-dependency-cache --manifest-cache none
+    isolated swift build -c debug "$@"
+    isolated swift build -c release "$@"
+    for cfg in debug release; do
+      isolated swift build --build-tests -c "$cfg" -Xswiftc -enable-testing "$@"
+      isolated swift test --skip-build -c "$cfg" -Xswiftc -enable-testing "$@"
+    done
+    isolated python3 Scripts/generate-manifest-schema.py --check
+    isolated xcrun swift-format lint --strict --configuration .swift-format \
+      --recursive Package.swift Sources Tests
+  )
+  ```
 
 - [ ] Recheck `git status --short` for a clean tree and `git rev-parse HEAD`
   against `release_commit`. If the release commit changes, repeat preflight.
@@ -169,7 +189,7 @@ changelog entry in the requirement's final delivery candidate.
   All commands must pass for both formulae before publishing the tap updates.
   Discard the disposable test environment after validation.
 
-- [ ] Remove `.build/release-validation` and retire the release worktree after
+- [ ] Retire the release worktree after
   recording the accepted commit, tag and validation results in the release.
 
 [versioning]: https://github.com/agents-tools/.github/blob/master/VERSIONING.md

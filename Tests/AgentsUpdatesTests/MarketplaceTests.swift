@@ -5,7 +5,7 @@ import AgentsUpdates
 import Foundation
 import Testing
 
-@Suite("Versioned team marketplace")
+@Suite("Versioned team marketplace", .functionalFileSystem)
 struct MarketplaceTests {
   @Test func publishesIdempotentlyAndVerifiesSelectedBytes() throws {
     let fixture = try MarketplaceFixture()

@@ -5,7 +5,7 @@ import Testing
 
 @testable import AgentsCore
 
-@Suite("Registered native MCP files")
+@Suite("Registered native MCP files", .functionalFileSystem)
 struct RegisteredNativeTargetTests {
   @Test func absentSharedRootPreviewIsPureAndApplyCreatesPrivateObjects() throws {
     let fixture = try NativeRouteFixture()

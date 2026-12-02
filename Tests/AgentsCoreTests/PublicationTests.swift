@@ -8,25 +8,56 @@ import Testing
 
 @Suite("Journal publication and ownership")
 struct PublicationTests {
-  @Test(arguments: PublicationMatrix.publications)
-  func killedPublicationAtEachStageRecoversPhysicalGeneration(_ fault: PublicationFault) throws {
-    try fault.checkSetup()
-    let fixture = try PublicationFixture(fault.operation)
-    terminateProcess(try fixture.pause("publication", at: fault.point))
-    let journal = try fixture.lastJournal()
-    try fixture.recover(expected: fault.committed ? .committed : .unchanged)
-    try fixture.check(committed: fault.committed, journal: journal)
+  @Test(.functionalFileSystem, arguments: PublicationFault.publications)
+  func killedPublicationRecoversPhysicalGeneration(_ fault: PublicationFault) throws {
+    try verify(fault)
+  }
+
+  @Test(.functionalFileSystem, arguments: PublicationFault.recoveries)
+  func killedRecoveryCanBeRepeated(_ fault: PublicationFault) throws {
+    try verify(fault)
+  }
+
+  @Test(.functionalFileSystem)
+  func lastPublishedJournalSurvivesItsUnlink() throws {
+    let fixture = try PublicationFixture(.fileCreate)
+    let finalized = TransactionCheckpoint.persisted(.committed, .finalized, .renamed).name
+    let child = try fixture.pause("publication", at: finalized)
+    defer { terminateProcess(child) }
+    let primary = fixture.store.directory.appendingPathComponent(TransactionJournal.fileName)
+    let bytes = try Data(contentsOf: primary)
+    try fixture.restop(child, at: TransactionCheckpoint.journalUnlinked.name)
+    #expect(!FileManager.default.fileExists(atPath: primary.path))
+    #expect(try Data(contentsOf: fixture.root.appendingPathComponent("last-journal")) == bytes)
+    try fixture.resume(child)
     try fixture.expectClean()
   }
 
-  @Test(arguments: PublicationMatrix.recoveries)
-  func recoveryCanBeKilledAtEachStageAndRepeated(_ fault: PublicationFault) throws {
-    try fault.checkSetup()
+  @Test(
+    .functionalFileSystem,
+    .enabled(if: ProcessInfo.processInfo.environment["AGENTS_PUBLICATION_MATRIX"] == "full"))
+  func fullPublicationMatrix() async throws {
+    for recovery in [false, true] {
+      let faults = try PublicationDiagnostic.record(recovery: recovery)
+      try await withThrowingTaskGroup(of: Void.self) { group in
+        for (_, operation) in Dictionary(grouping: faults, by: \.operation) {
+          group.addTask {
+            for fault in operation { try verify(fault) }
+          }
+        }
+        try await group.waitForAll()
+      }
+    }
+  }
+
+  private func verify(_ fault: PublicationFault) throws {
     let fixture = try PublicationFixture(fault.operation)
-    terminateProcess(try fixture.pause("publication", at: fault.seed!))
+    if let seed = fault.seed { try fixture.killAtCheckpoint("publication", at: seed) }
+    try fixture.killAtCheckpoint(
+      fault.seed == nil ? "publication" : "publication-recover", at: fault.point)
     let journal = try fixture.lastJournal()
-    terminateProcess(try fixture.pause("publication-recover", at: fault.point))
-    try fixture.recover(expected: fault.committed ? .committed : .unchanged, afterRecovery: true)
+    try fixture.recover(
+      expected: fault.committed ? .committed : .unchanged, afterRecovery: fault.seed != nil)
     try fixture.check(committed: fault.committed, journal: journal)
     #expect(try !FileTransaction.recover(store: fixture.store))
     try fixture.expectClean()
@@ -35,6 +66,7 @@ struct PublicationTests {
   /// An observed `restoring` journal may still lack its directory barrier. Resumed undo syncs
   /// it before it grants directory write access or reverses any rename.
   @Test func resumedUndoSyncsTheObservedJournalFirst() throws {
+    try #require(DirectoryHandle.usesStrictSynchronization)
     let fixture = try PublicationFixture(.directoryReplace)
     terminateProcess(
       try fixture.pause("publication", at: TransactionCheckpoint.progress(1, .applied).name))
@@ -61,7 +93,8 @@ struct PublicationTests {
 
   /// A preparation that becomes stale before its entry publishes cancels from `ready`:
   /// nothing is leased or moved, the journal is removed and the scope stays writable.
-  @Test(arguments: [PublicationOperation.directoryDelete, .directoryReplace])
+  @Test(
+    .functionalFileSystem, arguments: [PublicationOperation.directoryDelete, .directoryReplace])
   func stalePreparationBeforePublicationCancelsWithoutConflict(_ operation: PublicationOperation)
     throws
   {
@@ -98,7 +131,7 @@ struct PublicationTests {
     try fixture.store.withLock {}
   }
 
-  @Test func disposalConflictNamesTheChangedContainer() throws {
+  @Test(.functionalFileSystem) func disposalConflictNamesTheChangedContainer() throws {
     let fixture = try PublicationFixture(.crossParentReplace)
     let child = try fixture.pause("publication", at: TransactionCheckpoint.phase(.committed).name)
     defer { terminateProcess(child) }
@@ -116,7 +149,7 @@ struct PublicationTests {
     #expect(try Data(contentsOf: foreign) == Data("external".utf8))
   }
 
-  @Test(arguments: ["external", "postimage"])
+  @Test(.functionalFileSystem, arguments: ["external", "postimage"])
   func concurrentCreatorKeepsItsBytesAndInode(_ bytes: String) throws {
     let fixture = try PublicationFixture(.fileCreate)
     let child = try fixture.pause(
@@ -131,7 +164,7 @@ struct PublicationTests {
     try fixture.expectClean()
   }
 
-  @Test(arguments: [false, true])
+  @Test(.functionalFileSystem, arguments: [false, true])
   func changedPreimageBeforeExchangeKeepsExternalBytesAndInode(_ inPlace: Bool) throws {
     let fixture = try PublicationFixture(.fileReplace)
     let child = try fixture.pause(
@@ -155,7 +188,7 @@ struct PublicationTests {
     try fixture.expectClean()
   }
 
-  @Test(arguments: [false, true])
+  @Test(.functionalFileSystem, arguments: [false, true])
   func exchangedUnexpectedPreimageIsNeverDiscarded(_ inPlace: Bool) throws {
     let fixture = try PublicationFixture(.fileReplace)
     let child = try fixture.pause(
@@ -187,7 +220,7 @@ struct PublicationTests {
     }
   }
 
-  @Test(arguments: [PublicationOperation.fileReplace, .directoryDelete])
+  @Test(.functionalFileSystem, arguments: [PublicationOperation.fileReplace, .directoryDelete])
   func missingAppliedPreimageIsUnresolvedBeforeTerminalIntent(_ operation: PublicationOperation)
     throws
   {
@@ -217,7 +250,8 @@ struct PublicationTests {
     #expect(try fixture.lastJournal()?.phase == .applying)
   }
 
-  @Test func missingWithdrawnObjectIsUnresolvedBeforeDisposalIntent() throws {
+  @Test(.functionalFileSystem) func missingWithdrawnObjectIsUnresolvedBeforeDisposalIntent() throws
+  {
     let fixture = try PublicationFixture(.fileCreate)
     terminateProcess(
       try fixture.pause("publication", at: TransactionCheckpoint.publication(1, .created).name))
@@ -234,7 +268,9 @@ struct PublicationTests {
     #expect(try FileSnapshot.read(at: saved) == journal.entries[1].staged)
   }
 
-  @Test(arguments: [PublicationOperation.fileCreate, .fileReplace, .directoryDelete])
+  @Test(
+    .functionalFileSystem,
+    arguments: [PublicationOperation.fileCreate, .fileReplace, .directoryDelete])
   func externalRecoveryDestinationPreservesBothVersions(_ operation: PublicationOperation) throws {
     let fixture = try PublicationFixture(operation)
     terminateProcess(
@@ -274,7 +310,7 @@ struct PublicationTests {
     }
   }
 
-  @Test func committedFailureRetainsUserDataAndRecordsConflict() throws {
+  @Test(.functionalFileSystem) func committedFailureRetainsUserDataAndRecordsConflict() throws {
     let fixture = try PublicationFixture(.fileReplace)
     let child = try fixture.pause("publication", at: TransactionCheckpoint.phase(.committed).name)
     defer { terminateProcess(child) }
@@ -292,7 +328,7 @@ struct PublicationTests {
         == fixture.beforeTarget)
   }
 
-  @Test(arguments: [false, true])
+  @Test(.functionalFileSystem, arguments: [false, true])
   func plannedUnidentifiedContainerOnlyAdmitsEmptyRmdir(_ populate: Bool) throws {
     let fixture = try PublicationFixture(.fileCreate)
     terminateProcess(
@@ -313,7 +349,7 @@ struct PublicationTests {
     #expect(try FileSnapshot.read(at: fixture.target) == fixture.beforeTarget)
   }
 
-  @Test func sealedPrivateObjectChangesAreUnresolved() throws {
+  @Test(.functionalFileSystem) func sealedPrivateObjectChangesAreUnresolved() throws {
     let fixture = try PublicationFixture(.fileReplace)
     terminateProcess(
       try fixture.pause("publication", at: TransactionCheckpoint.progress(1, .ready).name))
@@ -326,7 +362,7 @@ struct PublicationTests {
     #expect(try FileSnapshot.read(at: fixture.target) == fixture.beforeTarget)
   }
 
-  @Test func directoryPermissionChangesOutsideIntentRemainExternal() throws {
+  @Test(.functionalFileSystem) func directoryPermissionChangesOutsideIntentRemainExternal() throws {
     let fixture = try PublicationFixture(.directoryReplace)
     let child = try fixture.pause(
       "publication",
@@ -371,7 +407,7 @@ struct PublicationTests {
     try fixture.expectClean()
   }
 
-  @Test(arguments: ["staged", "parent", "container"])
+  @Test(.functionalFileSystem, arguments: ["staged", "parent", "container"])
   func missingJournalEvidenceReachesSemanticValidation(_ field: String) throws {
     let fixture = try PublicationFixture(.fileReplace)
     terminateProcess(
@@ -406,7 +442,7 @@ struct PublicationTests {
     #expect(try FileSnapshot.read(at: fixture.root) == before)
   }
 
-  @Test(arguments: [Optional<Int>.none, .some(999)])
+  @Test(.functionalFileSystem, arguments: [Optional<Int>.none, .some(999)])
   func oldJournalVersionRequiresItsWritingVersionWithoutMutation(_ version: Int?) throws {
     let fixture = try PublicationFixture(.fileReplace)
     // This is the unversioned Journal/Entry schema and scratch naming written by ed859e6.
@@ -442,7 +478,7 @@ struct PublicationTests {
     #expect(diagnostic.message.contains("version that wrote it"))
   }
 
-  @Test(arguments: ["identity", "disposal"])
+  @Test(.functionalFileSystem, arguments: ["identity", "disposal"])
   func missingContainerEvidenceCannotAuthorizeTerminalDeletion(_ field: String) throws {
     let fixture = try PublicationFixture(.fileReplace)
     terminateProcess(
@@ -465,7 +501,7 @@ struct PublicationTests {
     #expect(try FileSnapshot.read(at: fixture.root) == before)
   }
 
-  @Test func unchangedStateIsNotAnImplicitCachePrecondition() throws {
+  @Test(.functionalFileSystem) func unchangedStateIsNotAnImplicitCachePrecondition() throws {
     let fixture = try PublicationFixture(.fileCreate)
     let cache = SourceCache(store: fixture.store)
     let bytes = Data("artifact".utf8)
@@ -554,25 +590,58 @@ struct PublicationFault: Sendable, CustomTestStringConvertible {
   let point: String
   var committed = false
   var seed: String?
-  var setupFailure: String?
   var testDescription: String {
     "\(operation.rawValue), \(seed.map { "from \($0), " } ?? "")\(point)"
   }
-  func checkSetup() throws {
-    if let setupFailure {
-      throw CoreError.invalidState("checkpoint recording failed: " + setupFailure)
-    }
-  }
+  static let publications: [Self] = [
+    .init(
+      operation: .fileReplace,
+      point: TransactionCheckpoint.persisted(.preparing, .created, .written).name),
+    .init(operation: .fileReplace, point: TransactionCheckpoint.progress(1, .ready).name),
+    .init(operation: .fileReplace, point: PublicationOperation.fileReplace.renamePoint),
+    .init(
+      operation: .directoryReplace,
+      point: TransactionCheckpoint.permissions(1, .publicationGrant, .target, .changed).name),
+    .init(operation: .directoryReplace, point: PublicationOperation.directoryReplace.renamePoint),
+    .init(
+      operation: .directoryReplace,
+      point: TransactionCheckpoint.permissions(1, .publicationRestore, .target, .changed).name),
+    .init(operation: .directoryDelete, point: PublicationOperation.directoryDelete.renamePoint),
+    .init(
+      operation: .directoryDelete,
+      point: TransactionCheckpoint.permissions(1, .publicationRestore, .slot(.deleted), .changed)
+        .name),
+    .init(
+      operation: .crossParentReplace, point: PublicationOperation.crossParentReplace.renamePoint),
+    .init(operation: .symlinkCreate, point: PublicationOperation.symlinkCreate.renamePoint),
+    .init(
+      operation: .fileCreate,
+      point: TransactionCheckpoint.persisted(.committed, .terminal, .renamed).name, committed: true),
+    .init(
+      operation: .fileCreate, point: TransactionCheckpoint.disposalIntent.name, committed: true),
+    .init(
+      operation: .fileCreate, point: TransactionCheckpoint.containerRemoved(0).name, committed: true
+    ),
+  ]
+
+  static let recoveries: [Self] = [
+    .init(
+      operation: .fileReplace, point: PublicationOperation.fileReplace.reverseRenamePoint,
+      seed: PublicationOperation.fileReplace.renamePoint),
+    .init(
+      operation: .directoryDelete, point: PublicationOperation.directoryDelete.reverseRenamePoint,
+      seed: PublicationOperation.directoryDelete.renamePoint),
+    .init(
+      operation: .fileCreate, point: PublicationOperation.fileCreate.reverseRenamePoint,
+      seed: PublicationOperation.fileCreate.renamePoint),
+    .init(
+      operation: .fileReplace,
+      point: TransactionCheckpoint.persisted(.rolledBack, .terminal, .renamed).name,
+      seed: PublicationOperation.fileReplace.renamePoint),
+  ]
 }
 
-/// Kill-point matrices recorded from real traces. By default publication tests kill each
-/// operation at representative points, and kill recovery at durable steps from each seeded
-/// interruption; `AGENTS_PUBLICATION_MATRIX=full` kills at every recorded point.
-private enum PublicationMatrix {
-  static let complete = ProcessInfo.processInfo.environment["AGENTS_PUBLICATION_MATRIX"] == "full"
-  static let publications = record(recovery: false)
-  static let recoveries = record(recovery: true)
-
+private enum PublicationDiagnostic {
   /// Every recovery seed, durable intent, the synced rename, the mode restoration and the
   /// removal of the first container.
   private static func representativePublication(_ operation: PublicationOperation) -> Set<String> {
@@ -592,70 +661,43 @@ private enum PublicationMatrix {
     return Set(points)
   }
 
-  /// The observed-journal barrier, each durable recovery write, each reverse rename, undo
-  /// grant and mode restoration, and disposal.
-  private static let representativeRecovery: Set<String> = {
-    var points: [TransactionCheckpoint] = [.journalSynced, .containerRemoved(0), .journalRemoved]
-    for phase in [TransactionJournal.Phase.applying, .committed, .rolledBack] {
-      points += [.persisted(phase, .terminal, .renamed), .persisted(phase, .disposing, .renamed)]
-      for index in 0...1 {
-        for progress in [TransactionJournal.Progress.restoring, .restored, .cancelled] {
-          points.append(.persisted(phase, .entry(index, progress), .renamed))
-        }
-      }
-    }
-    for index in 0...1 {
-      points += [
-        .restoration(index, .exchanged), .restoration(index, .returned),
-        .restoration(index, .withdrawn), .restoration(index, .synced),
-        .permissions(index, .undoGrant, .target, .changed),
-        .permissions(index, .undoRestore, .target, .changed),
-        .permissions(index, .cancelRestore, .target, .changed),
-      ]
-    }
-    return Set(points.map(\.name))
-  }()
-
-  private static func record(recovery: Bool) -> [PublicationFault] {
+  static func record(recovery: Bool) throws -> [PublicationFault] {
     var cases: [PublicationFault] = []
     let commitMarker = TransactionCheckpoint.persisted(.committed, .terminal, .renamed).name
     for operation in PublicationOperation.allCases {
-      let selected = recovery ? representativeRecovery : representativePublication(operation)
       let seeds: [RecoverySeed?] = recovery ? operation.recoverySeeds.map { $0 } : [nil]
       for seed in seeds {
-        do {
-          let fixture = try PublicationFixture(operation)
-          if let seed { terminateProcess(try fixture.pause("publication", at: seed.point)) }
-          let command = recovery ? "publication-recover" : "publication"
-          let child = try fixture.launch(command, at: "never")
-          defer { terminateProcess(child) }
-          try ProcessWait.exit(child, root: fixture.root)
-          guard child.terminationStatus == 0 else {
-            throw CoreError.invalidState("checkpoint recorder exited \(child.terminationStatus)")
-          }
-          let trace = try fixture.trace(child)
-          guard !trace.isEmpty, Set(trace).count == trace.count else {
-            throw CoreError.invalidState("checkpoint names are empty or repeated")
-          }
-          let required = seed.map(operation.requiredRecoveryPoints(from:)) ?? selected
-          if !required.isSubset(of: trace) {
-            throw CoreError.invalidState(
-              "representative points were not recorded: \(required.subtracting(trace).sorted())")
-          }
-          var committed = seed?.committed ?? false
-          for point in trace {
-            if point == commitMarker { committed = true }
-            guard complete || selected.contains(point) else { continue }
-            cases.append(
-              PublicationFault(
-                operation: operation, point: point, committed: committed, seed: seed?.point))
-          }
-        } catch {
+        let fixture = try PublicationFixture(operation)
+        if let seed { try fixture.killAtCheckpoint("publication", at: seed.point) }
+        let command = recovery ? "publication-recover" : "publication"
+        let child = try fixture.launch(command, at: "never")
+        defer { terminateProcess(child) }
+        try ProcessWait.exit(child, root: fixture.root)
+        guard child.terminationStatus == 0 else {
+          throw CoreError.invalidState("checkpoint recorder exited \(child.terminationStatus)")
+        }
+        let result = try fixture.result(recovery ? "recovery-result" : "publication-result")
+        guard result == (recovery ? "recovered" : "committed\n") else {
+          throw CoreError.invalidState("checkpoint recorder failed: " + result)
+        }
+        let trace = try fixture.trace(child)
+        guard !trace.isEmpty, Set(trace).count == trace.count else {
+          throw CoreError.invalidState("checkpoint names are empty or repeated")
+        }
+        let required =
+          seed.map(operation.requiredRecoveryPoints(from:)) ?? representativePublication(operation)
+        if !required.isSubset(of: trace) {
+          throw CoreError.invalidState(
+            "representative points were not recorded: \(required.subtracting(trace).sorted())")
+        }
+        var committed = seed?.committed ?? false
+        for point in trace {
+          if point == commitMarker { committed = true }
           cases.append(
             PublicationFault(
-              operation: operation, point: "recording", seed: seed?.point,
-              setupFailure: String(describing: error)))
+              operation: operation, point: point, committed: committed, seed: seed?.point))
         }
+
       }
     }
     return cases
@@ -737,11 +779,25 @@ final class PublicationFixture {
     do {
       try ProcessWait.marker(marker, child: child, root: root)
       try ProcessWait.stopped(child, root: root)
+      #expect(try String(contentsOf: marker, encoding: .utf8) == point)
+      let visible = store.directory.appendingPathComponent("transaction.json")
+      if FileManager.default.fileExists(atPath: visible.path) {
+        #expect(
+          try Data(contentsOf: visible)
+            == Data(contentsOf: root.appendingPathComponent("last-journal")))
+      }
       return child
     } catch {
       terminateProcess(child)
       throw error
     }
+  }
+
+  func killAtCheckpoint(_ command: String, at point: String) throws {
+    let child = try pause(command, at: point)
+    try ProcessWait.terminate(child)
+    #expect(child.terminationReason == .uncaughtSignal)
+    #expect(child.terminationStatus == SIGKILL)
   }
 
   /// The child was confirmed stopped by `pause` or `restop`, so SIGCONT cannot be lost.

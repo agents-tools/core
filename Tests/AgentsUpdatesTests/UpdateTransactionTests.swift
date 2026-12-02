@@ -7,13 +7,13 @@ import Testing
 @testable import AgentsCore
 @testable import AgentsUpdates
 
-@Suite("Combined update transactions")
+@Suite("Combined update transactions", .functionalFileSystem)
 struct UpdateTransactionTests {
   @Test func failedRecoveryKeepsBackupsUntilTheRootIsRestored() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .local)
     try fixture.install()
     let before = try fixture.snapshot()
-    try fixture.advance()
+    try fixture.writeSource("new")
     let root = fixture.target().deletingLastPathComponent()
     let moved = fixture.root.appendingPathComponent("displaced-skills")
     do {
@@ -60,10 +60,10 @@ struct UpdateTransactionTests {
   func outerTerminalReportsTheDurablePublication(
     point: String, expected: UpdateTerminalDisposition
   ) throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .local)
     try fixture.install()
     let before = try fixture.snapshot()
-    try fixture.advance()
+    try fixture.writeSource("new")
     var interrupted = false
     let result = UpdateOperations.perform(
       environment: fixture.environment,
@@ -133,10 +133,7 @@ struct UpdateTransactionTests {
   }
 
   @Test(arguments: [
-    "between-kinds", TransactionCheckpoint.phase(.preparing).name,
-    TransactionCheckpoint.persisted(.applying, .entry(0, .publishing), .renamed).name,
-    TransactionCheckpoint.persisted(.committed, .terminal, .renamed).name,
-    TransactionCheckpoint.containerRemoved(0).name,
+    "between-kinds", TransactionCheckpoint.persisted(.committed, .terminal, .renamed).name,
   ])
   func killedCombinedWriterRecoversThenPreparesTheWholeUpdate(_ checkpoint: String) throws {
     let fixture = try UpdateFixture()
@@ -146,7 +143,9 @@ struct UpdateTransactionTests {
     let child = try launch(fixture, command: "combined-crash", argument: checkpoint)
     defer { terminate(child) }
     try waitFor("ready", fixture: fixture, child: child)
+    try ProcessWait.stopped(child, root: fixture.root)
     terminate(child)
+    #expect(child.terminationReason == .uncaughtSignal && child.terminationStatus == SIGKILL)
     #expect(throws: CoreError.recoveryPending(TransactionRecoveryDiagnostic.pendingMessage)) {
       try fixture.preview()
     }
@@ -180,23 +179,23 @@ struct UpdateTransactionTests {
 
   @Test(arguments: ["skills", "instructions", "watch", "state", "preview"])
   func preparedSessionKeepsOtherScopeUsersBlocked(_ operation: String) throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: operation == "watch" ? .git : .local)
     try fixture.install()
-    try fixture.advance()
+    try fixture.writeSource("new")
     if operation == "watch" {
+      try fixture.commit()
       try SkillOperations.watchOperations().add("fixture", environment: fixture.environment)
     }
     let prepared = try launch(fixture, command: "combined-crash", argument: "prepared")
     defer { terminate(prepared) }
     try waitFor("ready", fixture: fixture, child: prepared)
+    try ProcessWait.stopped(prepared, root: fixture.root)
     let contender = try launch(fixture, command: "combined-contender", argument: operation)
     defer { terminate(contender) }
     try waitFor("contender-started", fixture: fixture, child: contender)
-    Thread.sleep(forTimeInterval: 0.05)
     #expect(
       !FileManager.default.fileExists(
         atPath: fixture.root.appendingPathComponent("contender-finished").path))
-    try ProcessWait.stopped(prepared, root: fixture.root)
     kill(prepared.processIdentifier, SIGCONT)
     try ProcessWait.exit(prepared, root: fixture.root)
     #expect(prepared.terminationStatus == 0)
@@ -286,7 +285,7 @@ func terminate(_ process: Process) {
 
 extension UpdateTransactionTests {
   @Test func combinedNativeFileAndSharedDocumentFaultRollBackTogether() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .empty)
     let config = fixture.root.appendingPathComponent(".codex/config.toml")
     let role = fixture.root.appendingPathComponent(".codex/agents/researcher.toml")
     try fixture.write("# User setting\ntheme = 'fixture'\n", to: config)

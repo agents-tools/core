@@ -1,11 +1,12 @@
 import AgentsCore
 import AgentsManifest
 import Foundation
+import StateTestSupport
 import Testing
 
 @testable import Components
 
-@Suite("Indexed component resources", .serialized)
+@Suite("Indexed component resources", .functionalFileSystem)
 struct ArtifactLinkingTests {
   @Test func nestedArtifactFilesAreScopedAndContained() throws {
     let fixture = try LinkFixture()

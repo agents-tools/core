@@ -5,7 +5,7 @@ import Testing
 
 @testable import AgentsCore
 
-@Suite("Prepared state evidence")
+@Suite("Prepared state evidence", .functionalFileSystem)
 struct PreparationEvidenceTests {
   @Test func dataSealingRejectsAnUnexpectedExecutableMode() throws {
     let fixture = try PublicationFixture(.fileCreate)

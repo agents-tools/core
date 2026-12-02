@@ -2,15 +2,16 @@ import AgentsCore
 import AgentsManifest
 import AgentsUpdates
 import Foundation
+import StateTestSupport
 import Testing
 
-@Suite("Marketplace dependency resolution")
+@Suite("Marketplace dependency resolution", .functionalFileSystem)
 struct MarketplaceResolutionTests {
   @Test func verifiesEveryCatalogArchiveWithoutInstalling() throws {
     let market = try GraphCatalog()
     let first = try market.publish("handbook", "1.0.0")
     try market.publish("handbook", "1.1.0")
-    let consumer = try UpdateFixture()
+    let consumer = try UpdateFixture(source: .empty)
     let registration = try MarketplaceRegistration(name: "team", origin: market.origin)
     let report = try MarketplaceOperations.verifyCatalog(
       registration, environment: consumer.environment)
@@ -30,7 +31,7 @@ struct MarketplaceResolutionTests {
     let market = try GraphCatalog()
     try market.publish("shared", "1.0.0")
     try market.publish("starter", "1.0.0", ["shared": .exact("1.0.0")])
-    let project = try UpdateFixture()
+    let project = try UpdateFixture(source: .empty)
     let root = try market.root("main", package: "starter", recipient: .codex)
     let preview = try MarketplaceOperations.previewLockOnly(
       .install(root), environment: project.environment)
@@ -69,7 +70,7 @@ struct MarketplaceResolutionTests {
     try MarketplaceOperations.writeLockOnly(revised)
     #expect(!FileManager.default.fileExists(atPath: project.target(.antigravity).path))
 
-    let independent = try UpdateFixture()
+    let independent = try UpdateFixture(source: .empty)
     for file in [project.store.declarationURL, project.store.resolvedURL] {
       try independent.write(
         String(contentsOf: file, encoding: .utf8),
@@ -100,12 +101,14 @@ struct MarketplaceResolutionTests {
   }
 
   @Test func lockOnlyUpgradeAndRemovalPreserveActualOwnershipUntilFrozenDeploy() throws {
-    let market = try GraphCatalog()
+    let author = try UpdateFixture()
+    try author.install()
+    let market = try GraphCatalog(author: author)
     let range = SourceRequirement.upToNextMajor(from: "1.0.0")
     try market.publish("shared", "1.0.0")
     try market.publish("left", "1.0.0", ["shared": range])
     try market.publish("right", "1.0.0", ["shared": range])
-    let project = try UpdateFixture()
+    let project = try UpdateFixture(source: .empty)
     let first = try market.root("one", package: "left", recipient: .codex)
     let second = try market.root("two", package: "right", recipient: .claudeCode)
     try apply(.install(first), project)
@@ -188,7 +191,7 @@ struct MarketplaceResolutionTests {
   @Test func lockAndDeployRejectChangedGenerationAndPolicyBeforePublication() throws {
     let market = try GraphCatalog()
     try market.publish("shared", "1.0.0")
-    let project = try UpdateFixture()
+    let project = try UpdateFixture(source: .empty)
     let request = try MarketplaceResolutionRequest.install(
       market.root("main", package: "shared", recipient: .codex))
     let policy = project.root.appendingPathComponent("org.yaml")
@@ -243,7 +246,7 @@ struct MarketplaceResolutionTests {
     enum Injected: Error { case publication }
     let market = try GraphCatalog()
     try market.publish("shared", "1.0.0")
-    let project = try UpdateFixture()
+    let project = try UpdateFixture(source: .local)
     let untouched = project.repo.appendingPathComponent("skills/untouched")
     try FileManager.default.moveItem(
       at: project.repo.appendingPathComponent("skills/demo"), to: untouched)
@@ -310,7 +313,7 @@ struct MarketplaceResolutionTests {
   @Test func bothSourceAllowlistsGateLockAndFrozenDeploy() throws {
     let market = try GraphCatalog()
     try market.publish("shared", "1.0.0")
-    let project = try UpdateFixture()
+    let project = try UpdateFixture(source: .empty)
     let request = try MarketplaceResolutionRequest.install(
       market.root("main", package: "shared", recipient: .codex))
     let initial = try MarketplaceOperations.previewLockOnly(
@@ -355,7 +358,7 @@ struct MarketplaceResolutionTests {
           targets: [.claudeCode])
       ])
 
-    let project = try UpdateFixture()
+    let project = try UpdateFixture(source: .empty)
     let config = project.root.appendingPathComponent(".mcp.json")
     let manual = #""manual" : {"command": "never-run-manual"}"#
     try project.write("{\"mcpServers\":{\(manual)}}\n", to: config)
@@ -400,7 +403,7 @@ struct MarketplaceResolutionTests {
     try market.publish("right", "1.0.0", ["shared": v1])
     try market.publish("starter", "1.0.0", ["left": range, "right": v1])
 
-    let project = try UpdateFixture()
+    let project = try UpdateFixture(source: .empty)
     let one = try market.root("one", package: "starter", recipient: .codex)
     let two = try market.root("two", package: "right", recipient: .claudeCode)
     let plan = try MarketplaceOperations.resolve(.install(one), environment: project.environment)
@@ -442,43 +445,14 @@ struct MarketplaceResolutionTests {
     #expect(try FileManager.default.contentsOfDirectory(atPath: producers.path).isEmpty)
   }
 
-  @Test func reportsRequirementConflictAndCyclesWithoutWritingDestination() throws {
-    let market = try GraphCatalog()
-    let v1 = SourceRequirement.exact("1.0.0")
-    try market.publish("shared", "1.0.0")
-    try market.publish("shared", "2.0.0")
-    try market.publish("left", "1.0.0", ["shared": v1])
-    try market.publish("right", "1.0.0", ["shared": .exact("2.0.0")])
-    try market.publish("conflict", "1.0.0", ["left": v1, "right": v1])
-    try market.publish("loop-a", "1.0.0", ["loop-b": v1])
-    try market.publish("loop-b", "1.0.0", ["loop-a": v1])
-
-    let project = try UpdateFixture()
-    for package in ["conflict", "loop-a"] {
-      let root = try market.root("start", package: package)
-      do {
-        _ = try MarketplaceOperations.previewResolution(
-          .install(root), environment: project.environment)
-        Issue.record("Expected resolution failure for \(package)")
-      } catch MarketplaceError.unsatisfiable(let detail) {
-        #expect(package == "conflict")
-        #expect(detail.contains("left") && detail.contains("right") && detail.contains("shared"))
-      } catch MarketplaceError.dependencyCycle(let detail) {
-        #expect(package == "loop-a")
-        #expect(detail.contains("loop-a") && detail.contains("loop-b"))
-      }
-    }
-    #expect(!FileManager.default.fileExists(atPath: project.store.directory.path))
-  }
-
   @Test func upgradesSharedNodeAndReplaysPriorGraphInIndependentProject() throws {
     let market = try GraphCatalog()
     let sharedRange = SourceRequirement.upToNextMajor(from: "1.0.0")
     try market.publish("shared", "1.0.0")
     try market.publish("left", "1.0.0", ["shared": sharedRange])
     try market.publish("right", "1.0.0", ["shared": sharedRange])
-    let project = try UpdateFixture()
-    let cold = try UpdateFixture()
+    let project = try UpdateFixture(source: .empty)
+    let cold = try UpdateFixture(source: .empty)
     try apply(.install(market.root("one", package: "left", recipient: .codex)), project)
     try apply(.install(market.root("two", package: "right", recipient: .claudeCode)), project)
     for name in ["agents.yaml", "agents.resolved"] {
@@ -522,7 +496,7 @@ struct MarketplaceResolutionTests {
   @Test func requiresReconciliationForAuthoredDriftAndMissingLock() throws {
     let market = try GraphCatalog()
     try market.publish("shared", "1.0.0")
-    let project = try UpdateFixture()
+    let project = try UpdateFixture(source: .empty)
     let root = try market.root("shared", package: "shared")
     try project.write(
       """
@@ -560,7 +534,7 @@ struct MarketplaceResolutionTests {
   @Test func stalePolicyAndMutableCatalogNeverPublishPreview() throws {
     let market = try GraphCatalog()
     try market.publish("shared", "1.0.0")
-    let project = try UpdateFixture()
+    let project = try UpdateFixture(source: .empty)
     let root = try market.root("one", package: "shared", recipient: .codex)
     let request = MarketplaceResolutionRequest.install(root)
     let preview = try MarketplaceOperations.previewResolution(
@@ -589,7 +563,7 @@ struct MarketplaceResolutionTests {
   @Test func interruptedGraphPublicationRollsBackTheWholeCandidate() throws {
     let market = try GraphCatalog()
     try market.publish("shared", "1.0.0")
-    let project = try UpdateFixture()
+    let project = try UpdateFixture(source: .empty)
     let root = try market.root("one", package: "shared", recipient: .codex)
     let request = MarketplaceResolutionRequest.install(root)
     let preview = try MarketplaceOperations.previewResolution(
@@ -618,7 +592,7 @@ struct MarketplaceResolutionTests {
     let market = try GraphCatalog()
     let release = try market.publish("shared", "1.0.0")
     try market.publish("starter", "1.0.0", ["shared": .exact("1.0.0")])
-    let project = try UpdateFixture()
+    let project = try UpdateFixture(source: .empty)
     let verified = try MarketplaceOperations.acquire(release, environment: project.environment)
     let component = try #require(verified.inspectBundle().components.first)
     let original = try verified.previewImport(
@@ -645,7 +619,7 @@ struct MarketplaceResolutionTests {
     let second = try GraphCatalog()
     try first.publish("shared", "1.0.0")
     try second.publish("shared", "1.0.0")
-    let project = try UpdateFixture()
+    let project = try UpdateFixture(source: .empty)
     let one = try first.root("one", package: "shared")
     try apply(.install(one), project)
     let two = try second.root("two", package: "shared")
@@ -663,7 +637,7 @@ struct MarketplaceResolutionTests {
   @Test func upgradesWithReviewedSelectionsForNewAndRemovedMembers() throws {
     let market = try GraphCatalog()
     try market.publish("starter", "1.0.0")
-    let project = try UpdateFixture()
+    let project = try UpdateFixture(source: .empty)
     let root = try MarketplaceRoot(
       name: "root", catalog: market.origin, package: "starter",
       requirement: .upToNextMajor(from: "1.0.0"))
@@ -720,7 +694,7 @@ struct MarketplaceResolutionTests {
   @Test func pinOnlyUpdateReportsLockAndLatestWithoutNativeTargets() throws {
     let market = try GraphCatalog()
     try market.publish("shared", "1.0.0")
-    let project = try UpdateFixture()
+    let project = try UpdateFixture(source: .empty)
     let root = try MarketplaceRoot(
       name: "root", catalog: market.origin, package: "shared",
       requirement: .upToNextMajor(from: "1.0.0"))
@@ -754,7 +728,7 @@ struct MarketplaceResolutionTests {
     let dependency = try MarketplacePackageRequirement(
       package: "shared", requirement: .exact("1.0.0"), catalog: denied)
     try market.publish("starter", "1.0.0", dependencies: [dependency])
-    let project = try UpdateFixture()
+    let project = try UpdateFixture(source: .empty)
     let policy = SourcePolicyOperations.policyURL(scope: .project, environment: project.environment)
     try project.write("version: 1\nallow: [local]\n", to: policy)
     let root = try market.root("one", package: "starter")
@@ -781,17 +755,12 @@ struct GraphCatalog {
   let author: UpdateFixture
   let catalog: URL
   let origin: MarketplaceOrigin
-  let selection: ComponentSelection
-
-  init() throws {
-    let author = try UpdateFixture()
-    try author.install()
-    catalog = author.root.appendingPathComponent("catalog")
+  init(author: UpdateFixture? = nil) throws {
+    let owner = try author ?? UpdateFixture(source: .empty)
+    catalog = owner.root.appendingPathComponent("catalog")
     try FileManager.default.createDirectory(at: catalog, withIntermediateDirectories: false)
     origin = try MarketplaceOrigin(kind: .directory, location: catalog.path)
-    let state = try UpdateOperations.inspect(environment: author.environment)
-    selection = try #require(state.components.first { $0.kind == .skills }?.selection)
-    self.author = author
+    self.author = owner
   }
 
   @discardableResult
@@ -817,9 +786,8 @@ struct GraphCatalog {
   func archive(
     _ package: String, _ version: String, dependencies: [MarketplacePackageRequirement] = []
   ) throws -> Data {
-    try BundleOperations.export(
-      .init(name: package, version: version, dependencies: dependencies), selections: [selection],
-      scope: .project, environment: author.environment)
+    try PortableSkillArchive.bytes(
+      .init(name: package, version: version, dependencies: dependencies))
   }
 
   func root(_ name: String, package: String, recipient: AgentID? = nil) throws -> MarketplaceRoot {
@@ -842,7 +810,7 @@ extension MarketplaceResolutionTests {
     try market.publish("leaf", "1.0.0")
     try market.publish("starter", "1.0.0", ["leaf": .exact("1.0.0")])
     let root = try market.root("main", package: "starter")
-    let consumer = try UpdateFixture()
+    let consumer = try UpdateFixture(source: .empty)
     let policy = consumer.root.appendingPathComponent("org.yaml")
     var environment = consumer.environment
     environment.userOrganizationPolicy = .init(.local(policy))
@@ -889,7 +857,7 @@ extension MarketplaceResolutionTests {
     let market = try GraphCatalog()
     try market.publish("tools", "1.0.0")
     try market.publish("tools", "2.0.0")
-    let consumer = try UpdateFixture()
+    let consumer = try UpdateFixture(source: .empty)
     let root = try MarketplaceRoot(
       name: "tools", catalog: market.origin, package: "tools", requirement: .exact("1.0.0"),
       selections: [

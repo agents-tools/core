@@ -342,26 +342,45 @@ They regenerate into temporary directories and compare committed bytes.
 `swift test` checks YAML admission, complete domain round trips, source maps,
 lossless edits and the existing lifecycle contracts.
 
-Run the package's build, test, generation and formatting checks:
+Run the package checks from the checkout root. The default parallel suites
+include value tests, file-backed ownership and durability checks, and
+process-death and transport tests. The test build enables testability for
+`@testable` imports on the native SwiftPM builder.
 
-```bash
-swift build
-env -u CODEX_HOME -u CLAUDE_CONFIG_DIR -u XDG_CONFIG_HOME \
-  -u XDG_STATE_HOME -u XDG_CACHE_HOME swift test
-swift build -c release
-python3 Scripts/generate-manifest-schema.py --check
-swift format lint --strict --configuration .swift-format \
-  --recursive Package.swift Sources Tests
-```
+```sh
+(
+  set -eu
+  isolated() (
+    set -eu
+    test_home=$(mktemp -d)
+    trap 'rm -rf "$test_home"' 0
+    trap 'exit 1' HUP INT TERM
+    for key in $(env | sed -n -e 's/^\(XDG_[A-Za-z0-9_]*\)=.*/\1/p' \
+                            -e 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p'); do
+      unset "$key"
+    done
+    env -u CODEX_HOME -u CLAUDE_CONFIG_DIR -u SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH \
+        -u AGENTS_TEST_LIFECYCLE_TLS -u AGENTS_TEST_HOSTED_TLS -u AGENTS_PUBLICATION_MATRIX \
+        HOME="$test_home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null "$@"
+  )
 
-By default, publication tests kill each operation at representative points, and
-kill recovery at durable steps from each seeded interruption. When changing the
-transaction protocol, also kill at every recorded point:
+  isolated swift build
+  isolated swift build -c release
+  isolated python3 Scripts/generate-manifest-schema.py --check
+  isolated xcrun swift-format lint --strict --configuration .swift-format \
+    --recursive Package.swift Sources Tests
+  for cfg in debug release; do
+    isolated swift build --build-tests -c "$cfg" -Xswiftc -enable-testing
+    isolated swift test --skip-build -c "$cfg" -Xswiftc -enable-testing
+  done
 
-```bash
-env -u CODEX_HOME -u CLAUDE_CONFIG_DIR -u XDG_CONFIG_HOME \
-  -u XDG_STATE_HOME -u XDG_CACHE_HOME AGENTS_PUBLICATION_MATRIX=full \
-  swift test --filter PublicationTests
+  # For transaction protocol changes, also run the exhaustive process-death diagnostic.
+  # isolated env AGENTS_PUBLICATION_MATRIX=full swift test --skip-build -c debug --filter PublicationTests
+
+  # Supplemental macOS HTTPS lifecycle and hosted marketplace tests.
+  # isolated env AGENTS_TEST_LIFECYCLE_TLS=1 swift test --skip-build -c debug --filter PackageLifecycleTLSTests
+  # isolated env AGENTS_TEST_HOSTED_TLS=1 swift test --skip-build -c debug --filter HostedMarketplaceTLSTests
+)
 ```
 
 The required checks are `policy / policy` and `validate / result`, provided by
@@ -374,8 +393,7 @@ publication matrix; the full publication matrix is not part of CI. macOS also
 runs a release build and strict formatting with `.swift-format` over
 `Package.swift`, `Sources` and `Tests`. The test suites include subprocess
 recovery tests. The configuration owns the Linux compiler version and image
-digest. The suites run serially so other test cases cannot starve subprocess
-deadlines. Linux uses the checkout owner to exercise kernel permission checks,
+digest. Linux uses the checkout owner to exercise kernel permission checks,
 with Python 3 for the loopback HTTP fixture and Perl through Git.
 
 Render and check the committed

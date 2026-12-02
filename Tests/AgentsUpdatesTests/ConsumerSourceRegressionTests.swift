@@ -7,7 +7,7 @@ import Foundation
 import StateTestSupport
 import Testing
 
-@Suite("Consumer local source provenance", .serialized)
+@Suite("Consumer local source provenance", .functionalFileSystem)
 struct ConsumerSourceRegressionTests {
   private func declare(_ fixture: UpdateFixture, mode: InstallMode = .copy, source: URL? = nil)
     throws
@@ -103,7 +103,7 @@ struct ConsumerSourceRegressionTests {
   }
 }
 
-@Suite("Consumer native instruction projection", .serialized)
+@Suite("Consumer native instruction projection", .functionalFileSystem)
 struct ConsumerProjectionRegressionTests {
   @Test(arguments: [InstallScope.project, .user])
   func nativeCommandDoesNotBecomeInstructionTarget(_ scope: InstallScope) throws {

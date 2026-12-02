@@ -1,12 +1,13 @@
 import AgentsManifest
 import Foundation
 import NativeDocuments
+import StateTestSupport
 import Testing
 
 @testable import AgentsCore
 @testable import Components
 
-@Suite("Native MCP mapping and replay")
+@Suite("Native MCP mapping and replay", .functionalFileSystem)
 struct NativeMCPTests {
   @Test(arguments: NativeMCPScope.allCases)
   func claudeRegionsPreserveClientAndOtherScopeState(_ scope: NativeMCPScope) throws {

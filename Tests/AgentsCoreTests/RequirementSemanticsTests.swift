@@ -1,9 +1,10 @@
 import Foundation
+import StateTestSupport
 import Testing
 
 @testable import AgentsCore
 
-@Suite("Requirement semantics")
+@Suite("Requirement semantics", .functionalFileSystem)
 struct RequirementSemanticsTests {
   @Test(arguments: [
     (

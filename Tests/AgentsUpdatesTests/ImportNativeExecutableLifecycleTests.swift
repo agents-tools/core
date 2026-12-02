@@ -2,8 +2,10 @@ import AgentsCore
 import AgentsUpdates
 import Components
 import Foundation
+import StateTestSupport
 import Testing
 
+@Suite(.functionalFileSystem)
 struct ImportNativeExecutableLifecycleTests {
   @Test(arguments: [false, true], [(false, false), (false, true), (true, false), (true, true)])
   func nativeContainerExecutableUsesItsDeclaredInputRoot(

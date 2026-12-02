@@ -5,7 +5,7 @@ import Testing
 
 @testable import AgentsCore
 
-@Suite("Transaction metadata")
+@Suite("Transaction metadata", .functionalFileSystem)
 struct TransactionMetadataTests {
   @Test(arguments: [
     "complete", TransactionCheckpoint.progress(0, .publishing).name,

@@ -6,7 +6,7 @@ import Testing
 
 @testable import AgentsCore
 
-@Suite("Shared native physical targets")
+@Suite("Shared native physical targets", .functionalFileSystem)
 struct SharedTargetTests {
   @Test func localAndUserWritersKeepOnePrivateGenerationAcrossScopesAndAliases() throws {
     let fixture = try SharedFixture()
@@ -181,13 +181,8 @@ struct SharedTargetTests {
   }
 
   @Test(arguments: [
-    "journal.preparing.created.written", "journal.preparing.created.renamed",
-    "shared.0.reservation.created",
-    "shared.0.reservation.halfWritten", "shared.0.reservation.written",
-    "shared.0.reservation.published", "shared.0.reservation.synced", "shared.ready",
-    "stage.0.writeCreated", "publish.0.exchanged", "entry.0.applied", "entry.2.applied",
-    "journal.committed", "disposal.0.removed", "journal.finalized",
-    "shared.0.reservation.removed", "journal.unlinked",
+    "shared.0.reservation.halfWritten", "shared.0.reservation.published", "shared.ready",
+    "publish.0.exchanged", "journal.committed", "journal.finalized",
   ])
   func sharedCrashWindowsRecoverOneGeneration(_ point: String) throws {
     let fixture = try SharedFixture()
@@ -198,7 +193,9 @@ struct SharedTargetTests {
     defer { terminateProcess(child) }
     try ProcessWait.marker(
       fixture.root.appendingPathComponent("ready"), child: child, root: fixture.root)
+    try ProcessWait.stopped(child, root: fixture.root)
     terminateProcess(child)
+    #expect(child.terminationReason == .uncaughtSignal && child.terminationStatus == SIGKILL)
     let observed =
       point == "journal.preparing.created.written"
       ? fixture.a.directory.appendingPathComponent("transaction.new")
@@ -230,6 +227,18 @@ struct SharedTargetTests {
     #expect(
       try DirectoryHandle(at: fixture.receiptURL().deletingLastPathComponent()).names().sorted()
         == ["lock", "receipt"])
+  }
+
+  @Test(.enabled(if: ProcessInfo.processInfo.environment["AGENTS_PUBLICATION_MATRIX"] == "full"))
+  func exhaustiveSharedPublicationTests() throws {
+    for point in [
+      "journal.preparing.created.written", "journal.preparing.created.renamed",
+      "shared.0.reservation.created", "shared.0.reservation.written", "shared.0.reservation.synced",
+      "stage.0.writeCreated", "entry.0.applied", "entry.2.applied",
+      "disposal.0.removed", "shared.0.reservation.removed", "journal.unlinked",
+    ] {
+      try sharedCrashWindowsRecoverOneGeneration(point)
+    }
   }
 
   @Test(arguments: [false, true])
@@ -807,15 +816,17 @@ struct SharedTargetTests {
         Thread.detachNewThread {
           defer { finished.signal() }
           do {
-            try writer.withLock(footprint: [.claudeMCPLocal]) {
-              let target = try writer.nativeTarget(for: .claudeMCPLocal)
-              let transaction = FileTransaction(store: writer)
-              try transaction.replacePrivate(
-                try writer.preparePrivateMaterialization(target), provider: SharedBindings()
-              ) { _ in
-                Data("secret sibling; concurrently installed".utf8)
+            try FunctionalFileSystem.run {
+              try writer.withLock(footprint: [.claudeMCPLocal]) {
+                let target = try writer.nativeTarget(for: .claudeMCPLocal)
+                let transaction = FileTransaction(store: writer)
+                try transaction.replacePrivate(
+                  try writer.preparePrivateMaterialization(target), provider: SharedBindings()
+                ) { _ in
+                  Data("secret sibling; concurrently installed".utf8)
+                }
+                try transaction.commit()
               }
-              try transaction.commit()
             }
           } catch { Issue.record(error) }
         }

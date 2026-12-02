@@ -8,7 +8,8 @@ import Testing
 
 @Suite("State transactions")
 struct StateTransactionTests {
-  @Test func recoveringACacheJournalDoesNotCommitTheCombinedOutcome() throws {
+  @Test(.functionalFileSystem) func recoveringACacheJournalDoesNotCommitTheCombinedOutcome() throws
+  {
     let fixture = try TransactionFixture()
     let combined = TransactionOutcome()
     let parent = fixture.store.cacheDirectory.appendingPathComponent("artifact-content")
@@ -39,61 +40,89 @@ struct StateTransactionTests {
     }
   }
 
-  @Test func failuresAtEveryCheckpointRecoverOneGeneration() throws {
+  @Test(.functionalFileSystem) func failuresAtEveryCheckpointRecoverOneGeneration() async throws {
+    try #require(!DirectoryHandle.usesStrictSynchronization)
+    let template = try TransactionFixture()
+    defer { withExtendedLifetime(template) {} }
+    let seed = template.root
     var checkpoints: [String] = []
     do {
-      let fixture = try TransactionFixture()
+      let fixture = try TransactionFixture(copying: seed)
       try fixture.commit { checkpoints.append($0) }
     }
     #expect(checkpoints.contains(TransactionCheckpoint.phase(.committed).name))
-    for failure in Set(checkpoints).sorted() {
-      let fixture = try TransactionFixture()
-      var committed = false
-      #expect(throws: CoreError.invalidState("injected failure")) {
-        try fixture.commit { step in
-          if step == TransactionCheckpoint.persisted(.committed, .terminal, .renamed).name {
-            committed = true
+    try await withThrowingTaskGroup(of: Void.self) { group in
+      for failure in Set(checkpoints).sorted() {
+        group.addTask {
+          let fixture = try TransactionFixture(copying: seed)
+          var committed = false
+          #expect(throws: CoreError.invalidState("injected failure")) {
+            try fixture.commit { step in
+              if step == TransactionCheckpoint.persisted(.committed, .terminal, .renamed).name {
+                committed = true
+              }
+              if step == failure { throw CoreError.invalidState("injected failure") }
+            }
           }
-          if step == failure { throw CoreError.invalidState("injected failure") }
+          try fixture.check(committed: committed)
+          #expect(
+            !FileManager.default.fileExists(
+              atPath: fixture.store.directory.appendingPathComponent("transaction.json").path))
         }
       }
-      try fixture.check(committed: committed)
-      #expect(
-        !FileManager.default.fileExists(
-          atPath: fixture.store.directory.appendingPathComponent("transaction.json").path))
+      try await group.waitForAll()
     }
   }
 
-  @Test(arguments: [
-    TransactionCheckpoint.phase(.preparing).name,
-    TransactionCheckpoint.persisted(.preparing, .created, .renamed).name,
-    TransactionCheckpoint.progress(0, .ready).name, TransactionCheckpoint.progress(4, .ready).name,
-    TransactionCheckpoint.progress(0, .publishing).name,
-    TransactionCheckpoint.progress(0, .applied).name,
-    TransactionCheckpoint.progress(1, .applied).name,
-    TransactionCheckpoint.progress(2, .applied).name,
-    TransactionCheckpoint.progress(3, .applied).name,
-    TransactionCheckpoint.progress(4, .applied).name,
-    TransactionCheckpoint.progress(5, .applied).name,
-    TransactionCheckpoint.publication(5, .exchanged).name,
-    TransactionCheckpoint.publication(0, .exchanged).name,
-    TransactionCheckpoint.persisted(.applying, .entry(0, .publishing), .renamed).name,
-    TransactionCheckpoint.persisted(.committed, .terminal, .renamed).name,
-    TransactionCheckpoint.phase(.committed).name, TransactionCheckpoint.containerRemoved(0).name,
-  ])
+  @Test(
+    .functionalFileSystem,
+    arguments: [
+      TransactionCheckpoint.progress(0, .applied).name,
+      TransactionCheckpoint.persisted(.committed, .terminal, .renamed).name,
+    ])
   func killedWriterIsReportedToReadersAndRecoveredByTheNextWriter(_ step: String) throws {
+    try checkReaderAndNextWriterAfterInterruption(at: step)
+  }
+
+  @Test(
+    .functionalFileSystem,
+    .enabled(if: ProcessInfo.processInfo.environment["AGENTS_PUBLICATION_MATRIX"] == "full"),
+    arguments: [
+      TransactionCheckpoint.phase(.preparing).name,
+      TransactionCheckpoint.persisted(.preparing, .created, .renamed).name,
+      TransactionCheckpoint.progress(0, .ready).name,
+      TransactionCheckpoint.progress(4, .ready).name,
+      TransactionCheckpoint.progress(0, .publishing).name,
+      TransactionCheckpoint.progress(1, .applied).name,
+      TransactionCheckpoint.progress(2, .applied).name,
+      TransactionCheckpoint.progress(3, .applied).name,
+      TransactionCheckpoint.progress(4, .applied).name,
+      TransactionCheckpoint.progress(5, .applied).name,
+      TransactionCheckpoint.publication(5, .exchanged).name,
+      TransactionCheckpoint.publication(0, .exchanged).name,
+      TransactionCheckpoint.persisted(.applying, .entry(0, .publishing), .renamed).name,
+      TransactionCheckpoint.phase(.committed).name, TransactionCheckpoint.containerRemoved(0).name,
+    ])
+  func exhaustiveReaderPublicationTests(_ step: String) throws {
+    try checkReaderAndNextWriterAfterInterruption(at: step)
+  }
+
+  private func checkReaderAndNextWriterAfterInterruption(at step: String) throws {
     let fixture = try TransactionFixture()
     let child = try stateTestProcess(root: fixture.root, arguments: ["crash", step])
     defer { terminateProcess(child) }
     try ProcessWait.marker(
       fixture.root.appendingPathComponent("ready"), child: child, root: fixture.root)
+    try ProcessWait.stopped(child, root: fixture.root)
     // At every interruption point the replaced installation still has a directory entry.
     #expect(
       FileManager.default.fileExists(
         atPath: fixture.root.appendingPathComponent(".agents/skills/target/SKILL.md").path))
     terminateProcess(child)
-    #expect(child.terminationReason == .uncaughtSignal)
+    #expect(child.terminationReason == .uncaughtSignal && child.terminationStatus == SIGKILL)
+    let beforeRead = try FileSnapshot.read(at: fixture.root)
     #expect(throws: pendingRecovery) { try fixture.store.loadResolved() }
+    #expect(try FileSnapshot.read(at: fixture.root) == beforeRead)
     #expect(throws: CoreError.transactionRecovered(fixture.store.directory.path)) {
       try fixture.store.withLock {}
     }
@@ -104,7 +133,7 @@ struct StateTransactionTests {
     try fixture.check(committed: committed.contains(step))
   }
 
-  @Test func serializesSeparateWriterProcesses() throws {
+  @Test(.functionalFileSystem) func serializesSeparateWriterProcesses() throws {
     let fixture = try TransactionFixture()
     let children = try (0..<4).map {
       try stateTestProcess(root: fixture.root, arguments: ["writer", "writer-\($0)"])
@@ -121,14 +150,20 @@ struct StateTransactionTests {
 final class TransactionFixture {
   let root: URL
   let store: StateStore
-  init() throws {
-    root = try temporaryDirectory()
+  init(copying seed: URL? = nil) throws {
+    let files = FileManager.default
+    root = files.temporaryDirectory.appendingPathComponent("agents-tests-" + UUID().uuidString)
     store = StateStore(
       scope: .project,
       environment: RuntimeEnvironment(
         projectDirectory: root,
         homeDirectory: root.appendingPathComponent("home"), environment: [:]))
     do {
+      if let seed {
+        try files.copyItem(at: seed, to: root)
+        return
+      }
+      try files.createDirectory(at: root, withIntermediateDirectories: false)
       try store.save(declaration: Declaration(), resolved: ResolvedState())
       try Data("old instructions".utf8).write(to: root.appendingPathComponent("AGENTS.md"))
       for name in [".agents/skills/target", "new", ".agent/cache/artifact-content/pruned"] {
@@ -189,7 +224,7 @@ final class TransactionFixture {
 }
 
 extension StateTransactionTests {
-  @Test func recoversAnInterruptedInitialJournalWrite() throws {
+  @Test(.functionalFileSystem) func recoversAnInterruptedInitialJournalWrite() throws {
     let root = try temporaryDirectory()
     defer { removeTemporaryDirectory(root) }
     let store = StateStore(scope: .project, environment: RuntimeEnvironment(projectDirectory: root))
@@ -204,10 +239,12 @@ extension StateTransactionTests {
     #expect(!FileManager.default.fileExists(atPath: staging.path))
   }
 
-  @Test(arguments: [
-    "{broken",
-    "{\"id\":\"00000000-0000-0000-0000-000000000000\",\"phase\":\"committed\",\"entries\":[],\"directories\":[],\"discarded\":true}",
-  ])
+  @Test(
+    .functionalFileSystem,
+    arguments: [
+      "{broken",
+      "{\"id\":\"00000000-0000-0000-0000-000000000000\",\"phase\":\"committed\",\"entries\":[],\"directories\":[],\"discarded\":true}",
+    ])
   func corruptJournalDoesNotChangeState(_ json: String) throws {
     let root = try temporaryDirectory()
     defer { removeTemporaryDirectory(root) }
@@ -253,6 +290,7 @@ extension StateTransactionTests {
 
   @Test(arguments: [InstallScope.project, .user])
   func replayedDeletionSyncsParentBeforeTerminalPhase(_ scope: InstallScope) throws {
+    try #require(DirectoryHandle.usesStrictSynchronization)
     let fixture = try TransactionFixture()
     var environment = fixture.store.environment
     environment.environment["CLAUDE_CONFIG_DIR"] =
@@ -311,13 +349,15 @@ extension StateTransactionTests {
     }
   }
 
-  @Test(arguments: [
-    TransactionCheckpoint.restoration(2, .exchanged).name,
-    TransactionCheckpoint.progress(0, .restored).name,
-    TransactionCheckpoint.persisted(.rolledBack, .terminal, .renamed).name,
-    TransactionCheckpoint.phase(.rolledBack).name,
-    TransactionCheckpoint.containerRemoved(0).name,
-  ])
+  @Test(
+    .functionalFileSystem,
+    arguments: [
+      TransactionCheckpoint.restoration(2, .exchanged).name,
+      TransactionCheckpoint.progress(0, .restored).name,
+      TransactionCheckpoint.persisted(.rolledBack, .terminal, .renamed).name,
+      TransactionCheckpoint.phase(.rolledBack).name,
+      TransactionCheckpoint.containerRemoved(0).name,
+    ])
   func interruptedRecoverySerializesCompetingReader(_ point: String) throws {
     let fixture = try TransactionFixture()
     try abandon(fixture)
@@ -342,6 +382,7 @@ extension StateTransactionTests {
     TransactionCheckpoint.journalSynced.name, TransactionCheckpoint.containerRemoved(0).name,
   ])
   func committedRecoverySyncsObservedMarkerBeforeCleanup(_ point: String) throws {
+    try #require(DirectoryHandle.usesStrictSynchronization)
     let fixture = try TransactionFixture()
     try abandon(fixture, at: TransactionCheckpoint.persisted(.committed, .terminal, .renamed).name)
     let recovery = try stateTestProcess(root: fixture.root, arguments: ["recover", point])
@@ -359,7 +400,7 @@ extension StateTransactionTests {
     try fixture.check(committed: true)
   }
 
-  @Test func rejectsForgedPathsBeforeAnyRecoveryMutation() throws {
+  @Test(.functionalFileSystem) func rejectsForgedPathsBeforeAnyRecoveryMutation() throws {
     let fixture = try TransactionFixture()
     try abandon(fixture)
     let journalURL = fixture.store.directory.appendingPathComponent("transaction.json")
@@ -422,7 +463,7 @@ extension StateTransactionTests {
     }
   }
 
-  @Test func rejectsOverlappingJournalDestinationsBeforeRollback() throws {
+  @Test(.functionalFileSystem) func rejectsOverlappingJournalDestinationsBeforeRollback() throws {
     let fixture = try TransactionFixture()
     try abandon(fixture)
     let pin = fixture.store.cacheDirectory.appendingPathComponent("materialized/source/pin")
@@ -447,7 +488,7 @@ extension StateTransactionTests {
     #expect(try FileSnapshot.read(at: fixture.root) == before)
   }
 
-  @Test func rejectsCopiedJournalWithoutTouchingEitherLocation() throws {
+  @Test(.functionalFileSystem) func rejectsCopiedJournalWithoutTouchingEitherLocation() throws {
     let fixture = try TransactionFixture()
     try abandon(fixture)
     let container = try temporaryDirectory()
@@ -462,7 +503,7 @@ extension StateTransactionTests {
     #expect(try FileSnapshot.read(at: copy) == copyHash)
   }
 
-  @Test(arguments: ["journal", "incompleteJournal", "cache", "agent"])
+  @Test(.functionalFileSystem, arguments: ["journal", "incompleteJournal", "cache", "agent"])
   func rejectsSymlinkedRecoveryPaths(_ component: String) throws {
     let fixture = try TransactionFixture()
     try abandon(fixture)
@@ -491,7 +532,9 @@ extension StateTransactionTests {
     #expect(try FileSnapshot.read(at: fixture.root) == snapshot)
   }
 
-  @Test func journalEncodingAndDuplicateKeysCannotBypassRecoveryValidation() throws {
+  @Test(.functionalFileSystem) func journalEncodingAndDuplicateKeysCannotBypassRecoveryValidation()
+    throws
+  {
     let fixture = try TransactionFixture()
     try abandon(fixture)
     let url = fixture.store.directory.appendingPathComponent("transaction.json")
@@ -528,6 +571,7 @@ extension StateTransactionTests {
   }
 
   @Test func scopeCreationSyncsParentBeforeAllowingTargets() throws {
+    try #require(DirectoryHandle.usesStrictSynchronization)
     let root = try temporaryDirectory()
     defer { removeTemporaryDirectory(root) }
     try FileManager.default.createDirectory(
@@ -546,6 +590,7 @@ extension StateTransactionTests {
     try DirectoryHandle.$synchronizationObserver.withValue(
       DirectoryHandle.SynchronizationObserver(didSynchronize: { barriers.add() }),
       operation: {
+        try #require(DirectoryHandle.usesStrictSynchronization)
         try FileLock.withLock(
           at: scope.appendingPathComponent(".agents.lock"), checkpoint: { steps.append($0) },
           {
@@ -585,7 +630,9 @@ private final class SynchronizationCount: @unchecked Sendable {
 }
 
 extension StateTransactionTests {
-  @Test func userRecoveryBindsConfiguredTargetsAndPreservesProjectState() throws {
+  @Test(.functionalFileSystem) func userRecoveryBindsConfiguredTargetsAndPreservesProjectState()
+    throws
+  {
     let fixture = try TransactionFixture()
     let projectBefore = try Data(contentsOf: fixture.store.resolvedURL)
     var environment = fixture.store.environment
@@ -637,7 +684,7 @@ extension StateTransactionTests {
 }
 
 extension StateTransactionTests {
-  @Test(arguments: [false, true])
+  @Test(.functionalFileSystem, arguments: [false, true])
   func observedProjectCannotBeRecreatedOrReplacedBeforeAdmission(_ replace: Bool) throws {
     let parent = try temporaryDirectory()
     defer { removeTemporaryDirectory(parent) }
@@ -661,7 +708,7 @@ extension StateTransactionTests {
     #expect(FileManager.default.fileExists(atPath: project.path) == replace)
   }
 
-  @Test(arguments: [false, true])
+  @Test(.functionalFileSystem, arguments: [false, true])
   func observedProjectMovementStopsPublication(_ replace: Bool) throws {
     let parent = try temporaryDirectory()
     defer { removeTemporaryDirectory(parent) }
@@ -702,7 +749,7 @@ extension StateTransactionTests {
     #expect(try Data(contentsOf: target) == Data("preimage".utf8))
   }
 
-  @Test(arguments: [false, true])
+  @Test(.functionalFileSystem, arguments: [false, true])
   func terminalEvidenceSurvivesFailedDisposalRecovery(_ committed: Bool) throws {
     let fixture = try TransactionFixture()
     let parent = fixture.root.appendingPathComponent(".agents/skills")
@@ -753,7 +800,7 @@ extension StateTransactionTests {
         == Data((committed ? "new" : "target").utf8))
   }
 
-  @Test func stagingRollbackDoesNotClaimPublication() throws {
+  @Test(.functionalFileSystem) func stagingRollbackDoesNotClaimPublication() throws {
     let fixture = try TransactionFixture()
     let outcome = TransactionOutcome()
     try fixture.store.withLock(outcome: outcome) {
@@ -775,7 +822,7 @@ extension StateTransactionTests {
 }
 
 extension StateTransactionTests {
-  @Test(arguments: [false, true])
+  @Test(.functionalFileSystem, arguments: [false, true])
   func localSkillInitializationUsesTheSameJournalAtAnExistingAnchor(_ named: Bool) throws {
     let root = try temporaryDirectory()
     defer { removeTemporaryDirectory(root) }
@@ -803,7 +850,9 @@ extension StateTransactionTests {
     }
   }
 
-  @Test func localSkillInitializationRollbackRetainsTheRecordedAbsence() throws {
+  @Test(.functionalFileSystem) func localSkillInitializationRollbackRetainsTheRecordedAbsence()
+    throws
+  {
     let root = try temporaryDirectory()
     defer { removeTemporaryDirectory(root) }
     let store = StateStore(scope: .project, environment: RuntimeEnvironment(projectDirectory: root))
@@ -831,7 +880,7 @@ extension StateTransactionTests {
 }
 
 extension StateTransactionTests {
-  @Test func localSkillInitializationCannotFollowAChildLink() throws {
+  @Test(.functionalFileSystem) func localSkillInitializationCannotFollowAChildLink() throws {
     let parent = try temporaryDirectory()
     defer { removeTemporaryDirectory(parent) }
     let root = parent.appendingPathComponent("project")
@@ -857,7 +906,8 @@ extension StateTransactionTests {
 }
 
 extension StateTransactionTests {
-  @Test func explicitlySelectedLocalDirectoryRetainsItsExactSpelling() throws {
+  @Test(.functionalFileSystem) func explicitlySelectedLocalDirectoryRetainsItsExactSpelling() throws
+  {
     let parent = try temporaryDirectory()
     defer { removeTemporaryDirectory(parent) }
     let store = StateStore(
@@ -918,7 +968,9 @@ extension StateTransactionTests {
 }
 
 extension StateTransactionTests {
-  @Test func interruptedLegacyCodexJournalStillRecoversInTheSharedRoot() throws {
+  @Test(.functionalFileSystem) func interruptedLegacyCodexJournalStillRecoversInTheSharedRoot()
+    throws
+  {
     let fixture = try TransactionFixture()
     var environment = fixture.store.environment
     environment.environment["CODEX_HOME"] =
@@ -962,7 +1014,9 @@ extension StateTransactionTests {
 }
 
 extension StateTransactionTests {
-  @Test func hostTogglePublicationPreservesAConcurrentCodexSettingsWriter() throws {
+  @Test(.functionalFileSystem) func hostTogglePublicationPreservesAConcurrentCodexSettingsWriter()
+    throws
+  {
     let fixture = try TransactionFixture()
     let store = fixture.store
     let config = store.environment.projectDirectory.appendingPathComponent(".codex/config.toml")
@@ -989,7 +1043,7 @@ extension StateTransactionTests {
 }
 
 extension StateTransactionTests {
-  @Test func hostTogglePreservesInPlaceEditsAfterExchange() throws {
+  @Test(.functionalFileSystem) func hostTogglePreservesInPlaceEditsAfterExchange() throws {
     let fixture = try TransactionFixture()
     let store = fixture.store
     let config = fixture.root.appendingPathComponent(".codex/config.toml")
@@ -1032,7 +1086,9 @@ extension StateTransactionTests {
     #expect(files.compactMap { $0 as? URL }.contains { (try? Data(contentsOf: $0)) == displaced })
   }
 
-  @Test func interruptedHostToggleRestoresDisplacedSettingsFromJournal() throws {
+  @Test(.functionalFileSystem) func interruptedHostToggleRestoresDisplacedSettingsFromJournal()
+    throws
+  {
     let fixture = try TransactionFixture()
     let store = fixture.store
     let config = fixture.root.appendingPathComponent(".codex/config.toml")

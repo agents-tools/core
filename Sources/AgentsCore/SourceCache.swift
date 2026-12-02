@@ -613,17 +613,15 @@ package struct SourceCache {
     }
     if case .revision(let object) = source.requirement, Self.isObjectID(object) {
       let id = try source.identity(environment: store.environment)
-      var mirror = mirrorURL(sourceID: id)
       // An immutable object may be an annotated tag. Peel it without selecting mutable refs.
-      if (try? git(
-        mirror, ["cat-file", "-e", object + "^{commit}"],
-        operation: .resolveRevision(revision: object), source: source.location)) == nil
-      {
-        mirror = try fetch(source, id: id)
+      func resolveObject(in mirror: URL) throws -> String {
+        try git(
+          mirror, ["rev-parse", "--verify", object + "^{commit}"],
+          operation: .resolveRevision(revision: object), source: source.location)
       }
-      let revision = try git(
-        mirror, ["rev-parse", "--verify", object + "^{commit}"],
-        operation: .resolveRevision(revision: object), source: source.location)
+      let revision =
+        try (try? resolveObject(in: mirrorURL(sourceID: id)))
+        ?? resolveObject(in: fetch(source, id: id))
       let locked = LockedSource(
         kind: source.kind, url: source.kind == .git ? source.gitURL : nil,
         requirement: .revision(object), path: source.path)
@@ -670,11 +668,16 @@ package struct SourceCache {
     var mirror = mirrorURL(sourceID: sourceID)
     let declaration = try declaration(sourceID: sourceID, source: source)
     try requireGit(declaration)
-    if (try? git(
-      mirror, ["cat-file", "-e", revision + "^{commit}"],
-      operation: .resolveRevision(revision: revision), source: declaration.location,
-      lock: lock, offline: offline)) == nil
-    {
+    func resolveCommit(in mirror: URL) throws -> String {
+      try git(
+        mirror, ["rev-parse", "--verify", revision + "^{commit}"],
+        operation: .resolveRevision(revision: revision), source: declaration.location,
+        lock: lock, offline: offline)
+    }
+    let resolved: String
+    if let cached = try? resolveCommit(in: mirror) {
+      resolved = cached
+    } else {
       if let acquisition = anonymousAcquisition(declaration),
         let pack = try attemptAnonymous({ try acquisition.exact(revision, offline: offline) }),
         pack.revision == revision
@@ -686,13 +689,9 @@ package struct SourceCache {
       } else {
         mirror = try fetchMirror(declaration, id: sourceID, lock: lock)
       }
+      resolved = try resolveCommit(in: mirror)
     }
-    guard
-      try git(
-        mirror, ["rev-parse", "--verify", revision + "^{commit}"],
-        operation: .resolveRevision(revision: revision), source: declaration.location,
-        lock: lock, offline: offline) == revision
-    else {
+    guard resolved == revision else {
       throw CoreError.invalidState("locked commit is unavailable")
     }
     return mirror
@@ -1253,10 +1252,9 @@ package struct SourceCache {
     return source
   }
 
-  private static let gitOptions = [
-    "-c", "core.fsync=objects,reference,pack-metadata", "-c", "core.fsyncMethod=fsync",
-    "-c", "gc.auto=0", "-c", "maintenance.auto=false",
-  ]
+  private static var gitOptions: [String] {
+    ProcessRunner.gitSynchronizationOptions + ["-c", "gc.auto=0", "-c", "maintenance.auto=false"]
+  }
 
   private func key(_ sourceID: String) -> String {
     String(PathSafety.sanitizeName(sourceID).prefix(60)) + "-"

@@ -2,10 +2,12 @@ import AgentsManifest
 import AgentsSkills
 import AgentsUpdates
 import Foundation
+import StateTestSupport
 import Testing
 
 @testable import AgentsCore
 
+@Suite(.functionalFileSystem)
 struct WatchConfirmationTests {
   @Test func newSubscriptionPreviewIsPureAndConfirmationUsesTheExactContent() throws {
     let f = try UpdateFixture()

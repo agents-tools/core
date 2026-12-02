@@ -1,11 +1,12 @@
 import AgentsUpdates
 import Foundation
+import StateTestSupport
 import Testing
 
 @testable import AgentsCore
 @testable import AgentsSkills
 
-@Suite("Installation safety")
+@Suite("Installation safety", .functionalFileSystem)
 struct InstallationSafetyTests {
   @Test(arguments: [InstallScope.project, .user], [InstallMode.link, .copy, .edit])
   func conflictingOwnersPreserveStateAndInstallations(_ scope: InstallScope, _ mode: InstallMode)

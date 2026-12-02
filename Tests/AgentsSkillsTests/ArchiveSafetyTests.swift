@@ -1,11 +1,12 @@
 import AgentsUpdates
 import Foundation
+import StateTestSupport
 import Testing
 
 @testable import AgentsCore
 @testable import AgentsSkills
 
-@Suite("Archive path safety")
+@Suite("Archive path safety", .functionalFileSystem)
 struct ArchiveSafetyTests {
   @Test(arguments: [
     "../escape", "../escape/", "nested/../../escape", "nested\\..\\..\\escape", "/absolute",

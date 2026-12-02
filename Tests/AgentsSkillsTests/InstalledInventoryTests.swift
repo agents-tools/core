@@ -1,12 +1,13 @@
 import AgentsManifest
 import AgentsUpdates
 import Foundation
+import StateTestSupport
 import Testing
 
 @testable import AgentsCore
 @testable import AgentsSkills
 
-@Suite("Installed inventory")
+@Suite("Installed inventory", .functionalFileSystem)
 struct InstalledInventoryTests {
   @Test(arguments: [InstallScope.project, .user])
   func validatesFilesystemCandidatesAndAgentSpecificRoots(_ scope: InstallScope) throws {

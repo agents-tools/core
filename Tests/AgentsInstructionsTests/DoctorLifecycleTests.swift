@@ -2,9 +2,10 @@ import AgentsCore
 import AgentsInstructions
 import AgentsUpdates
 import Foundation
+import StateTestSupport
 import Testing
 
-@Suite("Instruction diagnostics")
+@Suite("Instruction diagnostics", .functionalFileSystem)
 struct InstructionDoctorTests {
   @Test(arguments: [InstallScope.project, .user], ["transaction.json", "transaction.new"])
   func pendingScopeSkipsInconsistentStateAndCrossScopeChecks(
@@ -122,7 +123,6 @@ struct InstructionDoctorTests {
   @Test func doctorReportsForeignAndDriftedTargetsWithoutWriting() throws {
     let fixture = try InstructionFixture()
     try fixture.section("rules")
-    try fixture.commit()
     try fixture.add()
     let file = fixture.project.appendingPathComponent("AGENTS.md")
     try fixture.write("# rules\n\nOriginal\n", to: file)
@@ -139,7 +139,6 @@ struct InstructionDoctorTests {
   @Test func diagnosesBothScopesOverridesAncestorsAndConfiguredByteLimit() throws {
     let fixture = try InstructionFixture()
     try fixture.section("rules")
-    try fixture.commit()
     try fixture.add()
     try fixture.add(scope: .user)
     try fixture.write("Ancestor guidance.\n", to: fixture.root.appendingPathComponent("CLAUDE.md"))
@@ -169,7 +168,6 @@ struct InstructionDoctorTests {
   @Test func multiRootAuditCreatesNothingAndDoesNotRecoverPendingTransactions() throws {
     let fixture = try InstructionFixture()
     try fixture.section("rules")
-    try fixture.commit()
     try fixture.add()
     let empty = fixture.root.appendingPathComponent("empty")
     try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
@@ -192,7 +190,6 @@ struct InstructionDoctorTests {
   @Test func codexBudgetCountsOnlyTheProjectChainAndEmptyOverridesWin() throws {
     let fixture = try InstructionFixture()
     try fixture.section("rules")
-    try fixture.commit()
     try fixture.add(agents: [.codex])
     try fixture.write("marker", to: fixture.project.appendingPathComponent(".git"))
     let nested = fixture.project.appendingPathComponent("sub/deep")
@@ -227,7 +224,6 @@ struct InstructionDoctorTests {
   @Test func codexOverrideHidesManagedFilesEvenWhenEmptyInProjects() throws {
     let fixture = try InstructionFixture()
     try fixture.section("rules")
-    try fixture.commit()
     try fixture.add(agents: [.codex])
     try fixture.add(scope: .user, agents: [.codex])
     try fixture.write("", to: fixture.project.appendingPathComponent("AGENTS.override.md"))
@@ -249,7 +245,6 @@ struct InstructionDoctorTests {
   @Test func editedTargetAndLostLockProduceDiagnostics() throws {
     let fixture = try InstructionFixture()
     try fixture.section("rules")
-    try fixture.commit()
     try fixture.add()
     try fixture.write(
       try fixture.text() + "\n<!-- END managed by agents -->\n",

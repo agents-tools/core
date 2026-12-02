@@ -2,11 +2,12 @@ import AgentsCore
 import AgentsInstructions
 import AgentsManifest
 import Foundation
+import StateTestSupport
 import Testing
 
 @testable import Components
 
-@Suite("Component integration boundaries", .serialized)
+@Suite("Component integration boundaries", .functionalFileSystem)
 struct LinkingIntegrationTests {
   @Test(arguments: [SourceKind.local, .git])
   func annotatedObjectsConjoinAndFreezeAsCommits(_ kind: SourceKind) throws {

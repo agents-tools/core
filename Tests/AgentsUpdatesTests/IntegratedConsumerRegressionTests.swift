@@ -6,6 +6,7 @@ import Foundation
 import StateTestSupport
 import Testing
 
+@Suite(.functionalFileSystem)
 struct IntegratedConsumerRegressionTests {
   @Test func preciseRootMCPRemovalPreservesUnrelatedYAML() throws {
     let f = try UpdateFixture()

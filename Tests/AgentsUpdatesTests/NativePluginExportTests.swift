@@ -1,9 +1,10 @@
 import AgentsCore
 import AgentsUpdates
 import Foundation
+import StateTestSupport
 import Testing
 
-@Suite("Native plugin export")
+@Suite("Native plugin export", .functionalFileSystem)
 struct NativePluginExportTests {
   private let package = BundlePackage(
     name: "plugin-workbench", version: "1.0.0",

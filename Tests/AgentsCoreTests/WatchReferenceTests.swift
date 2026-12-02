@@ -3,7 +3,7 @@ import Testing
 
 @testable import AgentsCore
 
-@Suite("Watch Git ref retention")
+@Suite("Watch Git ref retention", .functionalFileSystem)
 struct WatchReferenceTests {
   @Test(
     arguments: [false, true],

@@ -3,8 +3,10 @@ import AgentsManifest
 import AgentsSkills
 import AgentsUpdates
 import Foundation
+import StateTestSupport
 import Testing
 
+@Suite(.functionalFileSystem)
 struct FiniteSkillInstallationTests {
   @Test func registeredLoaderAliasExposesLogicalAndPhysicalReadLocations() throws {
     let f = try UpdateFixture()

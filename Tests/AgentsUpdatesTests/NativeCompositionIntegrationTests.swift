@@ -4,10 +4,11 @@ import Foundation
 import StateTestSupport
 import Testing
 
+@Suite(.functionalFileSystem)
 struct NativeCompositionIntegrationTests {
   @Test(arguments: [AgentID.claudeCode, .geminiCLI, .cursor, .opencode])
   func concreteCommandLifecycleUsesPublicOperations(_ agent: AgentID) throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .empty)
     try f.store.save(
       declaration: Declaration(components: [
         .command(
@@ -38,7 +39,7 @@ struct NativeCompositionIntegrationTests {
   }
 
   @Test func codexRoleAndMCPShareOnePhysicalDocumentWithoutLosingSiblings() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .empty)
     let config = f.root.appendingPathComponent(".codex/config.toml")
     try f.write("# Preserve this native setting.\ntheme = 'fixture'\n", to: config)
     try f.store.save(
@@ -71,7 +72,7 @@ struct NativeCompositionIntegrationTests {
   }
 
   @Test func nativePermissionCategoriesPreserveUnselectedCategoriesAndSettings() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .empty)
     let settings = f.root.appendingPathComponent(".claude/settings.json")
     try f.write("{\"telemetry\":false,\"permissions\":{\"deny\":[\"Bash(rm *)\"]}}", to: settings)
     try f.store.save(
@@ -96,7 +97,7 @@ struct NativeCompositionIntegrationTests {
 
   @Test(arguments: [AgentID.geminiCLI, .cursor])
   func ignoreBlockPreservesUnmanagedPatternsThroughRemoval(_ agent: AgentID) throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .empty)
     let file = f.root.appendingPathComponent(agent == .cursor ? ".cursorignore" : ".geminiignore")
     let custom = "# Preserve user patterns.\nuser-local\n"
     try f.write(custom, to: file)
@@ -117,7 +118,7 @@ struct NativeCompositionIntegrationTests {
 
 extension NativeCompositionIntegrationTests {
   @Test func opaqueNativePluginRetainsItsWholeFrozenTreeAndExecutionBits() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .empty)
     let source = f.root.appendingPathComponent("plugin-source")
     let tree = source.appendingPathComponent("plugins/demo-plugin")
     try f.write(
@@ -160,7 +161,7 @@ extension NativeCompositionIntegrationTests {
   }
 
   @Test func normalLSPProgramUsesProductionStagedConversion() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .empty)
     try f.store.save(
       declaration: Declaration(components: [
         .lspServer(
@@ -177,7 +178,7 @@ extension NativeCompositionIntegrationTests {
   @Test(arguments: [false, true])
   func createdNativeContainerPruningPreservesPreexistingContainers(_ existingContainer: Bool) throws
   {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .empty)
     let config = f.root.appendingPathComponent("opencode.json")
     if existingContainer { try f.write("{\"commands\":{},\"userSetting\":false}", to: config) }
     try f.store.save(
@@ -198,7 +199,7 @@ extension NativeCompositionIntegrationTests {
   }
 
   @Test func normalHookPreservesExistingUnmanagedOccurrence() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .empty)
     let config = f.root.appendingPathComponent(".claude/settings.json")
     try f.write(
       "{\"hooks\":{\"SessionStart\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"user-hook\"}]}]}}",
@@ -223,7 +224,7 @@ extension NativeCompositionIntegrationTests {
   func concreteSubagentUsesRegisteredScopeAndColdRestore(_ agent: AgentID, _ scope: InstallScope)
     throws
   {
-    let f = try UpdateFixture(scope: scope)
+    let f = try UpdateFixture(scope: scope, source: .empty)
     try f.store.save(
       declaration: Declaration(components: [
         .subagent(
@@ -266,7 +267,7 @@ extension NativeCompositionIntegrationTests {
         throw CoreError.invalidState("unselected provider was replayed")
       }
     }
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .empty)
     func declaration(_ body: String) -> Declaration {
       Declaration(components: [
         .mcpServer(
@@ -306,7 +307,7 @@ extension NativeCompositionIntegrationTests {
 
 extension NativeCompositionIntegrationTests {
   @Test func existingOpenCodeJSONCIsOneRecordedPhysicalTargetForMCPAndCommands() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .empty)
     let config = f.root.appendingPathComponent("opencode.jsonc")
     try f.write("// User comment\n{\"userSetting\":true,}\n", to: config)
     try f.store.save(

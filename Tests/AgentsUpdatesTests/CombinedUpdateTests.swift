@@ -8,7 +8,7 @@ import Testing
 @testable import AgentsCore
 @testable import AgentsUpdates
 
-@Suite("Combined updates")
+@Suite("Combined updates", .functionalFileSystem)
 struct CombinedUpdateTests {
   @Test func sharedSourceRequirementAndEditToCopyTransitionUseMergedState() throws {
     let fixture = try UpdateFixture()
@@ -52,7 +52,7 @@ struct CombinedUpdateTests {
   }
 
   @Test func combinedApplyStopsBeforeWritingOverAHandWrittenTarget() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .local)
     try fixture.install(agents: [.codex])
     try fixture.write("Hand written.\n", to: fixture.instruction(.geminiCLI))
     var declaration = try fixture.store.loadDeclaration()
@@ -219,7 +219,7 @@ struct CombinedUpdateTests {
 
   @Test(arguments: [false, true])
   func previewDiscardsAnUnlockedAttemptWhenTheFirstWriterAppears(_ throwFirst: Bool) throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .local)
     var attempts = 0
     let report = try UpdateOperations.preview(
       environment: fixture.environment,
@@ -233,12 +233,16 @@ struct CombinedUpdateTests {
           Thread.detachNewThread {
             defer { finished.signal() }
             do {
-              try store.save(
-                declaration: Declaration(
-                  sources: ["fixture": SourceDeclaration(kind: .local, location: source)],
-                  skills: ["fixture": SkillDeclaration(select: .all, agents: [.codex], mode: .copy)]
-                ),
-                ledger: ResolvedLedger())
+              try FunctionalFileSystem.run {
+                try store.save(
+                  declaration: Declaration(
+                    sources: ["fixture": SourceDeclaration(kind: .local, location: source)],
+                    skills: [
+                      "fixture": SkillDeclaration(select: .all, agents: [.codex], mode: .copy)
+                    ]
+                  ),
+                  ledger: ResolvedLedger())
+              }
             } catch { Issue.record(error) }
           }
           try #require(finished.wait(timeout: .now() + 10) == .success)
@@ -273,7 +277,7 @@ struct CombinedUpdateTests {
   }
 
   @Test func crossKindOverlapIsRejectedBeforeTheConsumer() throws {
-    let fixture = try UpdateFixture(scope: .user)
+    let fixture = try UpdateFixture(scope: .user, source: .local)
     var environment = fixture.environment
     environment.environment["CLAUDE_CONFIG_DIR"] = fixture.target().path
     let store = StateStore(scope: .user, environment: environment)
@@ -294,7 +298,7 @@ struct CombinedUpdateTests {
   }
 
   @Test func liveContentsStayLiveButSourceIdentityAndMetadataAreRequired() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .local)
     try fixture.install(mode: .edit)
     try UpdateOperations.withPreparedUpdate(environment: fixture.environment) { update in
       try fixture.writeSource("live edit")
@@ -312,9 +316,9 @@ struct CombinedUpdateTests {
   }
 
   @Test func aWrongThreadAttemptConsumesTheHandle() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .local)
     try fixture.install()
-    try fixture.advance()
+    try fixture.writeSource("new")
     let before = try fixture.snapshot()
     try UpdateOperations.withPreparedUpdate(environment: fixture.environment) { update in
       let transfer = TransferredHandle(update)
@@ -331,13 +335,13 @@ struct CombinedUpdateTests {
 
   @Test(arguments: [false, true])
   func forwardingDecisionInputsAreRevalidated(_ higherPriority: Bool) throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .local)
     try fixture.install()
     let file = fixture.root.appendingPathComponent(
       higherPriority ? ".claude/CLAUDE.md" : "CLAUDE.md")
     try fixture.write(higherPriority ? "@../AGENTS.md\n" : "@AGENTS.md\n", to: file)
     _ = try fixture.apply()
-    try fixture.advance()
+    try fixture.writeSource("new")
     let lock = try fixture.bytes(fixture.store.resolvedURL)
     try UpdateOperations.withPreparedUpdate(environment: fixture.environment) { update in
       try fixture.write(
@@ -377,10 +381,10 @@ struct CombinedUpdateTests {
 
   @Test(arguments: [InstallScope.project, .user])
   func rendersBothKindsAndCommitsOneGeneration(_ scope: InstallScope) throws {
-    let fixture = try UpdateFixture(scope: scope)
+    let fixture = try UpdateFixture(scope: scope, source: .local)
     try fixture.install(agents: [.codex, .claudeCode, .cursor])
     let before = try fixture.snapshot()
-    try fixture.advance()
+    try fixture.writeSource("new")
     let preview = try fixture.preview()
     #expect(preview.hasChanges && preview.skills.count == 1)
     #expect(preview.instructions.changedPrompts == ["weekly"])
@@ -400,7 +404,12 @@ struct CombinedUpdateTests {
     #expect(
       String(decoding: try fixture.bytes(fixture.instruction()), as: UTF8.self).contains("new"))
     let lock = try fixture.store.loadResolved()
-    #expect(lock.skills["demo"]?.revision == lock.instructions.sections.first?.revision)
+    let skill = try #require(lock.skills["demo"])
+    let instruction = try #require(lock.instructions.sections.first)
+    #expect(skill.source == instruction.source)
+    #expect(
+      try fixture.bytes(fixture.target().appendingPathComponent("SKILL.md"))
+        == fixture.bytes(fixture.repo.appendingPathComponent("skills/demo/SKILL.md")))
     #expect(
       lock.instructions.chatgpt["weekly"]?.sections.first?.revision == lock.skills["demo"]?.revision
     )
@@ -434,18 +443,16 @@ struct CombinedUpdateTests {
 
   @Test(arguments: ["skills", "instructions", "target"])
   func preparationFailureNeverExposesAPartialReport(_ kind: String) throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .local)
     try fixture.install()
-    try fixture.advance()
+    try fixture.writeSource("new")
     if kind == "skills" {
       try fixture.write("invalid", to: fixture.repo.appendingPathComponent("skills/demo/SKILL.md"))
       var declaration = try fixture.store.loadDeclaration()
       try declaration.updateSkills { $0?["fixture"]?.select = .names(["demo"]) }
       try fixture.store.save(declaration: declaration, ledger: fixture.store.loadLedger())
-      try fixture.commit()
     } else if kind == "instructions" {
       try fixture.write("invalid", to: fixture.repo.appendingPathComponent("instructions/rules.md"))
-      try fixture.commit()
     } else {
       try FileManager.default.removeItem(at: fixture.instruction())
       try FileManager.default.createDirectory(
@@ -463,9 +470,9 @@ struct CombinedUpdateTests {
 
   @Test(arguments: [false, true])
   func cancellationInvalidatesEscapedHandles(_ throwing: Bool) throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .local)
     try fixture.install()
-    try fixture.advance()
+    try fixture.writeSource("new")
     let before = try fixture.snapshot()
     var escaped: PreparedUpdate?
     struct Cancelled: Error {}
@@ -481,9 +488,9 @@ struct CombinedUpdateTests {
   }
 
   @Test func callerErrorAfterApplyKeepsTheCommittedGeneration() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .local)
     try fixture.install()
-    try fixture.advance()
+    try fixture.writeSource("new")
     struct ConsumerError: Error {}
     #expect(throws: ConsumerError.self) {
       try UpdateOperations.withPreparedUpdate(environment: fixture.environment) { update in
@@ -496,9 +503,9 @@ struct CombinedUpdateTests {
 
   @Test(arguments: ["instruction", "skill-mode", "skill-link", "declaration", "resolved", "watch"])
   func stalePlansPreserveExternalEdits(_ kind: String) throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .local)
     try fixture.install(mode: kind == "skill-link" ? .link : .copy)
-    try fixture.advance()
+    try fixture.writeSource("new")
     let lock = try fixture.bytes(fixture.store.resolvedURL)
     let instruction = try fixture.bytes(fixture.instruction())
     try UpdateOperations.withPreparedUpdate(environment: fixture.environment) { update in
@@ -537,7 +544,7 @@ struct CombinedUpdateTests {
   }
 
   @Test func lockLossReportsMembershipAndRejectsExistingLiveTargets() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .local)
     try fixture.install(mode: .edit)
     try FileManager.default.removeItem(at: fixture.store.resolvedURL)
     let before = try fixture.snapshot()
@@ -561,7 +568,7 @@ struct CombinedUpdateTests {
   }
 
   @Test func emptyScopeAndSingleKinds() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .local)
     #expect(try !fixture.preview().hasChanges)
     #expect(!FileManager.default.fileExists(atPath: fixture.store.directory.path))
     _ = try fixture.apply()

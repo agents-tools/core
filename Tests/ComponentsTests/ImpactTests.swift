@@ -1,9 +1,10 @@
 import AgentsCore
 import Components
 import Foundation
+import StateTestSupport
 import Testing
 
-@Suite("Component targeting and impact", .serialized)
+@Suite("Component targeting and impact", .functionalFileSystem)
 struct ImpactTests {
   @Test func conditionsNarrowAndNamedHooksCoalesce() throws {
     let fixture = try LinkFixture()

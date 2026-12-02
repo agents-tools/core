@@ -1,12 +1,13 @@
 import AgentsManifest
 import Foundation
 import NativeDocuments
+import StateTestSupport
 import Testing
 
 @testable import AgentsCore
 @testable import Components
 
-@Suite("Concrete native component profiles")
+@Suite("Concrete native component profiles", .functionalFileSystem)
 struct NativeComponentTests {
   @Test func geminiCommandPreservesQuotedLiteralAndFrozenFileBody() throws {
     let fixture = try LinkFixture()

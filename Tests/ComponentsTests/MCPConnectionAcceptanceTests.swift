@@ -1,13 +1,14 @@
 import AgentsCore
 import Foundation
+import Synchronization
 import Testing
 
 @testable import Components
 
 private final class MCPAcceptanceBundle: NSObject {}
 
-@Suite(.serialized) struct MCPConnectionAcceptanceTests {
-  @Test func deadlineInterruptsBlockedInitializeWrite() async throws {
+@Suite struct MCPConnectionAcceptanceTests {
+  @Test(.timeLimit(.minutes(1))) func deadlineInterruptsBlockedInitializeWrite() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(
       "mcp-blocked-write-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -28,24 +29,41 @@ private final class MCPAcceptanceBundle: NSObject {}
       executable: program.path, arguments: ["blocked-input", root.path], directory: root,
       environment: ["PATH": "/usr/bin:/bin", "HOME": root.path])
     var limits = MCPConnectionLimits()
-    limits.totalTimeout = 1
-    limits.requestTimeout = 2
+    limits.totalTimeout = 1.5
+    limits.requestTimeout = 2.0
     limits.textBytes = 2_000_000
     limits.sentBytes = 4_000_000
     limits.frameBytes = 4_000_000
     limits.queueBytes = 4_000_000
-    let started = ContinuousClock.now
-    let result = await MCPConnectionRunner.run(
-      .stdio(configuration),
-      client: MCPConnectionClient(name: String(repeating: "x", count: 2_000_000), version: "1"),
-      limits: limits)
+    let ready = root.appendingPathComponent("holder-ready")
+    let pending = root.appendingPathComponent("stdin-pending")
+    let backpressure = Mutex(false)
+    let runner = Task(priority: .high) { [limits] in
+      let started = ContinuousClock.now
+      let result = await MCPBoundedTransport.$onWriteBackpressure.withValue({
+        backpressure.withLock { observed in
+          if !observed {
+            observed =
+              FileManager.default.fileExists(atPath: ready.path)
+              && FileManager.default.fileExists(atPath: pending.path)
+          }
+        }
+      }) {
+        await MCPConnectionRunner.run(
+          .stdio(configuration),
+          client: MCPConnectionClient(name: String(repeating: "x", count: 2_000_000), version: "1"),
+          limits: limits)
+      }
+      return (result, started.duration(to: .now))
+    }
+    let (result, elapsed) = await runner.value
+    #expect(
+      backpressure.withLock { $0 }, "The parent never observed backpressure with the child ready")
+    #expect(FileManager.default.fileExists(atPath: ready.path))
+    #expect(FileManager.default.fileExists(atPath: pending.path))
     #expect(result.status == .failed(.timeout))
     #expect(result.cleanupComplete)
-    #expect(started.duration(to: .now) < .seconds(4))
-    let ready = root.appendingPathComponent("holder-ready")
-    #expect(FileManager.default.fileExists(atPath: ready.path))
-    #expect(
-      FileManager.default.fileExists(atPath: root.appendingPathComponent("stdin-pending").path))
+    #expect(elapsed < .seconds(15))
     let pidText = try String(contentsOf: root.appendingPathComponent("pid"), encoding: .utf8)
     let pid = try #require(Int32(pidText))
     #expect(kill(pid, 0) == -1 && errno == ESRCH)

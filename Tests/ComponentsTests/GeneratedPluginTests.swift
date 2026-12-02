@@ -1,12 +1,13 @@
 import AgentsManifest
 import Foundation
 import NativeDocuments
+import StateTestSupport
 import Testing
 
 @testable import AgentsCore
 @testable import Components
 
-@Suite("Frozen generated native plugins")
+@Suite("Frozen generated native plugins", .functionalFileSystem)
 struct GeneratedPluginTests {
   private var platform: DeclarationPlatform {
     #if os(macOS)

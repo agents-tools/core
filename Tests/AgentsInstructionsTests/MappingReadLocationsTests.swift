@@ -6,7 +6,7 @@ import Foundation
 import StateTestSupport
 import Testing
 
-@Suite("Instruction mapping read dependencies")
+@Suite("Instruction mapping read dependencies", .functionalFileSystem)
 struct MappingReadLocationsTests {
   @Test(arguments: [
     "base-absent", "metadata-absent", "lock-absent", "base-access", "metadata-access",

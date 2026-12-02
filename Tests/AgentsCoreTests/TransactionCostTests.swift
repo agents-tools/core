@@ -5,7 +5,7 @@ import Testing
 
 @testable import AgentsCore
 
-@Suite("Transaction I/O cost")
+@Suite("Transaction I/O cost", .functionalFileSystem)
 struct TransactionCostTests {
   enum SharedMetadataDrift: CaseIterable {
     case siblingReplacement, siblingRemoval, siblingPermissions, baseReplacement

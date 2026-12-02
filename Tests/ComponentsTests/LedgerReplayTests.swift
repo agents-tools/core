@@ -5,7 +5,7 @@ import Foundation
 import StateTestSupport
 import Testing
 
-@Suite("Ledger reconstruction")
+@Suite("Ledger reconstruction", .functionalFileSystem)
 struct LedgerReplayTests {
   @Test func coldSubprocessReconstructsFrozenBResult() throws {
     let fixture = try LinkFixture()
@@ -134,7 +134,7 @@ struct LedgerReplayTests {
 }
 private final class LedgerTestBundle: NSObject {}
 
-@Suite("Ledger replay failure boundaries")
+@Suite("Ledger replay failure boundaries", .functionalFileSystem)
 struct LedgerReplayFailureTests {
   @Test func formatAndHashRejectWithoutFallbackAndCleanup() throws {
     let fixture = try LinkFixture()
@@ -209,7 +209,7 @@ struct LedgerReplayFailureTests {
   }
 }
 
-@Suite("Ledger resource closure")
+@Suite("Ledger resource closure", .functionalFileSystem)
 struct LedgerResourceClosureTests {
   @Test func freezesSourceContainedLinksOutsideSelectedSubtree() throws {
     let fixture = try LinkFixture()
@@ -270,7 +270,7 @@ struct LedgerResourceClosureTests {
   }
 }
 
-@Suite("Ledger exact Git inputs")
+@Suite("Ledger exact Git inputs", .functionalFileSystem)
 struct LedgerExactGitTests {
   @Test func changedProducerAndBranchDoNotReselectLockedInput() throws {
     let fixture = try LinkFixture()

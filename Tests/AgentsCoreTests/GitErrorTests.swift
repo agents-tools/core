@@ -5,7 +5,7 @@ import Testing
 
 @testable import AgentsCore
 
-@Suite("Git failures")
+@Suite("Git failures", .functionalFileSystem)
 struct GitErrorTests {
   @Test func operationDescriptionsPreserveUserFacingPhrases() {
     let operations: [(GitError.Operation, String)] = [

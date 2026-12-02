@@ -7,7 +7,7 @@ import Foundation
 import StateTestSupport
 import Testing
 
-@Suite("Watch subscriptions")
+@Suite("Watch subscriptions", .functionalFileSystem)
 struct WatchSubscriptionTests {
   @Test func reportsThreeCommitsAndBothKindsThenAdvancesSeen() throws {
     let fixture = try SkillFixture()

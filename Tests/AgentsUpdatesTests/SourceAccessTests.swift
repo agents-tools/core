@@ -16,7 +16,7 @@ import Testing
   import Glibc
 #endif
 
-@Suite("Trusted package source access", .serialized)
+@Suite("Trusted package source access", .functionalFileSystem)
 struct SourceAccessTests {
   @Test func credentialParityAndExportBoundary() throws {
     let fixture = try ArchiveSourceFixture()

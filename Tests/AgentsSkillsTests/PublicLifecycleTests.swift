@@ -6,7 +6,7 @@ import Foundation
 import StateTestSupport
 import Testing
 
-@Suite("Public lifecycle API")
+@Suite("Public lifecycle API", .functionalFileSystem)
 struct PublicLifecycleTests {
   @Test func defaultsRecipientsAndRestoresTheirLockedModes() throws {
     let fixture = try SkillFixture()

@@ -7,7 +7,7 @@ import Foundation
 import StateTestSupport
 import Testing
 
-@Suite("Instruction lifecycle safety")
+@Suite("Instruction lifecycle safety", .functionalFileSystem)
 struct InstructionLifecycleSafetyTests {
   @Test func unavailablePinAndDigestMismatchStopBeforeAnyTargetReplacement() throws {
     let fixture = try InstructionFixture()
@@ -44,7 +44,6 @@ struct InstructionLifecycleSafetyTests {
   @Test func targetChangesInsideCallbackCancelCommit() throws {
     let fixture = try InstructionFixture()
     try fixture.section("rules")
-    try fixture.commit()
     try fixture.add()
     let lock = try Data(contentsOf: fixture.store().resolvedURL)
     #expect(throws: (any Error).self) {
@@ -61,7 +60,6 @@ struct InstructionLifecycleSafetyTests {
   @Test func installRestoresTheLockedRenderingOverEdits() throws {
     let fixture = try InstructionFixture()
     try fixture.section("rules")
-    try fixture.commit()
     try fixture.add()
     let locked = try fixture.bytes()
     try fixture.write("", to: fixture.project.appendingPathComponent("AGENTS.md"))
@@ -105,7 +103,6 @@ struct InstructionLifecycleSafetyTests {
     let fixture = try InstructionFixture()
     try fixture.section("one")
     try fixture.section("two")
-    try fixture.commit()
     let before = try fixture.snapshot()
     let outcome = try InstructionOperations.add(
       InstructionAddOptions(source: fixture.repo.path, environment: fixture.environment))
@@ -138,12 +135,10 @@ struct InstructionLifecycleSafetyTests {
     let fixture = try InstructionFixture()
     try fixture.section("one")
     try fixture.section("one", container: ".agents/instructions")
-    try fixture.commit()
     #expect(throws: (any Error).self) { try fixture.add() }
     try FileManager.default.removeItem(
       at: fixture.repo.appendingPathComponent(".agents/instructions/one.md"))
     try fixture.write("No title.\n", to: fixture.repo.appendingPathComponent("instructions/one.md"))
-    try fixture.commit()
     #expect(throws: (any Error).self) { try fixture.add() }
     #expect(!FileManager.default.fileExists(atPath: fixture.store().resolvedURL.path))
   }
@@ -151,7 +146,6 @@ struct InstructionLifecycleSafetyTests {
   @Test func removalKeepsAnEditedTargetAndCleansForwarder() throws {
     let fixture = try InstructionFixture()
     try fixture.section("rules")
-    try fixture.commit()
     try fixture.write("Claude custom.\n", to: fixture.project.appendingPathComponent("CLAUDE.md"))
     try fixture.add()
     let edited = try fixture.text() + "\n# Custom\n\nKeep.\n"
@@ -164,7 +158,6 @@ struct InstructionLifecycleSafetyTests {
   @Test func unsafeTargetsDoNotEscapeScope() throws {
     let fixture = try InstructionFixture()
     try fixture.section("rules")
-    try fixture.commit()
     let outside = fixture.root.appendingPathComponent("outside.md")
     try fixture.write("Owner content.\n", to: outside)
     try FileManager.default.createSymbolicLink(
@@ -177,7 +170,6 @@ struct InstructionLifecycleSafetyTests {
   func localPromptAppendUsesCurrentScopedContentOnlyAtExport(_ scope: InstallScope) throws {
     let fixture = try InstructionFixture()
     try fixture.section("rules")
-    try fixture.commit()
     try fixture.add(scope: scope, agents: [.codex])
     let store = fixture.store(scope)
     var declaration = try store.loadDeclaration()
@@ -226,7 +218,6 @@ struct InstructionLifecycleSafetyTests {
   @Test func sourceInstructionsDirectoryCannotBeATarget() throws {
     let fixture = try InstructionFixture()
     try fixture.section("rules")
-    try fixture.commit()
     var runtime = fixture.environment
     runtime.projectDirectory = fixture.repo.appendingPathComponent("instructions")
     #expect(throws: (any Error).self) { try fixture.add(environment: runtime) }

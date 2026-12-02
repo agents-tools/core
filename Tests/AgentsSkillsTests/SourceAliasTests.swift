@@ -3,9 +3,10 @@ import AgentsManifest
 import AgentsSkills
 import AgentsUpdates
 import Foundation
+import StateTestSupport
 import Testing
 
-@Suite("Source aliases on add")
+@Suite("Source aliases on add", .functionalFileSystem)
 struct SkillSourceAliasTests {
   @Test(arguments: [false, true])
   func addSelectsTheRequestedRootOfASharedRepository(located: Bool) throws {

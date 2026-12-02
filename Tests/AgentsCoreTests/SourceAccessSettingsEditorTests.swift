@@ -2,6 +2,7 @@ import AgentsCore
 import Foundation
 import Testing
 
+@Suite(.functionalFileSystem)
 struct SourceAccessSettingsEditorTests {
   private static let direct = Data("version: 1\negress: directAllowed\n".utf8)
   private static let proxy = Data("version: 1\negress: proxyOnly\n".utf8)

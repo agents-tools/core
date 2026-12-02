@@ -1,9 +1,10 @@
 import Foundation
+import StateTestSupport
 import Testing
 
 @testable import AgentsCore
 
-@Suite("Pin transaction admission", .serialized)
+@Suite("Pin transaction admission", .functionalFileSystem)
 struct PinTransactionAdmissionTests {
   @Test func streamingEvidenceMatchesBufferedSnapshot() throws {
     let root = try temporaryDirectory()

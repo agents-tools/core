@@ -1,6 +1,7 @@
 import AgentsCore
 import AgentsManifest
 import Foundation
+import StateTestSupport
 import Synchronization
 import Testing
 
@@ -10,7 +11,7 @@ import Testing
   import FoundationNetworking
 #endif
 
-@Suite("Hosted HTTPS marketplace")
+@Suite("Hosted HTTPS marketplace", .functionalFileSystem)
 struct HostedMarketplaceTests {
   private static let token = "synthetic-team-token"
 
@@ -32,7 +33,7 @@ struct HostedMarketplaceTests {
     let bytes = try package.archive("demo", "1.0.0")
     let fixture = try HostedFixture(archive: bytes)
     let market = HostedResponses(fixture.responses)
-    let consumer = try UpdateFixture()
+    let consumer = try UpdateFixture(source: .empty)
     let catalog = try MarketplaceOperations.verifyCatalog(
       fixture.registration, environment: consumer.environment, hostedAccess: market.access())
     #expect(catalog.search("HanDbook").map(\.coordinate.package) == ["demo"])
@@ -82,7 +83,7 @@ struct HostedMarketplaceTests {
     let package = try GraphCatalog()
     let fixture = try HostedFixture(archive: package.archive("demo", "1.0.0"))
     let market = HostedResponses(fixture.responses)
-    let consumer = try UpdateFixture()
+    let consumer = try UpdateFixture(source: .empty)
     let index = fixture.registration.origin.location
     let alias = fixture.registration.name
     let environment = consumer.environment
@@ -187,7 +188,7 @@ struct HostedMarketplaceTests {
     let producer = try GraphCatalog()
     let remote = try HostedFixture(archive: producer.archive("starter", "1.0.0"))
     let market = HostedResponses(remote.responses)
-    let consumer = try UpdateFixture()
+    let consumer = try UpdateFixture(source: .empty)
     let env = consumer.environment
     let index = remote.registration.origin.location
     market.requireToken(at: index)
@@ -217,7 +218,7 @@ struct HostedMarketplaceTests {
     _ = try MarketplaceOperations.writeLockOnly(checked)
     #expect(!FileManager.default.fileExists(atPath: consumer.target().path))
     #expect(market.takeRequests().isEmpty)
-    let cold = try UpdateFixture()
+    let cold = try UpdateFixture(source: .empty)
     for name in ["agents.yaml", "agents.resolved"] {
       let text = try String(
         contentsOf: consumer.store.directory.appendingPathComponent(name), encoding: .utf8)
@@ -229,7 +230,7 @@ struct HostedMarketplaceTests {
     _ = try MarketplaceOperations.deployFrozen(deployment)
     #expect(
       try cold.bytes(cold.target().appendingPathComponent("SKILL.md"))
-        == producer.author.bytes(producer.author.target().appendingPathComponent("SKILL.md")))
+        == PortableSkillArchive.skillBytes)
     #expect(
       try UpdateOperations.inspect(environment: cold.environment).pendingMarketplaceDeployment
         == nil)
@@ -239,7 +240,7 @@ struct HostedMarketplaceTests {
   @Test func deniedHostedStagingLeavesTheOutputDirectoryEmpty() throws {
     let producer = try GraphCatalog()
     let bundle = try producer.archive("starter", "1.0.0")
-    let consumer = try UpdateFixture()
+    let consumer = try UpdateFixture(source: .empty)
     let env = consumer.environment
     let directory = consumer.root.appendingPathComponent("stage", isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -342,7 +343,7 @@ struct HostedMarketplaceTests {
     let parent = try HostedFixture(archive: package.archive("root", "1.0.0", dependencies: [edge]))
     let market = HostedResponses(parent.responses.merging(child.responses) { _, next in next })
     let access = market.access { _ in Self.token }
-    let consumer = try UpdateFixture()
+    let consumer = try UpdateFixture(source: .empty)
     let root = try MarketplaceRoot(
       name: "path", catalog: parent.registration.origin, package: "root",
       requirement: .upToNextMajor(from: "1.0.0"),
@@ -431,7 +432,7 @@ struct HostedMarketplaceTests {
     let lock = try consumer.bytes(consumer.store.resolvedURL)
     #expect(!String(decoding: lock, as: UTF8.self).contains(Self.token))
 
-    let cold = try UpdateFixture()
+    let cold = try UpdateFixture(source: .empty)
     for name in ["agents.yaml", "agents.resolved"] {
       try cold.write(
         String(contentsOf: consumer.store.directory.appendingPathComponent(name), encoding: .utf8),

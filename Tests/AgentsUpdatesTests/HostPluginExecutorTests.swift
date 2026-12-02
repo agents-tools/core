@@ -7,7 +7,7 @@ import Testing
 @testable import AgentsCore
 @testable import AgentsUpdates
 
-@Suite("Host plugin execution")
+@Suite("Host plugin execution", .functionalFileSystem)
 struct HostPluginExecutorTests {
   @Test func dryRunAndOrdinaryUpdateDoNotInvokeOrWriteHostState() async throws {
     let fixture = try HostPluginFixture()

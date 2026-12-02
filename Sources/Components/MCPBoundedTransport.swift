@@ -26,6 +26,8 @@ private final class MCPAbortHandle: @unchecked Sendable {
 }
 
 actor MCPBoundedTransport: Transport {
+  @TaskLocal static var onWriteBackpressure: (@Sendable () -> Void)?
+
   nonisolated let logger = Logger(
     label: "MCPConnection", factory: { _ in SwiftLogNoOpLogHandler() })
   nonisolated let sink: MCPMessageSink
@@ -111,6 +113,7 @@ actor MCPBoundedTransport: Transport {
   }
 
   private func pump() async {
+    let observeBackpressure = Self.onWriteBackpressure
     do {
       while sink.failure == nil && !Task.isCancelled {
         if let process {
@@ -138,6 +141,7 @@ actor MCPBoundedTransport: Transport {
           }
           if !writes.isEmpty {
             let written = try process.write(writes[0].bytes, offset: writes[0].offset)
+            if written == 0 { observeBackpressure?() }
             writes[0].offset += written
             if writes[0].offset == writes[0].bytes.count {
               let completed = writes.removeFirst()

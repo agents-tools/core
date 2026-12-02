@@ -1,12 +1,13 @@
 import AgentsCore
 import AgentsManifest
 import Foundation
+import StateTestSupport
 import Testing
 
 @testable import AgentsUpdates
 @testable import Components
 
-@Suite("Captured source catalog additions", .serialized)
+@Suite("Captured source catalog additions", .functionalFileSystem)
 struct SourceCatalogInspectionTests {
   @Test(arguments: ["plugin.json", ".agents/plugins/marketplace.json"])
   func rejectsOversizedPluginMetadataDuringSkillDiscovery(_ path: String) throws {

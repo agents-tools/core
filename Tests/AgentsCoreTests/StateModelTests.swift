@@ -5,7 +5,7 @@ import Testing
 
 @testable import AgentsCore
 
-@Suite("Declared state")
+@Suite("Declared state", .functionalFileSystem)
 struct StateModelTests {
   @Test func validatesOwnInstructionRecordsAndReferences() throws {
     let digest = "sha256:" + String(repeating: "a", count: 64)

@@ -3,9 +3,10 @@ import AgentsInstructions
 import AgentsManifest
 import AgentsUpdates
 import Foundation
+import StateTestSupport
 import Testing
 
-@Suite("Instruction source shorthand")
+@Suite("Instruction source shorthand", .functionalFileSystem)
 struct InstructionSourceShorthandTests {
   @Test func addStoresTheRequirementAndRejectsSkillSelectors() throws {
     let fixture = try InstructionFixture()

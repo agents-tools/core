@@ -9,7 +9,7 @@ import Testing
   import FoundationNetworking
 #endif
 
-@Suite struct RegistryAcquisitionTests {
+@Suite(.functionalFileSystem) struct RegistryAcquisitionTests {
   @Test func proxyOnlyAdmitsTheConfiguredNamespaceAndRechecksWarmEntries() async throws {
     let fixture = try RegistryAcquisitionFixture()
     defer { fixture.remove() }

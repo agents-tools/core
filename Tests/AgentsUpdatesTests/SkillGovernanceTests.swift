@@ -3,7 +3,7 @@ import AgentsUpdates
 import Foundation
 import Testing
 
-@Suite("Deterministic skill governance")
+@Suite("Deterministic skill governance", .functionalFileSystem)
 struct SkillGovernanceTests {
   @Test func comparesParsedNamesAndPhysicalFilesAgainstDefaultEnabledPlugins() throws {
     let fixture = try HostPluginFixture()

@@ -8,7 +8,7 @@ import Testing
 @testable import AgentsCore
 @testable import AgentsUpdates
 
-@Suite("Package-manager lifecycle", .serialized)
+@Suite("Package-manager lifecycle", .functionalFileSystem)
 struct PackageLifecycleTests {
   @Test func readOnlyPreviewAndCanonicalEdit() async throws {
     let fixture = try LifecycleFixture()
@@ -101,7 +101,7 @@ struct PackageLifecycleTests {
     try good.addAdmin(
       input: (
         Data(
-          #"{"version":1,"scripts":{"pre-compile":[{"type":"command","bash":"exit 7"},{"type":"command","bash":"exit 7"}]}}"#
+          #"{"version":1,"scripts":{"pre-compile":[{"type":"command","bash":"exit 7","timeout":120},{"type":"command","bash":"exit 7"}]}}"#
             .utf8),
         "fixture"
       ), source: admin)
@@ -111,8 +111,10 @@ struct PackageLifecycleTests {
     let opened = try DirectoryHandle.readDirectory(at: fixture.project)
     let launched = try LifecycleCommand.spawn(
       declared, in: opened, environment: fixture.environment)
-    let reported = await LifecycleCommand.finish(
-      launched, action: declared.summary(), payload: Data("{}".utf8))
+    let reported = await Task(priority: .high) {
+      await LifecycleCommand.finish(
+        launched, action: declared.summary(), payload: Data("{}".utf8))
+    }.value
     #expect(reported.disposition == .commandFailed)
     #expect(reported.exitStatus == 7)
     #expect(throws: (any Error).self) {
@@ -351,13 +353,16 @@ struct PackageLifecycleTests {
       let valid = """
         version: 1
         lifecycle:
-          pre-install: [{type: command, run: 'printf "%s\\n" user >> count'}]
+          pre-install: [{type: command, run: 'printf "%s\\n" user >> count', timeout: 120}]
         """
       try Data(valid.utf8).write(to: user.declarationURL)
       let listed = LifecycleOperations.list(environment: fixture.environment)
       #expect(listed.actions.map(\.source.authority) == [.user, .project])
       let test = LifecycleOperations.simulate(.preInstall, environment: fixture.environment)
-      let result = try fixture.completed(await LifecycleOperations.executeTest(test))
+      let submission = await Task(priority: .high) {
+        await LifecycleOperations.executeTest(test)
+      }.value
+      let result = try fixture.completed(submission)
       #expect(result.allSatisfy { $0.disposition == .commandSucceeded })
       #expect(try fixture.counterText() == "user\nproject\n")
       let alias = fixture.root.appendingPathComponent("hardlink.yaml")
@@ -552,7 +557,7 @@ struct PackageLifecycleTests {
         """
         version: 1
         lifecycle:
-          pre-install: [{type: command, run: 'cat > fixture-event.json'}]
+          pre-install: [{type: command, run: 'cat > fixture-event.json', timeout: 120}]
           post-install: [{type: command, run: 'touch count'}]
         """)
       _ = try await fixture.enable()
@@ -564,7 +569,7 @@ struct PackageLifecycleTests {
         step in
         if step == failAt { throw LifecycleFixtureAbort.rollback }
       }) {
-        await UpdateOperations.perform(review)
+        await Task(priority: .high) { await UpdateOperations.perform(review) }.value
       }
       let result = try fixture.completed(submission)
       #expect(result.package.disposition == .rolledBack)
@@ -605,7 +610,14 @@ struct PackageLifecycleTests {
     }
   }
 
-  @Test func cancelledCommandWaitsForTerminationGraceBeforeKill() async throws {
+  @Test(.timeLimit(.minutes(1)))
+  func cancelledCommandWaitsForTerminationGraceBeforeKill() async throws {
+    try await Task(priority: .high) {
+      try await Self.checkCommandCancellation()
+    }.value
+  }
+
+  private static func checkCommandCancellation() async throws {
     let fixture = try LifecycleFixture()
     try await fixture.withoutAdministratorFiles {
       try fixture.write(
@@ -614,28 +626,31 @@ struct PackageLifecycleTests {
         lifecycle:
           pre-install:
             - type: command
-              timeout: 10
+              timeout: 120
               run: |
                 trap '' TERM
                 printf '%s' "$$" > count.tmp
                 /bin/mv count.tmp count
-                exec /bin/sleep 15
+                exec /bin/sleep 240
         """)
       _ = try await fixture.enable()
       let review = LifecycleOperations.simulate(.preInstall, environment: fixture.environment)
       let task = Task { await LifecycleOperations.executeTest(review) }
       defer { task.cancel() }
-      let deadline = ContinuousClock.now + .seconds(5)
+      let deadline = ContinuousClock.now + .seconds(8)
       while !fixture.exists(fixture.counter), ContinuousClock.now < deadline {
         try await Task.sleep(for: .milliseconds(5))
       }
+      let child = try? Int32(fixture.counterText())
+      let childWasRunning = child.map { kill($0, 0) == 0 } ?? false
       let cancelledAt = ContinuousClock.now
       task.cancel()
       let submission = await task.value
       let cleanupTime = cancelledAt.duration(to: .now)
       let results = try fixture.completed(submission)
-      let pid = try #require(Int32(fixture.counterText()))
+      let pid = try #require(child)
       let result = try #require(results.first)
+      #expect(childWasRunning)
       #expect(result.disposition == .commandCancelled)
       #expect(result.signal == SIGKILL)
       #expect(cleanupTime >= .milliseconds(100))
@@ -651,12 +666,13 @@ struct PackageLifecycleTests {
         """
         version: 1
         lifecycle:
-          pre-update: [{type: command, run: 'printf "%s\\n" "# modified during pre" >> .agent/agents.yaml'}]
+          pre-update: [{type: command, run: 'printf "%s\\n" "# modified during pre" >> .agent/agents.yaml', timeout: 120}]
           post-update: [{type: command, run: 'touch count'}]
         """)
       _ = try await fixture.enable()
       let review = try fixture.review(.update)
-      let result = try fixture.completed(await UpdateOperations.perform(review))
+      let submission = await Task(priority: .high) { await UpdateOperations.perform(review) }.value
+      let result = try fixture.completed(submission)
       #expect(throws: (any Error).self) { try result.package.result.get() }
       #expect(result.pre.first?.disposition == .commandSucceeded)
       #expect(result.post.first?.withholding == .packageDidNotComplete)
@@ -777,7 +793,7 @@ final class LifecycleFixture: @unchecked Sendable {
   static let command = """
     version: 1
     lifecycle:
-      pre-install: [{type: command, run: 'printf "%s\\n" project >> count'}]
+      pre-install: [{type: command, run: 'printf "%s\\n" project >> count', timeout: 120}]
     """
 
   static func subtree() throws -> DeclarationValue {

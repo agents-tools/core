@@ -1,10 +1,12 @@
 import AgentsCore
 import AgentsManifest
 import Foundation
+import StateTestSupport
 import Testing
 
 @testable import AgentsUpdates
 
+@Suite(.functionalFileSystem)
 struct FirstUserDeclarationTests {
   @Test func firstUserMCPDeclarationCanConfirmPurePreview() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(
@@ -43,7 +45,7 @@ struct FirstUserDeclarationTests {
     #expect(try String(contentsOf: config, encoding: .utf8).contains("fixture-command"))
   }
   @Test func readablePreviewContainsOnlySelectedSymbolicConfiguration() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .empty)
     let sibling = "UNMANAGED-SIBLING-MUST-STAY-PRIVATE"
     let config = f.root.appendingPathComponent(".mcp.json")
     try f.write(
@@ -85,7 +87,7 @@ struct FirstUserDeclarationTests {
   }
 
   @Test func nativeAccessChangeInvalidatesDisplayedConfirmation() throws {
-    let f = try UpdateFixture(scope: .user)
+    let f = try UpdateFixture(scope: .user, source: .empty)
     try f.store.save(
       declaration: Declaration(components: [
         .mcpServer(

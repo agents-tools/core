@@ -2,8 +2,10 @@ import AgentsCore
 import AgentsSkills
 import AgentsUpdates
 import Foundation
+import StateTestSupport
 import Testing
 
+@Suite(.functionalFileSystem)
 struct AntigravityAdapterTests {
   @Test(arguments: [InstallScope.project, .user])
   func namedHooksAndMCPMergeReplayAndRemove(_ scope: InstallScope) throws {

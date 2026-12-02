@@ -1,8 +1,10 @@
 import AgentsCore
 import AgentsManifest
-import Components
 import Foundation
+import StateTestSupport
 import Testing
+
+@testable import Components
 
 final class LinkFixture {
   let root: URL
@@ -48,35 +50,28 @@ final class LinkFixture {
 
   func link(
     _ expression: String, preserving pins: [String: SourceRevision] = [:],
-    directPins: [ComponentKey: SourceRevision] = [:]
+    directPins: [ComponentKey: SourceRevision] = [:], limits: LinkBudget.Limits = .init()
   ) throws -> LinkedComponents {
     try ComponentLinker.withLinkedComponents(
       document: document(expression), store: store,
-      platform: .macOS, preserving: pins, directPins: directPins
+      platform: .macOS, preserving: pins, directPins: directPins, budget: LinkBudget(limits: limits)
     ) { graph, _ in graph }
   }
 
   @discardableResult
   func git(_ directory: URL, _ arguments: [String]) throws -> String {
-    try ProcessRunner.run("/usr/bin/env", arguments: ["git", "-C", directory.path] + arguments)
-      .stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+    try FixtureGit.run(directory, arguments)
   }
 
   func initialize(_ directory: URL) throws {
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    try git(directory, ["init", "--initial-branch=main"])
-    for (key, value) in [
-      ("maintenance.auto", "false"), ("gc.auto", "0"),
-      ("user.name", "Fixture"), ("user.email", "fixture@example.test"), ("commit.gpgsign", "false"),
-    ] {
-      try git(directory, ["config", key, value])
-    }
+    try FixtureGit.initialize(directory)
   }
 
   @discardableResult
   func commit(_ directory: URL, tag: String? = nil) throws -> String {
+    try initialize(directory)
     try git(directory, ["add", "."])
-    try git(directory, ["commit", "-m", "fixture"])
+    try git(directory, ["-c", "commit.gpgsign=false", "commit", "-m", "fixture"])
     if let tag { try git(directory, ["tag", tag]) }
     return try git(directory, ["rev-parse", "HEAD"])
   }

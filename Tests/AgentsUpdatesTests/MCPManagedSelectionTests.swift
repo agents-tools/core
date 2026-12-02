@@ -2,6 +2,7 @@ import AgentsCore
 import AgentsManifest
 import Components
 import Foundation
+import StateTestSupport
 import Testing
 
 @testable import AgentsUpdates
@@ -104,7 +105,7 @@ private struct ManagedMCPFixture {
   }
 }
 
-@Suite(.serialized) struct MCPManagedSelectionTests {
+@Suite(.functionalFileSystem) struct MCPManagedSelectionTests {
   @Test(arguments: [false, true])
   func exactGroupSelectionOwnsResourcesAcrossSourceLossAndConcurrentTests(_ remote: Bool)
     async throws
@@ -149,9 +150,9 @@ private struct ManagedMCPFixture {
     if !remote { try FileManager.default.removeItem(at: f.producer) }
     if remote { try FileManager.default.removeItem(at: f.store.cacheDirectory) }
     let environment = f.fixture.environment
-    async let first = MCPConnectionOperations.test(
+    async let first = runMCPFixture(
       snapshot, environment: environment, bindings: spy)
-    async let second = MCPConnectionOperations.test(
+    async let second = runMCPFixture(
       snapshot, environment: environment, bindings: spy)
     let results = await [first, second]
     #expect(results.allSatisfy { $0.outcome == .discovered && $0.cleanupComplete })
@@ -256,7 +257,7 @@ private struct ManagedMCPFixture {
       })
     try Data("after".utf8).write(to: marker)
     let spy = MCPBindingSpy()
-    let result = await MCPConnectionOperations.test(
+    let result = await runMCPFixture(
       snapshot, environment: f.fixture.environment, bindings: spy)
     #expect(result.outcome == .discovered && result.cleanupComplete)
     let wire = try String(

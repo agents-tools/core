@@ -8,7 +8,7 @@ import Testing
 
 @testable import AgentsCore
 
-@Suite("Transaction conflict diagnostics")
+@Suite("Transaction conflict diagnostics", .functionalFileSystem)
 struct TransactionDoctorTests {
   @Test func bothDoctorsReportOwnerActionAndPreservedLocationsWithoutReplay() throws {
     let fixture = try SkillFixture()

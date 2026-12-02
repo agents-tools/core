@@ -8,9 +8,9 @@ import Testing
 
 @testable import AgentsSkills
 
-@Suite("Declared skill lifecycle")
+@Suite("Declared skill lifecycle", .functionalFileSystem)
 struct SkillLifecycleTests {
-  @Test(arguments: [InstallMode.link, .copy], [InstallScope.project, .user])
+  @Test(arguments: [(InstallMode.link, InstallScope.project), (.copy, .user)])
   func restoresPinnedContentAndPreservesLock(_ mode: InstallMode, _ scope: InstallScope) throws {
     let fixture = try SkillFixture()
     try fixture.skill("demo", body: "A")
@@ -84,10 +84,8 @@ struct SkillLifecycleTests {
   @Test func allReconcilesMembershipAndRemovalPersistsExclusion() throws {
     let fixture = try SkillFixture()
     try fixture.skill("one", body: "A")
-    try fixture.commit()
     _ = try fixture.add()
     try fixture.skill("two", body: "B")
-    try fixture.commit()
     _ = try SkillOperations.updateInstalled(environment: fixture.environment, apply: true)
     #expect(FileManager.default.fileExists(atPath: fixture.target("two").path))
     try SkillOperations.remove(skillNames: ["one"], environment: fixture.environment)
@@ -95,7 +93,6 @@ struct SkillLifecycleTests {
     _ = try SkillOperations.updateInstalled(environment: fixture.environment, apply: true)
     #expect(!FileManager.default.fileExists(atPath: fixture.target("one").path))
     try FileManager.default.removeItem(at: fixture.repo.appendingPathComponent("skills/two"))
-    try fixture.commit()
     _ = try SkillOperations.updateInstalled(environment: fixture.environment, apply: true)
     #expect(try fixture.store().loadResolved().skills.isEmpty)
   }
@@ -103,11 +100,9 @@ struct SkillLifecycleTests {
   @Test func rejectsNameAndSourceIdentityCollisions() throws {
     let fixture = try SkillFixture()
     try fixture.skill("demo", body: "A")
-    try fixture.commit()
     _ = try fixture.add()
     let other = fixture.root.appendingPathComponent("other")
     _ = try SkillOperations.initializeSkill(named: "demo", directory: other)
-    try initGitRepo(other)
     let bytes = try Data(contentsOf: fixture.store().resolvedURL)
     #expect(throws: (any Error).self) {
       try SkillOperations.add(
@@ -187,7 +182,6 @@ struct SkillLifecycleTests {
   ) throws {
     let fixture = try SkillFixture()
     try fixture.skill("demo", body: "A")
-    try fixture.commit()
     _ = try fixture.add(mode: .copy)
     let corrupt = fixture.store().directory.appendingPathComponent(filename)
     try Data("{broken".utf8).write(to: corrupt)
@@ -257,7 +251,6 @@ struct SkillLifecycleTests {
     let fixture = try SkillFixture()
     try fixture.skill("one", body: "A")
     try fixture.skill("two", body: "A")
-    try fixture.commit()
     _ = try fixture.add(mode: .copy)
     try Data("drift".utf8).write(to: fixture.target("one").appendingPathComponent("extra.md"))
     try FileManager.default.removeItem(at: fixture.target("two"))
@@ -277,7 +270,6 @@ struct SkillLifecycleTests {
     let fixture = try SkillFixture()
     try fixture.skill("one", body: "A")
     try fixture.skill("two", body: "A")
-    try fixture.commit()
     let before = try FileHash.folderHash(fixture.root)
     let outcome = try SkillOperations.add(
       AddOptions(source: fixture.repo.path, environment: fixture.environment))
@@ -289,10 +281,8 @@ struct SkillLifecycleTests {
   @Test func callbackFailureLeavesEverythingUnchanged() throws {
     let fixture = try SkillFixture()
     try fixture.skill("demo", body: "A")
-    try fixture.commit()
     _ = try fixture.add(mode: .copy)
     try fixture.skill("demo", body: "B")
-    try fixture.commit()
     let before = try fixture.stateAndTargetBytes()
     #expect(throws: CoreError.self) {
       try SkillOperations.updateInstalled(environment: fixture.environment, apply: true) { _ in
@@ -331,10 +321,8 @@ final class SkillFixture {
     if !FileManager.default.fileExists(atPath: repo.appendingPathComponent(".git").path) {
       try initGitRepo(repo)
     } else {
-      try ProcessRunner.run("/usr/bin/env", arguments: ["git", "-C", repo.path, "add", "."])
-      try ProcessRunner.run(
-        "/usr/bin/env",
-        arguments: ["git", "-C", repo.path, "commit", "--allow-empty", "-m", "fixture"])
+      try FixtureGit.run(repo, ["add", "."])
+      try FixtureGit.run(repo, ["commit", "--allow-empty", "-m", "fixture"])
     }
   }
   func head() throws -> String { try gitHead(repo) }

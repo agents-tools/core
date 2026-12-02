@@ -3,9 +3,10 @@ import AgentsManifest
 import AgentsSkills
 import Components
 import Foundation
+import StateTestSupport
 import Testing
 
-@Suite("Exact component snapshots", .serialized)
+@Suite("Exact component snapshots", .functionalFileSystem)
 struct SnapshotTests {
   @Test func failedGitComponentKeepsTypedFailureAndDeclarationLocation() throws {
     let fixture = try LinkFixture()
@@ -257,9 +258,11 @@ extension SnapshotTests {
     let task = Task.detached { () throws -> URL in
       var path: URL?
       do {
-        try SourceResolutionSession.withTemporaryRead(store: store) { session in
-          path = try session.localSnapshot(source).root
-          withUnsafeCurrentTask { $0?.cancel() }
+        try FunctionalFileSystem.run {
+          try SourceResolutionSession.withTemporaryRead(store: store) { session in
+            path = try session.localSnapshot(source).root
+            withUnsafeCurrentTask { $0?.cancel() }
+          }
         }
       } catch is CancellationError {
         return path!

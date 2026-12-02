@@ -1,9 +1,10 @@
 import AgentsCore
 import Components
 import Foundation
+import StateTestSupport
 import Testing
 
-@Suite("User package linking", .serialized)
+@Suite("User package linking", .functionalFileSystem)
 struct UserScopeTests {
   @Test func packageResourcesAndSelfSkillsUseStateRootWithStableProvenance() throws {
     let fixture = try LinkFixture()

@@ -2,12 +2,14 @@ import AgentsCore
 import AgentsManifest
 import AgentsUpdates
 import Foundation
+import StateTestSupport
 import Testing
 
+@Suite(.functionalFileSystem)
 struct SourcePolicyTests {
   @Test(arguments: [InstallScope.project, .user])
   func editorCreatesPolicyAndPreservesConcurrentEdits(_ scope: InstallScope) throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .empty)
     let first = try SourcePolicyEditor(scope: scope, environment: fixture.environment)
     let stale = try SourcePolicyEditor(scope: scope, environment: fixture.environment)
     #expect(first.original == nil)
@@ -77,7 +79,7 @@ struct SourcePolicyTests {
   }
 
   @Test func layersIntersectAndMissingLocalAndInlineAreDistinct() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .local)
     let user = SourcePolicyOperations.policyURL(scope: .user, environment: f.environment)
     let project = SourcePolicyOperations.policyURL(scope: .project, environment: f.environment)
     let organization = f.root.appendingPathComponent("shared-policy.yaml")
@@ -135,7 +137,7 @@ struct SourcePolicyTests {
   }
 
   @Test func inlineDeclarationCanInstallWithoutGrantingLocalSourceAccess() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .empty)
     try f.write(
       """
       version: 1
@@ -159,7 +161,7 @@ struct SourcePolicyTests {
   }
 
   @Test func indirectLocalSourceIsCheckedDuringLookupAndLockedRestore() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .local)
     let producer = f.root.appendingPathComponent("producer")
     try f.write(
       """
@@ -286,7 +288,7 @@ struct SourcePolicyTests {
 
   @Test(arguments: [false, true])
   func policyGenerationIsBoundToDisplayedAndPreparedUpdates(_ policyInitiallyExists: Bool) throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .local)
     try f.declare(agents: [.codex])
     let user = SourcePolicyOperations.policyURL(scope: .user, environment: f.environment)
     if policyInitiallyExists { try f.write("version: 1\nallow: [local]\n", to: user) }

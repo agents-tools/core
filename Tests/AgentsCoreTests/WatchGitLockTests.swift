@@ -4,7 +4,7 @@ import Foundation
 import StateTestSupport
 import Testing
 
-@Suite("Watch Git lock recovery")
+@Suite("Watch Git lock recovery", .functionalFileSystem)
 struct WatchGitLockTests {
   @Test(arguments: [false, true], [false, true])
   func interruptedGitDeletionRecoversWithoutRemovingLiveLocks(_ packed: Bool, _ removing: Bool)

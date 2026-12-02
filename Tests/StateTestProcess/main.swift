@@ -8,6 +8,8 @@ import Foundation
 import StateTestSupport
 import Synchronization
 
+precondition(DirectoryHandle.usesStrictSynchronization)
+
 let arguments = CommandLine.arguments
 let root = URL(fileURLWithPath: arguments[1])
 if arguments[2] == "codex-host-sync" {
@@ -68,8 +70,13 @@ func stop(_ point: String, marker: String = "ready") throws {
   try trace.write(contentsOf: Data((point + "\n").utf8))
   if repeated { fatalError("repeated checkpoint: \(point)") }
   // The last visible journal survives its own removal for the parent's assertions.
-  if let bytes = try? Data(contentsOf: store.directory.appendingPathComponent("transaction.json")) {
-    try bytes.write(to: root.appendingPathComponent("last-journal"))
+  if shouldStop || isScopeJournalPublicationCheckpoint(point) {
+    let journal = store.directory.appendingPathComponent("transaction.json")
+    do {
+      let bytes = try Data(contentsOf: journal)
+      try bytes.write(to: root.appendingPathComponent("last-journal"))
+    } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+    }
   }
   if shouldStop {
     try Data(point.utf8).write(to: root.appendingPathComponent(marker), options: .atomic)
@@ -79,6 +86,18 @@ func stop(_ point: String, marker: String = "ready") throws {
       (try? String(contentsOf: root.appendingPathComponent("stop-at"), encoding: .utf8)) ?? ""
     checkpointState.withLock { $0.requested = next }
   }
+}
+func recordScopeContention(marker: String) throws {
+  let descriptor = open(
+    store.directory.appendingPathComponent(".agents.lock").path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+  guard descriptor >= 0 else { throw CoreError.invalidState("cannot open scope lock to probe") }
+  let result = platform_flock(descriptor, LOCK_SH | LOCK_NB)
+  let error = errno
+  close(descriptor)
+  guard result == -1, error == EWOULDBLOCK else {
+    throw CoreError.invalidState("writer did not hold the scope lock")
+  }
+  try Data("contended".utf8).write(to: root.appendingPathComponent(marker), options: .atomic)
 }
 func signalContention() throws {
   let signal = try FileHandle(forWritingTo: root.appendingPathComponent("writer-contended"))
@@ -263,7 +282,10 @@ if arguments[2].hasPrefix("acquisition-") {
   } else {
     try watch.remove("source", environment: store.environment)
   }
-} else if arguments[2] == "skill-add" {
+} else if ["skill-add", "contending-skill-add"].contains(arguments[2]) {
+  if arguments[2] == "contending-skill-add" {
+    try recordScopeContention(marker: "writer-contended")
+  }
   _ = try SkillOperations.add(
     AddOptions(
       source: root.appendingPathComponent("source").path, agents: [.codex],
@@ -401,7 +423,7 @@ if arguments[2].hasPrefix("acquisition-") {
       return try update.apply()
     })
 } else if arguments[2] == "combined-contender" {
-  try Data().write(to: root.appendingPathComponent("contender-started"))
+  try recordScopeContention(marker: "contender-started")
   switch arguments[3] {
   case "skills":
     _ = try SkillOperations.updateInstalled(

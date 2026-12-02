@@ -6,7 +6,7 @@ import Foundation
 import StateTestSupport
 import Testing
 
-@Suite("Typed source shorthand")
+@Suite("Typed source shorthand", .functionalFileSystem)
 struct SourceShorthandTests {
   @Test func addStoresSelectorsAsDeclarationFields() throws {
     let fixture = try SkillFixture()

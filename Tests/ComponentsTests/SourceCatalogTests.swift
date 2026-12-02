@@ -1,11 +1,12 @@
 import AgentsCore
 import AgentsManifest
 import Foundation
+import StateTestSupport
 import Testing
 
 @testable import Components
 
-@Suite("Explicit source catalogs", .serialized)
+@Suite("Explicit source catalogs", .functionalFileSystem)
 struct SourceCatalogTests {
   private func inspect(
     _ fixture: LinkFixture, path: String = ".", importing document: SourceCatalogImport? = nil

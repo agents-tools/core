@@ -4,10 +4,50 @@ import Foundation
 /// Pins directory ancestry. Child operations never traverse symbolic links.
 package final class DirectoryHandle {
   struct SynchronizationObserver: Sendable {
+    /// Returns zero on success or the errno of the failed descriptor barrier.
+    let barrier: (@Sendable (Int32) -> Int32)?
     let didSynchronize: @Sendable () -> Void
+
+    init(
+      barrier: (@Sendable (Int32) -> Int32)? = nil,
+      didSynchronize: @escaping @Sendable () -> Void = {}
+    ) {
+      self.barrier = barrier
+      self.didSynchronize = didSynchronize
+    }
   }
 
   @TaskLocal static var synchronizationObserver: SynchronizationObserver?
+
+  package static var usesStrictSynchronization: Bool { synchronizationObserver?.barrier == nil }
+
+  package static func withFunctionalSynchronization<Result>(
+    _ body: () throws -> Result
+  ) rethrows -> Result {
+    try $synchronizationObserver.withValue(
+      SynchronizationObserver(barrier: { _ in 0 }), operation: body)
+  }
+
+  package static func withFunctionalSynchronization(
+    _ body: @Sendable () async throws -> Void
+  ) async rethrows {
+    try await $synchronizationObserver.withValue(
+      SynchronizationObserver(barrier: { _ in 0 }), operation: body)
+  }
+
+  static func descriptorBarrier(_ descriptor: Int32) -> Int32 {
+    if let barrier = synchronizationObserver?.barrier { return barrier(descriptor) }
+    return platform_sync(descriptor) == 0 ? 0 : errno
+  }
+
+  static func descriptorBarrier(_ file: FileHandle) throws {
+    if usesStrictSynchronization {
+      try file.synchronize()
+    } else {
+      let error = descriptorBarrier(file.fileDescriptor)
+      guard error == 0 else { throw POSIXError(POSIXErrorCode(rawValue: error) ?? .EIO) }
+    }
+  }
   let descriptor: Int32
   package let url: URL
 
@@ -672,8 +712,9 @@ package final class DirectoryHandle {
   }
 
   private static func synchronize(_ file: Int32) throws {
-    guard platform_sync(file) == 0 else {
-      throw CoreError.invalidState("cannot sync filesystem entry: \(errno)")
+    let error = descriptorBarrier(file)
+    guard error == 0 else {
+      throw CoreError.invalidState("cannot sync filesystem entry: \(error)")
     }
     synchronizationObserver?.didSynchronize()
   }
@@ -719,10 +760,7 @@ package final class DirectoryHandle {
     case S_IFLNK:
       try link(name, destination: source.readLink(original), syncParent: false)
       try checkpoint(CopyPoint(path: path, step: .linkCreated))
-      guard platform_copy_link_metadata(source.descriptor, original, descriptor, name, durable) == 0
-      else {
-        throw CoreError.invalidState("cannot preserve link metadata: \(errno)")
-      }
+      try copyLinkMetadata(name, from: source, named: original, durable: durable)
     case S_IFREG:
       if try self.info(name) != nil {
         try FileSystem.requireAccess(
@@ -753,10 +791,56 @@ package final class DirectoryHandle {
   private static func copyMetadata(
     from origin: Int32, to destination: Int32, mode: mode_t, durable: Bool = true
   ) throws {
-    guard platform_copy_metadata(origin, destination, mode, durable) == 0 else {
+    guard platform_copy_metadata(origin, destination, mode) == 0 else {
       throw CoreError.invalidState("cannot preserve filesystem metadata: \(errno)")
     }
-    if durable { synchronizationObserver?.didSynchronize() }
+    if durable {
+      let error = descriptorBarrier(destination)
+      guard error == 0 else {
+        throw CoreError.invalidState("cannot preserve filesystem metadata: \(error)")
+      }
+      synchronizationObserver?.didSynchronize()
+    }
+  }
+
+  private func copyLinkMetadata(
+    _ name: String, from source: DirectoryHandle, named original: String, durable: Bool
+  ) throws {
+    #if canImport(Darwin)
+      let flags = O_RDONLY | O_SYMLINK | O_CLOEXEC
+      let origin = openat(source.descriptor, original, flags)
+      guard origin >= 0 else {
+        throw CoreError.invalidState("cannot preserve link metadata: \(errno)")
+      }
+      defer { close(origin) }
+      let destination = openat(descriptor, name, flags)
+      guard destination >= 0 else {
+        throw CoreError.invalidState("cannot preserve link metadata: \(errno)")
+      }
+      defer { close(destination) }
+      var sourceInfo = stat()
+      var destinationInfo = stat()
+      guard fstat(origin, &sourceInfo) == 0, fstat(destination, &destinationInfo) == 0 else {
+        throw CoreError.invalidState("cannot preserve link metadata: \(errno)")
+      }
+      guard sourceInfo.st_mode & S_IFMT == S_IFLNK, destinationInfo.st_mode & S_IFMT == S_IFLNK
+      else {
+        throw CoreError.invalidState("cannot preserve link metadata: \(EINVAL)")
+      }
+      guard platform_copy_metadata(origin, destination, sourceInfo.st_mode) == 0 else {
+        throw CoreError.invalidState("cannot preserve link metadata: \(errno)")
+      }
+      if durable {
+        let error = Self.descriptorBarrier(destination)
+        guard error == 0 else {
+          throw CoreError.invalidState("cannot preserve link metadata: \(error)")
+        }
+      }
+    #else
+      guard platform_copy_link_metadata(source.descriptor, original, descriptor, name) == 0 else {
+        throw CoreError.invalidState("cannot preserve link metadata: \(errno)")
+      }
+    #endif
   }
 }
 

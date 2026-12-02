@@ -38,9 +38,11 @@ bool platform_same_generation(const struct stat *first, const struct stat *secon
 int platform_sync(int descriptor);
 int platform_directory_birthtime(int descriptor, int64_t *seconds, int64_t *nanoseconds);
 int platform_copy_data(int source, int destination);
-int platform_copy_metadata(int source, int destination, mode_t mode, bool durable);
+int platform_copy_metadata(int source, int destination, mode_t mode);
+#if !defined(__APPLE__)
 int platform_copy_link_metadata(int sourceDirectory, const char *source,
-                                int destinationDirectory, const char *destination, bool durable);
+                                int destinationDirectory, const char *destination);
+#endif
 
 // ACL bytes are descriptor-derived, ordered, and platform-specific: Darwin's
 // external ACL representation or Linux's POSIX ACL xattr format. No names or

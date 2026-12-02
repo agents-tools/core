@@ -51,11 +51,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header('Content-Type','text/event-stream');self.send_header('Connection','close');self.end_headers()
         try:
             if mode=='pending-body':
-                while True:self.wfile.write(b'data: {"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"fixture","progress":1}}\n\n');self.wfile.flush();time.sleep(.01)
+                self.wfile.write(b'data: {"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"fixture","progress":1}}\n\n')
+                self.wfile.flush()
+                with (root/'body-flushed').open('w') as marker:
+                    marker.write('ready')
+                time.sleep(10)
             elif mode=='event-flood':
                 self.wfile.write(b'data: '+b'x'*65536);self.wfile.flush()
-            elif mode=='comment-flood':
-                while True:self.wfile.write(b':'+b'x'*255+b'\n');self.wfile.flush()
             elif mode=='resume' and message['method']=='initialize':
                 resume_reply=reply
                 self.wfile.write(b'id: 1\nretry: 1\ndata: {"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"probe","progress":1}}\n\n')

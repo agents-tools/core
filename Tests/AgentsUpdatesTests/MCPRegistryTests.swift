@@ -5,7 +5,7 @@ import Testing
 
 @testable import AgentsUpdates
 
-@Suite struct MCPRegistryTests {
+@Suite(.functionalFileSystem) struct MCPRegistryTests {
   @Test func configuredRegistryKeepsTheOperatorPrefixAndRejectsInvalidSettings() throws {
     var environment = RuntimeEnvironment(environment: [:])
     #expect(

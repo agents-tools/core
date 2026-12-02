@@ -1,8 +1,10 @@
 import AgentsCore
 import AgentsUpdates
 import Foundation
+import StateTestSupport
 import Testing
 
+@Suite(.functionalFileSystem)
 struct ImportNativeLifecycleTests {
   @Test(arguments: [AgentID.claudeCode, .cursor, .geminiCLI], [false, true])
   func standaloneNativeSkillRetainsContainerSupportThroughColdRestore(

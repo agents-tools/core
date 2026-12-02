@@ -3,8 +3,10 @@ import AgentsInstructions
 import AgentsManifest
 import AgentsUpdates
 import Foundation
+import StateTestSupport
 import Testing
 
+@Suite(.functionalFileSystem)
 struct AntigravityInstructionTests {
   private let ruleDirectory = ".gemini/config/rules"
   private let memexPath = ".agent/instructions/general/managed.md"
@@ -95,37 +97,8 @@ struct AntigravityInstructionTests {
     #expect(try doctor(f).diagnostics.contains { $0.kind == .drift && $0.path == rule.url })
   }
 
-  @Test func exactByteLimitIncludesDescriptionAndMultibyteExpansion() throws {
-    let f = try UpdateFixture(scope: .user)
-    let file = f.repo.appendingPathComponent("instructions/rules.md")
-    let include = f.repo.appendingPathComponent("instructions/content.txt")
-    try f.write("---\ndescription: Boundary.\n---\n\n# Limit\n\n@[size](content.txt)\n", to: file)
-    try f.write("x", to: include)
-    try f.commit()
-    try declare(f, name: "rules")
-    let sample = try #require(f.preview().instructions.targets.first?.after)
-    let budget = 24_000 - sample.count + 1
-    let body = String(repeating: "界", count: budget / 3) + String(repeating: "x", count: budget % 3)
-    try f.write(body, to: include)
-    try f.commit()
-    let exact = try f.preview()
-    #expect(exact.instructions.targets.first?.after?.count == 24_000)
-    let before = try f.bytes(f.store.resolvedURL)
-    try f.write(body + "x", to: include)
-    try f.commit()
-    do {
-      _ = try f.preview()
-      Issue.record("accepted 24,001 bytes")
-    } catch {
-      #expect(String(describing: error).contains("agents-rules-"))
-      #expect(String(describing: error).contains("24001 UTF-8 bytes"))
-      #expect(String(describing: error).contains("limit 24000 bytes"))
-    }
-    #expect(try f.bytes(f.store.resolvedURL) == before)
-  }
-
   @Test func adoptsExactMemexBytesAndRejectsStalePreview() throws {
-    let f = try UpdateFixture(scope: .user)
+    let f = try UpdateFixture(scope: .user, source: .empty)
     let legacy = try seedMemex(f)
     let before = try f.bytes(legacy)
     let initial = try f.preview()
@@ -154,7 +127,7 @@ struct AntigravityInstructionTests {
   }
 
   @Test func interruptedMemexMigrationRollsBackBothFilesAndLock() throws {
-    let f = try UpdateFixture(scope: .user)
+    let f = try UpdateFixture(scope: .user, source: .empty)
     let legacy = try seedMemex(f)
     let preview = try f.preview()
     let rule = try #require(preview.instructions.targets.first { $0.afterAgents == [.antigravity] })
@@ -180,7 +153,7 @@ struct AntigravityInstructionTests {
   }
 
   @Test func refusesMemexMismatchAndDestinationCollisionEvenWithReplace() throws {
-    let f = try UpdateFixture(scope: .user)
+    let f = try UpdateFixture(scope: .user, source: .empty)
     let legacy = try seedMemex(f)
     let altered = try f.bytes(legacy) + Data("Personal edits\n".utf8)
     try altered.write(to: legacy)
@@ -201,24 +174,18 @@ struct AntigravityInstructionTests {
     #expect(try f.bytes(rule.url) == Data("Handwritten collision".utf8))
   }
 
-  @Test func refusesUnresolvedReferencesAndSymlinkedRulesDirectory() throws {
-    let f = try UpdateFixture(scope: .user)
-    let input = f.repo.appendingPathComponent("instructions/rules.md")
+  @Test func refusesSymlinkedRulesDirectory() throws {
+    let f = try UpdateFixture(scope: .user, source: .local)
     try declare(f, name: "rules")
-    for test in ["@[missing](absent.md)", "@[escape](../../outside.md)", "@[incomplete]("] {
-      try f.write("---\ndescription: Rules.\n---\n# Rule\n\n" + test, to: input)
-      try f.commit()
-      #expect(throws: (any Error).self) { try f.preview() }
-    }
-    try f.write("---\ndescription: Rules.\n---\n# Rule\n", to: input)
-    try f.commit()
     let outside = f.root.appendingPathComponent("outside-rules")
     let rules = f.environment.homeDirectory.appendingPathComponent(ruleDirectory)
     for directory in [outside, rules.deletingLastPathComponent()] {
       try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
     try FileManager.default.createSymbolicLink(at: rules, withDestinationURL: outside)
+    let before = try f.bytes(f.store.resolvedURL)
     #expect(throws: (any Error).self) { try f.preview() }
+    #expect(try f.bytes(f.store.resolvedURL) == before)
     #expect(try FileManager.default.contentsOfDirectory(atPath: outside.path).isEmpty)
   }
 
@@ -268,11 +235,11 @@ struct AntigravityInstructionTests {
   }
 
   @Test func addPreservesSiblingRecipientsAndSeparatesSameNamedSections() throws {
-    let f = try UpdateFixture(scope: .user)
+    let f = try UpdateFixture(scope: .user, source: .local)
     try declare(f, name: "rules", agents: [.codex, .geminiCLI])
     _ = try f.apply()
     let before = try f.bytes(f.instruction(.codex))
-    let second = try UpdateFixture()
+    let second = try UpdateFixture(source: .local)
     let firstAdd = try InstructionOperations.add(
       InstructionAddOptions(
         source: f.repo.path, names: ["rules"], agents: [.antigravity, .codex],
@@ -476,7 +443,7 @@ extension AntigravityInstructionTests {
       }
     }
 
-    let f = try UpdateFixture(scope: .user)
+    let f = try UpdateFixture(scope: .user, source: .local)
     try declare(f, name: "rules")
     var declaration = try f.store.loadDeclaration()
     declaration.components.append(

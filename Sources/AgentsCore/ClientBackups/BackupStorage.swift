@@ -176,7 +176,7 @@ enum BackupIO {
     guard fchmod(fd, mode_t(mode)) == 0 else {
       throw ClientBackupError.storageFailure("setting file permissions")
     }
-    try output.synchronize()
+    try DirectoryHandle.descriptorBarrier(output)
   }
 
   @discardableResult

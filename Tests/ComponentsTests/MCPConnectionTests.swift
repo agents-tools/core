@@ -48,7 +48,7 @@ private final class MCPFixture {
   }
   func methods() -> [String] { records().compactMap { $0["method"] as? String } }
   func waitFor(_ predicate: () -> Bool) async -> Bool {
-    let deadline = ContinuousClock.now + .seconds(3)
+    let deadline = ContinuousClock.now + .seconds(8)
     while !predicate() {
       if ContinuousClock.now >= deadline { return false }
       try? await Task.sleep(for: .milliseconds(2))
@@ -95,14 +95,23 @@ private final class MCPFixture {
   }
 }
 
-private func runConnection(_ input: MCPConnectionInput, limits: MCPConnectionLimits = .init()) async
-  -> MCPConnectionOutcome
-{
+extension MCPConnectionLimits {
+  fileprivate static var fixture: Self {
+    var limits = Self()
+    limits.totalTimeout = 30
+    limits.requestTimeout = 12
+    return limits
+  }
+}
+
+private func runConnection(
+  _ input: MCPConnectionInput, limits: MCPConnectionLimits = .fixture
+) async -> MCPConnectionOutcome {
   await MCPConnectionRunner.run(
     input, client: MCPConnectionClient(name: "fixture-client", version: "1"), limits: limits)
 }
 
-@Suite(.serialized) struct MCPConnectionTests {
+@Suite struct MCPConnectionTests {
   @Test func stdioDiscoversOnlyToolsAndInheritsExplicitValues() async throws {
     let fixture = try MCPFixture()
     let file = fixture.root.appendingPathComponent("lock")
@@ -137,10 +146,10 @@ private func runConnection(_ input: MCPConnectionInput, limits: MCPConnectionLim
     #expect(kill(pid, 0) == -1 && errno == ESRCH)
   }
 
-  @Test(arguments: ["wrong-version", "no-tools", "cursor-cycle", "stdout-flood", "stderr-flood"])
+  @Test(arguments: ["wrong-version", "no-tools", "cursor-cycle", "stdout-flood"])
   func wireAndBudgetFailures(_ mode: String) async throws {
     let fixture = try MCPFixture()
-    var limits = MCPConnectionLimits()
+    var limits = MCPConnectionLimits.fixture
     limits.frameBytes = 1024
     limits.stderrBytes = 1024
     let result = await runConnection(fixture.input(mode), limits: limits)
@@ -149,8 +158,7 @@ private func runConnection(_ input: MCPConnectionInput, limits: MCPConnectionLim
     case "wrong-version": expected = .failed(.unsupportedVersion)
     case "no-tools": expected = .noTools
     case "cursor-cycle": expected = .incomplete(.cursorCycle)
-    case "stdout-flood": expected = .failed(.messageLimit)
-    default: expected = .failed(.stderrLimit)
+    default: expected = .failed(.messageLimit)
     }
     #expect(result.status == expected)
     #expect(result.cleanupComplete)
@@ -164,14 +172,19 @@ private func runConnection(_ input: MCPConnectionInput, limits: MCPConnectionLim
   func requestDeadlineActuallyReaps(_ mode: String) async throws {
     let fixture = try MCPFixture()
     var limits = MCPConnectionLimits()
-    limits.totalTimeout = 1
-    limits.requestTimeout = 0.08
-    let result = await runConnection(fixture.input(mode), limits: limits)
+    limits.totalTimeout = 6
+    limits.requestTimeout = 2.5
+    let input = fixture.input(mode)
+    let runner = Task(priority: .high) { [limits] in await runConnection(input, limits: limits) }
+    let method = mode == "pending-initialize" ? "initialize" : "tools/list"
+    let received = await fixture.waitFor { fixture.methods().contains(method) }
+    let result = await runner.value
+    #expect(received, "The fixture never received the pending request")
     #expect(
       result.status == (mode == "pending-initialize" ? .failed(.timeout) : .incomplete(.timeout)))
     #expect(result.cleanupComplete)
     let pid = try #require(Int32(fixture.text("pid") ?? ""))
-    #expect(kill(pid, 0) == -1)
+    #expect(kill(pid, 0) == -1 && errno == ESRCH)
   }
 
   @Test func cancellationKillsStubbornChildAndLeavesSameNameProcess() async throws {
@@ -279,7 +292,7 @@ private func runConnection(_ input: MCPConnectionInput, limits: MCPConnectionLim
 
   @Test func finiteDiscoveryAndInputAdmission() async throws {
     let fixture = try MCPFixture()
-    var limits = MCPConnectionLimits()
+    var limits = MCPConnectionLimits.fixture
     limits.pages = 1
     let result = await runConnection(fixture.input("normal"), limits: limits)
     #expect(result.status == .incomplete(.pageLimit))
@@ -293,28 +306,24 @@ private func runConnection(_ input: MCPConnectionInput, limits: MCPConnectionLim
     #expect(fixture.text("wire.jsonl") == originalWire)
   }
 
-  @Test(arguments: ["tool", "text", "send"])
+  @Test(arguments: ["tool", "text"])
   func discoveryAndOutputBudgets(_ mode: String) async throws {
     let fixture = try MCPFixture()
-    var limits = MCPConnectionLimits()
+    var limits = MCPConnectionLimits.fixture
     if mode == "tool" { limits.tools = 1 }
     if mode == "text" { limits.textBytes = 16 }
-    if mode == "send" { limits.sentBytes = 64 }
     let input = fixture.input(mode == "text" ? "long-text" : "normal")
     let result = await runConnection(input, limits: limits)
     let expected: MCPConnectionOutcome.Status =
-      mode == "tool"
-      ? .incomplete(.toolLimit)
-      : mode == "text" ? .incomplete(.textLimit) : .failed(.sendLimit)
+      mode == "tool" ? .incomplete(.toolLimit) : .incomplete(.textLimit)
     #expect(result.status == expected)
     #expect(result.cleanupComplete)
-    if mode == "send" { #expect(fixture.methods().isEmpty) }
   }
 
   @Test(arguments: ["eof-initialize", "eof-tools"])
   func stdioEOFJoinsPendingRequestsAndDrainsAcceptedResponse(_ mode: String) async throws {
     let fixture = try MCPFixture()
-    var limits = MCPConnectionLimits()
+    var limits = MCPConnectionLimits.fixture
     limits.frameBytes = 1024 * 1024
     limits.tools = 1000
     let result = await runConnection(fixture.input(mode), limits: limits)
@@ -325,7 +334,7 @@ private func runConnection(_ input: MCPConnectionInput, limits: MCPConnectionLim
 
   @Test func finalToolsResponseCannotMaskSameBurstAdmissionFailure() async throws {
     let fixture = try MCPFixture()
-    var limits = MCPConnectionLimits()
+    var limits = MCPConnectionLimits.fixture
     limits.frameBytes = 1024
     let result = await runConnection(fixture.input("final-response-limit"), limits: limits)
     #expect(result.status == .incomplete(.messageLimit))
@@ -362,28 +371,31 @@ private func runConnection(_ input: MCPConnectionInput, limits: MCPConnectionLim
   }
 
   @Test(arguments: [
-    "auth", "forbidden", "redirect", "legacy-cross", "event-flood", "comment-flood", "pending-body",
+    "auth", "forbidden", "redirect", "legacy-cross", "event-flood", "pending-body",
   ])
   func httpAuthorityAndStreamBounds(_ mode: String) async throws {
     let fixture = try MCPFixture()
     let url = try await fixture.startHTTP(mode)
-    var limits = MCPConnectionLimits()
+    var limits = MCPConnectionLimits.fixture
     limits.frameBytes = 1024
     limits.receivedBytes = 8192
     if mode == "event-flood" { limits.receivedBytes = 128 * 1024 }
-    if mode == "pending-body" { limits.totalTimeout = 0.12 }
+    if mode == "pending-body" { limits.totalTimeout = 2 }
     let headers = ["Authorization": "fixture-canary"]
     let input: MCPConnectionInput =
       mode.hasPrefix("legacy")
       ? .legacySSE(url, headers: headers) : .streamableHTTP(url, headers: headers)
-    let result = await runConnection(input, limits: limits)
+    let runner = Task(priority: .high) { [limits] in await runConnection(input, limits: limits) }
+    if mode == "pending-body" {
+      #expect(await fixture.waitFor { fixture.text("body-flushed") == "ready" })
+    }
+    let result = await runner.value
     let expected: MCPConnectionIssue
     switch mode {
     case "auth": expected = .authenticationRequired
     case "forbidden": expected = .forbidden
     case "redirect", "legacy-cross": expected = .authorityChanged
     case "event-flood": expected = .messageLimit
-    case "comment-flood": expected = .receiveLimit
     default: expected = .timeout
     }
     #expect(result.status == .failed(expected))

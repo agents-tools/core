@@ -6,7 +6,7 @@ import Testing
 
 @testable import AgentsCore
 
-@Suite("Durable cache publication")
+@Suite("Durable cache publication", .functionalFileSystem)
 struct CachePublicationTests {
   @Test(
     arguments: [

@@ -5,7 +5,7 @@ import Testing
 
 @testable import AgentsCore
 
-@Suite("Scoped pin publication")
+@Suite("Scoped pin publication", .functionalFileSystem)
 struct ScopedPinPublicationTests {
   @Test(arguments: [
     TransactionCheckpoint.copy(

@@ -5,7 +5,7 @@ import Testing
 
 @testable import AgentsCore
 
-@Suite("State JSON encoding")
+@Suite("State JSON encoding", .functionalFileSystem)
 struct StateEncodingTests {
   @Test(arguments: ["agents.resolved", "transaction.json"])
   func rejectsEncodedDocumentsWithoutChangingFiles(_ name: String) throws {

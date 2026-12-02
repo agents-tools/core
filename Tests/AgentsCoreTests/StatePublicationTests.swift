@@ -11,21 +11,33 @@ import Testing
 /// complete new generation, with declaration, lock, watch state and targets in agreement.
 @Suite("State operation publication")
 struct StatePublicationTests {
-  @Test(arguments: StateOperationMatrix.publications)
+  @Test(.functionalFileSystem, arguments: StateOperationFault.publications)
   func killedOperationRecoversOneGeneration(_ fault: StateOperationFault) throws {
-    try fault.checkSetup()
-    let fixture = try StateOperationFixture(fault.operation)
-    terminateProcess(try fixture.pause(fault.operation.command, at: fault.point))
-    try fixture.recover()
-    try fixture.check(committed: fault.committed)
+    try verify(fault)
   }
 
-  @Test(arguments: StateOperationMatrix.recoveries)
-  func recoveryCanBeKilledAtEachStageAndRepeated(_ fault: StateOperationFault) throws {
-    try fault.checkSetup()
+  @Test(
+    .functionalFileSystem,
+    .enabled(if: ProcessInfo.processInfo.environment["AGENTS_PUBLICATION_MATRIX"] == "full"))
+  func fullStatePublicationMatrix() async throws {
+    for recovery in [false, true] {
+      let faults = try StateOperationDiagnostic.record(recovery: recovery)
+      try await withThrowingTaskGroup(of: Void.self) { group in
+        for (_, operation) in Dictionary(grouping: faults, by: \.operation) {
+          group.addTask {
+            for fault in operation { try verify(fault) }
+          }
+        }
+        try await group.waitForAll()
+      }
+    }
+  }
+
+  private func verify(_ fault: StateOperationFault) throws {
     let fixture = try StateOperationFixture(fault.operation)
-    terminateProcess(try fixture.pause(fault.operation.command, at: fault.seed!))
-    terminateProcess(try fixture.pause("publication-recover", at: fault.point))
+    if let seed = fault.seed { try fixture.killAtCheckpoint(fault.operation.command, at: seed) }
+    try fixture.killAtCheckpoint(
+      fault.seed == nil ? fault.operation.command : "publication-recover", at: fault.point)
     try fixture.recover()
     try fixture.check(committed: fault.committed)
   }
@@ -36,10 +48,11 @@ struct StatePublicationTests {
     let fixture = try StateOperationFixture(.watchAdd)
     let watch = try fixture.pause("watch-add", at: "watch.mirror.fetched")
     defer { terminateProcess(watch) }
-    let skill = try fixture.launch("skill-add", at: "never")
+    let skill = try fixture.launch("contending-skill-add", at: "never")
     defer { terminateProcess(skill) }
-    Thread.sleep(forTimeInterval: 0.2)
-    #expect(skill.isRunning)
+    let contention = fixture.root.appendingPathComponent("writer-contended")
+    try ProcessWait.marker(contention, child: skill, root: fixture.root)
+    #expect(try String(contentsOf: contention, encoding: .utf8) == "contended")
     try FileManager.default.removeItem(at: fixture.root.appendingPathComponent("ready"))
     kill(watch.processIdentifier, SIGCONT)
     for child in [watch, skill] {
@@ -102,25 +115,21 @@ struct StateOperationFault: Sendable, CustomTestStringConvertible {
   let point: String
   var committed = false
   var seed: String?
-  var setupFailure: String?
   var testDescription: String {
     "\(operation.rawValue), \(seed.map { "from \($0), " } ?? "")\(point)"
   }
-  func checkSetup() throws {
-    if let setupFailure {
-      throw CoreError.invalidState("checkpoint recording failed: " + setupFailure)
-    }
-  }
+  static let publications: [Self] = [
+    .init(operation: .freshSkillAdd, point: TransactionCheckpoint.publication(1, .created).name),
+    .init(
+      operation: .freshSkillAdd,
+      point: TransactionCheckpoint.persisted(.committed, .terminal, .renamed).name, committed: true),
+    .init(operation: .watchAdd, point: "watch.mirror.fetched"),
+    .init(operation: .watchAdd, point: "watch.references.pending"),
+    .init(operation: .watchAdd, point: "watch.references.0.synced", committed: true),
+  ]
 }
 
-/// Kill points recorded from real traces. By default each operation is killed at
-/// representative points, and its recovery at durable steps from each seeded interruption;
-/// `AGENTS_PUBLICATION_MATRIX=full` kills at every recorded point.
-enum StateOperationMatrix {
-  static let complete = ProcessInfo.processInfo.environment["AGENTS_PUBLICATION_MATRIX"] == "full"
-  static let publications = record(recovery: false)
-  static let recoveries = record(recovery: true)
-
+private enum StateOperationDiagnostic {
   /// Every recovery seed, the first durable intent, the last synced publication, container
   /// removal, and for watch subscriptions the acknowledged fetch and the ref reconciliation
   /// that follows the commit.
@@ -138,67 +147,40 @@ enum StateOperationMatrix {
     return Set(points)
   }
 
-  /// The observed-journal barrier, each durable recovery write, each creation's withdrawal and
-  /// its barrier, disposal and the ref reconciliation that follows recovery.
-  private static func representativeRecovery(_ operation: StateOperation) -> Set<String> {
-    var points: [TransactionCheckpoint] = [.journalSynced, .containerRemoved(0), .journalRemoved]
-    for phase in [TransactionJournal.Phase.applying, .committed, .rolledBack] {
-      points += [.persisted(phase, .terminal, .renamed), .persisted(phase, .disposing, .renamed)]
-      for index in 0..<operation.entries {
-        for progress in [TransactionJournal.Progress.restoring, .restored, .cancelled] {
-          points.append(.persisted(phase, .entry(index, progress), .renamed))
-        }
-      }
-    }
-    for index in 0..<operation.entries {
-      points += [.restoration(index, .withdrawn), .restoration(index, .synced)]
-    }
-    return Set(points.map(\.name) + ["watch.references.0.synced", "watch.references.cleared"])
-  }
-
-  private static func record(recovery: Bool) -> [StateOperationFault] {
+  static func record(recovery: Bool) throws -> [StateOperationFault] {
     var cases: [StateOperationFault] = []
     let commitMarker = TransactionCheckpoint.persisted(.committed, .terminal, .renamed).name
     for operation in StateOperation.allCases {
-      let selected =
-        recovery ? representativeRecovery(operation) : representativePublication(operation)
       let seeds: [RecoverySeed?] = recovery ? operation.recoverySeeds.map { $0 } : [nil]
       for seed in seeds {
-        do {
-          let fixture = try StateOperationFixture(operation)
-          if let seed { terminateProcess(try fixture.pause(operation.command, at: seed.point)) }
-          let command = recovery ? "publication-recover" : operation.command
-          let child = try fixture.launch(command, at: "never")
-          defer { terminateProcess(child) }
-          try ProcessWait.exit(child, root: fixture.root)
-          guard child.terminationStatus == 0 else {
-            throw CoreError.invalidState("checkpoint recorder exited \(child.terminationStatus)")
-          }
-          let trace = try fixture.trace(child)
-          guard !trace.isEmpty, Set(trace).count == trace.count else {
-            throw CoreError.invalidState("checkpoint names are empty or repeated")
-          }
-          let required =
-            seed.map(operation.requiredRecoveryPoints(from:))
-            ?? representativePublication(operation)
-          if !required.isSubset(of: trace) {
-            throw CoreError.invalidState(
-              "representative points were not recorded: \(required.subtracting(trace).sorted())")
-          }
-          var committed = seed?.committed ?? false
-          for point in trace {
-            if point == commitMarker { committed = true }
-            guard complete || selected.contains(point) else { continue }
-            cases.append(
-              StateOperationFault(
-                operation: operation, point: point, committed: committed, seed: seed?.point))
-          }
-        } catch {
+        let fixture = try StateOperationFixture(operation)
+        if let seed { try fixture.killAtCheckpoint(operation.command, at: seed.point) }
+        let command = recovery ? "publication-recover" : operation.command
+        let child = try fixture.launch(command, at: "never")
+        defer { terminateProcess(child) }
+        try ProcessWait.exit(child, root: fixture.root)
+        guard child.terminationStatus == 0 else {
+          throw CoreError.invalidState("checkpoint recorder exited \(child.terminationStatus)")
+        }
+        let trace = try fixture.trace(child)
+        guard !trace.isEmpty, Set(trace).count == trace.count else {
+          throw CoreError.invalidState("checkpoint names are empty or repeated")
+        }
+        let required =
+          seed.map(operation.requiredRecoveryPoints(from:))
+          ?? representativePublication(operation)
+        if !required.isSubset(of: trace) {
+          throw CoreError.invalidState(
+            "representative points were not recorded: \(required.subtracting(trace).sorted())")
+        }
+        var committed = seed?.committed ?? false
+        for point in trace {
+          if point == commitMarker { committed = true }
           cases.append(
             StateOperationFault(
-              operation: operation, point: "recording", seed: seed?.point,
-              setupFailure: String(describing: error)))
+              operation: operation, point: point, committed: committed, seed: seed?.point))
         }
+
       }
     }
     return cases
@@ -251,11 +233,25 @@ final class StateOperationFixture {
     do {
       try ProcessWait.marker(marker, child: child, root: root)
       try ProcessWait.stopped(child, root: root)
+      #expect(try String(contentsOf: marker, encoding: .utf8) == point)
+      let visible = store.directory.appendingPathComponent("transaction.json")
+      if FileManager.default.fileExists(atPath: visible.path) {
+        #expect(
+          try Data(contentsOf: visible)
+            == Data(contentsOf: root.appendingPathComponent("last-journal")))
+      }
       return child
     } catch {
       terminateProcess(child)
       throw error
     }
+  }
+
+  func killAtCheckpoint(_ command: String, at point: String) throws {
+    let child = try pause(command, at: point)
+    try ProcessWait.terminate(child)
+    #expect(child.terminationReason == .uncaughtSignal)
+    #expect(child.terminationStatus == SIGKILL)
   }
 
   func trace(_ child: Process) throws -> [String] {

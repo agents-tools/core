@@ -4,7 +4,7 @@ import Testing
 
 @testable import AgentsCore
 
-@Suite struct ClientBackupTests {
+@Suite(.functionalFileSystem) struct ClientBackupTests {
   @Test(arguments: [true, false])
   func codexRestoresWALStateAndKeepsUnrelatedSessions(sourceSetsSQLiteHome: Bool) throws {
     let fixture = try Fixture()

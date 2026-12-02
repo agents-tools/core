@@ -7,7 +7,7 @@ import Foundation
 import StateTestSupport
 import Testing
 
-@Suite("Codex user skill isolation")
+@Suite("Codex user skill isolation", .functionalFileSystem)
 struct CodexUserIsolationTests {
   @Test(arguments: [false, true])
   func migratesVerifiedLegacyDeploymentDuringUpdateOrRestore(_ restore: Bool) throws {

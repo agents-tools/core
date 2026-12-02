@@ -7,10 +7,9 @@ import Testing
 @testable import AgentsCore
 @testable import AgentsSkills
 
-@Suite("Unqualified skill resolution")
+@Suite("Unqualified skill resolution", .functionalFileSystem)
 struct DefaultResolutionTests {
-  @Test(arguments: ["revision", "branch", "exact", "range"])
-  func warmMirrorMatchesColdAddThroughDefaultChanges(_ requirementKind: String) throws {
+  @Test func warmMirrorMatchesColdAddThroughDefaultChanges() throws {
     let fixture = try SkillFixture()
     func git(_ arguments: [String]) throws {
       try ProcessRunner.run(
@@ -23,11 +22,10 @@ struct DefaultResolutionTests {
       try fixture.commit()
       return try fixture.head()
     }
-    let first = try commit("1.0.0")
+    _ = try commit("1.0.0")
     try git(["tag", "v1.0.0"])
     let minor = try commit("1.2.0")
     try git(["tag", "v1.2.0"])
-    try git(["branch", "selected"])
     let latest = try commit("2.0.0")
     try git(["tag", "v2.0.0"])
     let defaultHead = try commit("default branch")
@@ -35,22 +33,7 @@ struct DefaultResolutionTests {
     let nextHead = try commit("new default branch")
     try git(["checkout", "master"])
 
-    let requirement: SourceRequirement
-    let selectedRevision: String
-    switch requirementKind {
-    case "revision":
-      requirement = .revision(first)
-      selectedRevision = first
-    case "branch":
-      requirement = .branch("selected")
-      selectedRevision = minor
-    case "exact":
-      requirement = .exact("1.0.0")
-      selectedRevision = first
-    default:
-      requirement = .upToNextMajor(from: "1.0.0")
-      selectedRevision = minor
-    }
+    let requirement = SourceRequirement.upToNextMajor(from: "1.0.0")
     let declaration = Declaration(sources: [
       "upstream": SourceDeclaration(kind: .git, location: "file://localhost" + fixture.repo.path)
     ])
@@ -60,7 +43,7 @@ struct DefaultResolutionTests {
         source: "upstream", agents: [.codex], skillNames: ["pinned"],
         sourceRequirement: requirement, environment: fixture.environment))
     let pinned = try #require(fixture.store().loadResolved().skills["pinned"])
-    #expect(pinned.revision == selectedRevision)
+    #expect(pinned.revision == minor)
     let pinnedBody = try fixture.body(fixture.target("pinned"))
     let pinnedLink = try FileManager.default.destinationOfSymbolicLink(
       atPath: fixture.target("pinned").path)

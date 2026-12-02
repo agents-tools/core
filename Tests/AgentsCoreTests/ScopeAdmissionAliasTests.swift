@@ -3,7 +3,7 @@ import Testing
 
 @testable import AgentsCore
 
-@Suite("Scope admission aliases")
+@Suite("Scope admission aliases", .functionalFileSystem)
 struct ScopeAdmissionAliasTests {
   @Test func createsProjectScopeThroughSystemTemporaryAlias() throws {
     #if os(macOS)

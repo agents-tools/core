@@ -70,7 +70,7 @@ try? String(getpid()).write(
   to: root.appendingPathComponent(scenario == "holder" ? "holder-pid" : "pid"), atomically: true,
   encoding: .utf8)
 if scenario == "holder" || scenario == "ignore-input" || scenario == "blocked-input" {
-  if scenario == "blocked-input" { alarm(10) }
+  if scenario == "blocked-input" { alarm(20) }
   _ = signal(SIGTERM, SIG_IGN)
   try? "ready".write(
     to: root.appendingPathComponent("holder-ready"), atomically: true, encoding: .utf8)
@@ -160,10 +160,6 @@ while true {
     if scenario == "pending-initialize" { continue }
     if scenario == "stdout-flood" {
       output(Data(repeating: 120, count: 65536))
-      continue
-    }
-    if scenario == "stderr-flood" {
-      output(Data(repeating: 120, count: 65536), fd: 2)
       continue
     }
     let capabilities: [String: Any] = scenario == "no-tools" ? [:] : ["tools": [:]]

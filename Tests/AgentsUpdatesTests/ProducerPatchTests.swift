@@ -7,7 +7,7 @@ import Testing
 
 @testable import AgentsCore
 
-@Suite("Producer patch export")
+@Suite("Producer patch export", .functionalFileSystem)
 struct ProducerPatchTests {
   @Test func appliesReviewedBytesToTheExactRepositoryCommit() throws {
     let fixture = try UpdateFixture()
@@ -448,7 +448,7 @@ struct ProducerPatchTests {
     in directory: URL, after previous: URL? = nil, _ action: @escaping @Sendable () throws -> Void
   ) -> DirectoryHandle.SynchronizationObserver {
     let injected = Mutex(false)
-    return .init {
+    return .init(didSynchronize: {
       guard previous.map({ FileManager.default.fileExists(atPath: $0.path) }) != false,
         (try? FileManager.default.contentsOfDirectory(atPath: directory.path))?.contains(
           where: { $0.hasPrefix(".stage-") }) == true
@@ -458,7 +458,7 @@ struct ProducerPatchTests {
         didInject = true
         do { try action() } catch { Issue.record(error) }
       }
-    }
+    })
   }
 
   private func seedMirror(_ fixture: UpdateFixture, ref: String, location: String) throws
