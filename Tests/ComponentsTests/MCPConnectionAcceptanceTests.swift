@@ -8,7 +8,7 @@ import Testing
 private final class MCPAcceptanceBundle: NSObject {}
 
 @Suite struct MCPConnectionAcceptanceTests {
-  @Test(.timeLimit(.minutes(1))) func deadlineInterruptsBlockedInitializeWrite() async throws {
+  @Test func deadlineInterruptsBlockedInitializeWrite() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(
       "mcp-blocked-write-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

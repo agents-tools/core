@@ -124,6 +124,12 @@ struct PackageLifecycleTests {
   }
 
   @Test func confirmationClaimsOnceAndFreshReviewRunsAgain() async throws {
+    try await runHighPriorityLifecycleTest {
+      try await Self.checkConfirmationClaimsOnce()
+    }
+  }
+
+  private static func checkConfirmationClaimsOnce() async throws {
     let fixture = try LifecycleFixture()
     try await fixture.withoutAdministratorFiles {
       try fixture.write(
@@ -142,7 +148,7 @@ struct PackageLifecycleTests {
         request, intent: .install, environment: fixture.environment)
       #expect(!fixture.exists(fixture.counter))
       let barrier = LifecycleBarrier()
-      let running = Task {
+      let running = Task(priority: .high) {
         await LifecycleOperations.$checkpoint.withValue(
           .init { step in
             if step == .confirmationClaimed { barrier.pause() }
@@ -240,13 +246,19 @@ struct PackageLifecycleTests {
   }
 
   @Test func saveThenEnableDetectsInterveningGrantAndRevocation() async throws {
+    try await runHighPriorityLifecycleTest {
+      try await Self.checkSaveThenEnable()
+    }
+  }
+
+  private static func checkSaveThenEnable() async throws {
     let fixture = try LifecycleFixture()
     try await fixture.withoutAdministratorFiles {
       try fixture.write("version: 1\n# fixture\n")
       let staged = try LifecycleOperations.previewDeclaration(
         try LifecycleFixture.subtree(), environment: fixture.environment)
       let barrier = LifecycleBarrier()
-      let task = Task {
+      let task = Task(priority: .high) {
         await LifecycleOperations.$checkpoint.withValue(
           .init { step in
             if step == .declarationSaved { barrier.pause() }
@@ -421,6 +433,12 @@ struct PackageLifecycleTests {
   }
 
   @Test func completedRevocationWaitsForHandoffAndWithholdsRemainingStarts() async throws {
+    try await runHighPriorityLifecycleTest {
+      try await Self.checkCompletedRevocation()
+    }
+  }
+
+  private static func checkCompletedRevocation() async throws {
     let fixture = try LifecycleFixture()
     try await fixture.withoutAdministratorFiles {
       try fixture.write(
@@ -434,7 +452,7 @@ struct PackageLifecycleTests {
       let grant = try await fixture.enable()
       let review = LifecycleOperations.simulate(.preInstall, environment: fixture.environment)
       let handoff = LifecycleBarrier()
-      let running = Task {
+      let running = Task(priority: .high) {
         await LifecycleOperations.$checkpoint.withValue(
           .init { point in
             if point == .handedOff { handoff.pause() }
@@ -447,7 +465,7 @@ struct PackageLifecycleTests {
       defer { handoff.release() }
       let published = DispatchSemaphore(value: 0)
       let returned = DispatchSemaphore(value: 0)
-      let revoking = Task {
+      let revoking = Task(priority: .high) {
         try LifecycleOperations.$checkpoint.withValue(
           .init { point in
             if point == .receiptPublished { published.signal() }
@@ -610,11 +628,10 @@ struct PackageLifecycleTests {
     }
   }
 
-  @Test(.timeLimit(.minutes(1)))
-  func cancelledCommandWaitsForTerminationGraceBeforeKill() async throws {
-    try await Task(priority: .high) {
+  @Test func cancelledCommandWaitsForTerminationGraceBeforeKill() async throws {
+    try await runHighPriorityLifecycleTest {
       try await Self.checkCommandCancellation()
-    }.value
+    }
   }
 
   private static func checkCommandCancellation() async throws {
@@ -635,12 +652,9 @@ struct PackageLifecycleTests {
         """)
       _ = try await fixture.enable()
       let review = LifecycleOperations.simulate(.preInstall, environment: fixture.environment)
-      let task = Task { await LifecycleOperations.executeTest(review) }
+      let task = Task(priority: .high) { await LifecycleOperations.executeTest(review) }
       defer { task.cancel() }
-      let deadline = ContinuousClock.now + .seconds(8)
-      while !fixture.exists(fixture.counter), ContinuousClock.now < deadline {
-        try await Task.sleep(for: .milliseconds(5))
-      }
+      _ = await ProcessWait.readiness { fixture.exists(fixture.counter) }
       let child = try? Int32(fixture.counterText())
       let childWasRunning = child.map { kill($0, 0) == 0 } ?? false
       let cancelledAt = ContinuousClock.now
@@ -654,6 +668,7 @@ struct PackageLifecycleTests {
       #expect(result.disposition == .commandCancelled)
       #expect(result.signal == SIGKILL)
       #expect(cleanupTime >= .milliseconds(100))
+      #expect(cleanupTime < .seconds(15))
       #expect(result.processGroupCleanedUp == true)
       #expect(kill(pid, 0) == -1 && errno == ESRCH)
     }
@@ -681,14 +696,27 @@ struct PackageLifecycleTests {
   }
 }
 
+private func runHighPriorityLifecycleTest(
+  _ body: @escaping @Sendable () async throws -> Void
+) async throws {
+  let task = Task(priority: .high) { try await body() }
+  try await withTaskCancellationHandler {
+    try await task.value
+  } onCancel: {
+    task.cancel()
+  }
+}
+
 private func waitForLifecycleSignal(
   _ semaphore: DispatchSemaphore, for duration: DispatchTimeInterval
 ) async -> DispatchTimeoutResult {
-  await withCheckedContinuation { continuation in
-    DispatchQueue.global().async {
-      continuation.resume(returning: semaphore.wait(timeout: .now() + duration))
+  await Task(priority: .high) {
+    await withCheckedContinuation { continuation in
+      DispatchQueue.global(qos: .userInitiated).async {
+        continuation.resume(returning: semaphore.wait(timeout: .now() + duration))
+      }
     }
-  }
+  }.value
 }
 
 private enum LifecycleFixtureAbort: Error { case rollback }

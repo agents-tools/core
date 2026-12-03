@@ -71,7 +71,7 @@
 
           let preview = LifecycleOperations.simulate(.preUpdate, environment: environment)
           #expect(!fixture.exists(transport.path("wait-hit")))
-          let running = Task { await LifecycleOperations.executeTest(preview) }
+          let running = Task(priority: .high) { await LifecycleOperations.executeTest(preview) }
           try await transport.awaitMarker("wait-hit")
           #expect(!fixture.exists(fixture.counter))
           try Data().write(to: transport.path("wait-release"))
