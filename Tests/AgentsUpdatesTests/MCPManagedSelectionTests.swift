@@ -150,13 +150,20 @@ private struct ManagedMCPFixture {
     if !remote { try FileManager.default.removeItem(at: f.producer) }
     if remote { try FileManager.default.removeItem(at: f.store.cacheDirectory) }
     let environment = f.fixture.environment
-    let first = Task(priority: .high) {
-      await runMCPFixture(snapshot, environment: environment, bindings: spy)
+    var options = MCPConnectionTestOptions()
+    options.totalTimeout = 45
+    options.requestTimeout = 25
+    let results = await withTaskGroup(of: MCPConnectionTestResult.self) { group in
+      group.addTask(priority: .high) { [options] in
+        await runMCPFixture(snapshot, environment: environment, bindings: spy, options: options)
+      }
+      group.addTask(priority: .high) { [options] in
+        await runMCPFixture(snapshot, environment: environment, bindings: spy, options: options)
+      }
+      var collected: [MCPConnectionTestResult] = []
+      for await result in group { collected.append(result) }
+      return collected
     }
-    let second = Task(priority: .high) {
-      await runMCPFixture(snapshot, environment: environment, bindings: spy)
-    }
-    let results = await [first.value, second.value]
     #expect(results.allSatisfy { $0.outcome == .discovered && $0.cleanupComplete })
     #expect(spy.calls == ["wanted", "wanted"])
     let children = try FileManager.default.contentsOfDirectory(
