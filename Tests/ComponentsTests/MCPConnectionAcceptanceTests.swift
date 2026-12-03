@@ -7,6 +7,27 @@ import Testing
 
 private final class MCPAcceptanceBundle: NSObject {}
 
+private struct TimedMCPOutcome: Sendable {
+  let outcome: MCPConnectionOutcome
+  let elapsed: Duration
+}
+
+private final class WatchdogContinuation<Value: Sendable>: Sendable {
+  private let storage: Mutex<CheckedContinuation<Value, any Error>?>
+
+  init(_ continuation: CheckedContinuation<Value, any Error>) {
+    self.storage = Mutex(continuation)
+  }
+
+  func take() -> CheckedContinuation<Value, any Error>? {
+    storage.withLock { value in
+      let current = value
+      value = nil
+      return current
+    }
+  }
+}
+
 @Suite struct MCPConnectionAcceptanceTests {
   @Test func deadlineInterruptsBlockedInitializeWrite() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(
@@ -54,37 +75,30 @@ private final class MCPAcceptanceBundle: NSObject {}
           client: MCPConnectionClient(name: String(repeating: "x", count: 2_000_000), version: "1"),
           limits: limits)
       }
-      return (result, started.duration(to: .now))
+      return TimedMCPOutcome(outcome: result, elapsed: started.duration(to: .now))
     }
-    let (result, elapsed): (MCPConnectionOutcome, Duration) =
+    let timed: TimedMCPOutcome =
       try await withCheckedThrowingContinuation { continuation in
-        let settled = Mutex<CheckedContinuation<(MCPConnectionOutcome, Duration), any Error>?>(
-          continuation)
-        let watchdog = Task(priority: .high) {
+        let settled = WatchdogContinuation(continuation)
+        let watchdog = Task(priority: .high) { @Sendable in
           try? await Task.sleep(for: .seconds(30))
           guard !Task.isCancelled else { return }
-          if let pending = settled.withLock({ value in
-            let current = value
-            value = nil
-            return current
-          }) {
+          if let pending = settled.take() {
             pending.resume(
               throwing: CoreError.invalidState("MCP blocked-write cleanup exceeded 30s watchdog"))
             runner.cancel()
           }
         }
-        Task(priority: .high) {
+        Task(priority: .high) { @Sendable in
           let outcome = await runner.value
           watchdog.cancel()
-          if let pending = settled.withLock({ value in
-            let current = value
-            value = nil
-            return current
-          }) {
+          if let pending = settled.take() {
             pending.resume(returning: outcome)
           }
         }
       }
+    let result = timed.outcome
+    let elapsed = timed.elapsed
     #expect(
       backpressure.withLock { $0 }, "The parent never observed backpressure with the child ready")
     #expect(FileManager.default.fileExists(atPath: ready.path))

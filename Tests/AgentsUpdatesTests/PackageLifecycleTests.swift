@@ -635,22 +635,18 @@ struct PackageLifecycleTests {
     }
     try await withCheckedThrowingContinuation {
       (continuation: CheckedContinuation<Void, any Error>) in
-      let settled = Mutex<CheckedContinuation<Void, any Error>?>(continuation)
-      let watchdog = Task(priority: .high) {
+      let settled = WatchdogContinuation(continuation)
+      let watchdog = Task(priority: .high) { @Sendable in
         try? await Task.sleep(for: .seconds(30))
         guard !Task.isCancelled else { return }
-        if let pending = settled.withLock({ value in
-          let current = value
-          value = nil
-          return current
-        }) {
+        if let pending = settled.take() {
           pending.resume(
             throwing: CoreError.invalidState("Lifecycle command cancellation exceeded 30s watchdog")
           )
           operation.cancel()
         }
       }
-      Task(priority: .high) {
+      Task(priority: .high) { @Sendable in
         let outcome: Result<Void, any Error>
         do {
           try await operation.value
@@ -659,11 +655,7 @@ struct PackageLifecycleTests {
           outcome = .failure(error)
         }
         watchdog.cancel()
-        if let pending = settled.withLock({ value in
-          let current = value
-          value = nil
-          return current
-        }) {
+        if let pending = settled.take() {
           pending.resume(with: outcome)
         }
       }
@@ -728,6 +720,22 @@ struct PackageLifecycleTests {
       #expect(result.pre.first?.disposition == .commandSucceeded)
       #expect(result.post.first?.withholding == .packageDidNotComplete)
       #expect(!fixture.exists(fixture.counter))
+    }
+  }
+}
+
+private final class WatchdogContinuation<Value: Sendable>: Sendable {
+  private let storage: Mutex<CheckedContinuation<Value, any Error>?>
+
+  init(_ continuation: CheckedContinuation<Value, any Error>) {
+    self.storage = Mutex(continuation)
+  }
+
+  func take() -> CheckedContinuation<Value, any Error>? {
+    storage.withLock { value in
+      let current = value
+      value = nil
+      return current
     }
   }
 }
