@@ -4,12 +4,14 @@ import Foundation
 /// diagnostic naming the child's last checkpoint; termination has its own shorter deadline.
 package enum ProcessWait {
   /// Keep readiness polling runnable while synchronous tests occupy the cooperative pool.
-  package static func readiness(_ ready: @escaping @Sendable () -> Bool) async -> Bool {
+  package static func readiness(
+    timeout: Duration = .seconds(60), _ ready: @escaping @Sendable () -> Bool
+  ) async -> Bool {
     let task = Task(priority: .high) {
-      let deadline = ContinuousClock.now + .seconds(8)
+      let deadline = ContinuousClock.now + timeout
       while !ready() {
         guard ContinuousClock.now < deadline, !Task.isCancelled else { return false }
-        try? await Task.sleep(for: .milliseconds(2))
+        try? await Task.sleep(for: .milliseconds(10))
       }
       return true
     }

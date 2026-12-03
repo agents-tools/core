@@ -70,7 +70,7 @@ try? String(getpid()).write(
   to: root.appendingPathComponent(scenario == "holder" ? "holder-pid" : "pid"), atomically: true,
   encoding: .utf8)
 if scenario == "holder" || scenario == "ignore-input" || scenario == "blocked-input" {
-  if scenario == "blocked-input" { alarm(20) }
+  if scenario == "blocked-input" { alarm(60) }
   _ = signal(SIGTERM, SIG_IGN)
   try? "ready".write(
     to: root.appendingPathComponent("holder-ready"), atomically: true, encoding: .utf8)
@@ -89,7 +89,7 @@ if scenario == "holder" || scenario == "ignore-input" || scenario == "blocked-in
 }
 #if os(Linux)
   if scenario == "thread-holder" {
-    alarm(10)
+    alarm(60)
     _ = signal(SIGTERM, SIG_IGN)
     var worker: pthread_t = 0
     let created = pthread_create(

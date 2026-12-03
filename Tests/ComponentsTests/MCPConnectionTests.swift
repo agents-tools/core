@@ -67,6 +67,9 @@ private final class MCPFixture {
     var environment = self.environment
     // Python is an existing test tool, not a downloaded service/client.
     environment["PATH"] = "/usr/bin:/bin:/opt/homebrew/bin"
+    if let developerDirectory = ProcessInfo.processInfo.environment["DEVELOPER_DIR"] {
+      environment["DEVELOPER_DIR"] = developerDirectory
+    }
     process.environment = environment
     process.standardOutput = FileHandle.nullDevice
     process.standardError = FileHandle.nullDevice
@@ -266,24 +269,26 @@ private func runConnection(
         guard fields.count > 17, let threads = Int(fields[17]) else { return nil }
         return (String(fields[0]), threads)
       }
-      let ready = await fixture.waitFor { root in
-        var exited = false
-        guard platform_duplex_observe(process.identifier, &exited) == 0, exited,
-          MCPFixture.text("holder-ready", in: root) == "ready",
-          let child = MCPFixture.text("descendant-pid", in: root).flatMap({ Int32($0) }),
-          let childState = state(child)
-        else { return false }
-        return childState.state == "Z" && childState.threads > 1
-      }
+      let root = fixture.root
+      let (ready, observation, quiescent, cleaned) = await Task(priority: .high) { @Sendable in
+        let ready = await ProcessWait.readiness {
+          var exited = false
+          guard platform_duplex_observe(process.identifier, &exited) == 0, exited,
+            MCPFixture.text("holder-ready", in: root) == "ready",
+            let child = MCPFixture.text("descendant-pid", in: root).flatMap({ Int32($0) }),
+            let childState = state(child)
+          else { return false }
+          return childState.state == "Z" && childState.threads > 1
+        }
+        var quiescent = true
+        let observation = platform_duplex_group_quiescent(process.identifier, &quiescent)
+        let cleaned = await process.finish(
+          grace: .milliseconds(5), terminate: .milliseconds(5), killWait: .seconds(1))
+        return (ready, observation, quiescent, cleaned)
+      }.value
       #expect(ready)
-      var quiescent = true
-      let observation = platform_duplex_group_quiescent(process.identifier, &quiescent)
       #expect(observation == 0)
       #expect(!quiescent)
-      let cleaned = await Task(priority: .high) {
-        await process.finish(
-          grace: .milliseconds(5), terminate: .milliseconds(5), killWait: .seconds(1))
-      }.value
       #expect(cleaned)
       #expect(kill(process.identifier, 0) == -1 && errno == ESRCH)
       if let child = fixture.text("descendant-pid").flatMap({ Int32($0) }) {
