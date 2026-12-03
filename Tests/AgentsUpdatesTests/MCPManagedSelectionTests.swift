@@ -150,11 +150,13 @@ private struct ManagedMCPFixture {
     if !remote { try FileManager.default.removeItem(at: f.producer) }
     if remote { try FileManager.default.removeItem(at: f.store.cacheDirectory) }
     let environment = f.fixture.environment
-    async let first = runMCPFixture(
-      snapshot, environment: environment, bindings: spy)
-    async let second = runMCPFixture(
-      snapshot, environment: environment, bindings: spy)
-    let results = await [first, second]
+    let first = Task(priority: .high) {
+      await runMCPFixture(snapshot, environment: environment, bindings: spy)
+    }
+    let second = Task(priority: .high) {
+      await runMCPFixture(snapshot, environment: environment, bindings: spy)
+    }
+    let results = await [first.value, second.value]
     #expect(results.allSatisfy { $0.outcome == .discovered && $0.cleanupComplete })
     #expect(spy.calls == ["wanted", "wanted"])
     let children = try FileManager.default.contentsOfDirectory(

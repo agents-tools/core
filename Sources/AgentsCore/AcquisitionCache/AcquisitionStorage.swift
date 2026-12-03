@@ -637,16 +637,17 @@ extension AcquisitionCache {
     private let descriptor: Int32
 
     init(_ original: Int32, exclusive: Bool, nonblocking: Bool = false) throws {
-      descriptor = fcntl(original, F_DUPFD_CLOEXEC, 3)
-      guard descriptor >= 0 else { throw AcquisitionCacheError.invalidEntry }
+      let duplicated = fcntl(original, F_DUPFD_CLOEXEC, 3)
+      guard duplicated >= 0 else { throw AcquisitionCacheError.invalidEntry }
       let operation = (exclusive ? LOCK_EX : LOCK_SH) | (nonblocking ? LOCK_NB : 0)
-      while flock(descriptor, operation) != 0 {
+      while flock(duplicated, operation) != 0 {
         let code = errno
         if code == EINTR { continue }
-        close(descriptor)
+        close(duplicated)
         if code == EWOULDBLOCK { throw AcquisitionCacheError.busy }
         throw AcquisitionCacheError.invalidEntry
       }
+      descriptor = duplicated
     }
 
     deinit {

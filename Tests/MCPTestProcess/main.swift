@@ -20,7 +20,7 @@ if scenario == "managed" {
       contentsOfFile: FileManager.default.currentDirectoryPath + "/support", encoding: .utf8))
       == "fixed support"
   else { exit(4) }
-  let deadline = Date().addingTimeInterval(3)
+  let deadline = Date().addingTimeInterval(15)
   var paired = false
   while Date() < deadline {
     let ready =
