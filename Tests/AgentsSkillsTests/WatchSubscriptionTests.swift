@@ -110,7 +110,7 @@ struct WatchSubscriptionTests {
     let fixture = try SkillFixture()
     try fixture.skill("demo", body: "tagged")
     try fixture.commit()
-    try git(fixture, ["tag", "v1.0.0"])
+    try fixture.tag("v1.0.0")
     try fixture.store().save(
       declaration: Declaration(sources: [
         "source": SourceDeclaration(
@@ -124,7 +124,7 @@ struct WatchSubscriptionTests {
       try watch.add("source", environment: fixture.environment).seen == .revision(fixture.head()))
     try fixture.skill("demo", body: "uncommitted")
     #expect(try watch.status(environment: fixture.environment).first?.changes.isEmpty == true)
-    try git(fixture, ["checkout", "-b", "next-default"])
+    try #require(fixture.fakeGit).selectBranch("next-default", at: fixture.repo, create: true)
     try fixture.commit()
     let status = try #require(watch.status(environment: fixture.environment).first)
     #expect(status.commitCount == 1)
@@ -140,7 +140,7 @@ struct WatchSubscriptionTests {
     try write(
       fixture.repo.appendingPathComponent("bundle/.agents/instructions/rule.md"), "# Rule\nold")
     try fixture.commit()
-    try git(fixture, ["branch", "topic"])
+    try #require(fixture.fakeGit).createBranch("topic", at: fixture.repo)
     let watch = SkillOperations.watchOperations()
     try watch.add(
       fixture.repo.path, alias: "source", requirement: .branch("topic"), path: "bundle",
@@ -148,7 +148,7 @@ struct WatchSubscriptionTests {
     try fixture.skill("outside", body: "changed")
     try fixture.commit()
     #expect(try watch.status(environment: fixture.environment).first?.commitCount == 0)
-    try git(fixture, ["checkout", "topic"])
+    try #require(fixture.fakeGit).selectBranch("topic", at: fixture.repo)
     try write(
       fixture.repo.appendingPathComponent("bundle/skills/inside/SKILL.md"),
       "---\nname: inside\ndescription: Test\n---\nnew")
@@ -179,7 +179,7 @@ struct WatchSubscriptionTests {
   }
 
   @Test func retainsSeenHistoryAcrossForcePushAndMirrorGarbageCollection() throws {
-    let fixture = try SkillFixture()
+    let fixture = try SkillFixture(realGit: true)
     try fixture.skill("old", body: "old")
     try fixture.commit()
     let old = try fixture.head()
@@ -225,7 +225,7 @@ struct WatchSubscriptionTests {
   }
 
   @Test func retainsWatchRefUntilTheLastInstalledConsumerIsRemoved() throws {
-    let fixture = try SkillFixture()
+    let fixture = try SkillFixture(realGit: true)
     try fixture.skill("demo", body: "installed")
     try fixture.commit()
     let installed = try fixture.head()

@@ -156,7 +156,8 @@ struct CachePublicationTests {
   }
 
   private func interrupt(_ fixture: CacheFixture, kind: String, point: String) throws {
-    let child = try stateTestProcess(root: fixture.root, arguments: [kind, point])
+    let child = try stateTestProcess(
+      root: fixture.root, arguments: [kind, point], functionalSync: true)
     defer { terminateProcess(child) }
     let marker = fixture.root.appendingPathComponent("ready")
     try ProcessWait.marker(marker, child: child, root: fixture.root)

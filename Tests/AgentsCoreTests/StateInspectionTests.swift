@@ -89,7 +89,7 @@ struct StateInspectionTests {
     #expect(try FileHash.folderHash(store.directory) == pendingState)
   }
 
-  @Test(arguments: [false, true], [false, true])
+  @Test(.functionalFileSystem, arguments: [false, true], [false, true])
   func firstWatchAddInvalidatesAnUnlockedRead(_ cached: Bool, _ bodyThrows: Bool) throws {
     let fixture = try WatchGitFixture()
     let head = try fixture.head()
@@ -109,7 +109,8 @@ struct StateInspectionTests {
         reads += 1
         let child = try stateTestProcess(
           root: fixture.root,
-          arguments: ["watch-add", TransactionCheckpoint.publication(1, .created).name])
+          arguments: ["watch-add", TransactionCheckpoint.publication(1, .created).name],
+          functionalSync: true)
         try fixture.kill(child, at: TransactionCheckpoint.publication(1, .created).name)
         let declaration = try fixture.store.readDeclaration()
         let watch = try fixture.store.readWatch()

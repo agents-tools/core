@@ -162,7 +162,7 @@ public enum SkillOperations {
             return try ledger.sourceIdentity($0.source, roots: roots) == id
           }
           guard !skills.isEmpty else { continue }
-          if source.kind == .local {
+          if source.kind == .local, environment.gitSourceOverride == nil {
             let paths = skills.flatMap { $0.resources.compactMap { ledger.resources[$0]?.path } }
             let output = try? ProcessRunner.git(
               [

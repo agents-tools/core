@@ -666,13 +666,13 @@ struct MarketplaceResolutionTests {
   @Test func resolvesGitSubpathsAndRelativeUserCatalogs() throws {
     let market = try GraphCatalog()
     try market.publish("shared", "1.0.0")
-    let user = try UpdateFixture(scope: .user)
+    let user = try UpdateFixture(scope: .user, source: .realGit)
     for name in ["docs", "tools"] {
       try FileManager.default.copyItem(
         at: market.catalog, to: user.repo.appendingPathComponent(name))
     }
     try user.commit()
-    let commit = try user.git(["rev-parse", "HEAD"])
+    let commit = try user.head()
     func root(_ name: String, subpath: String, ref: String? = "main") throws -> MarketplaceRoot {
       try MarketplaceRoot(
         name: name,

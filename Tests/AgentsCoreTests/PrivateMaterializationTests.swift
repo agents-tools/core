@@ -207,16 +207,19 @@ struct PrivateMaterializationTests {
     #expect(!FileManager.default.fileExists(atPath: target.path))
   }
 
-  @Test(arguments: [
-    "containers.identified", "stage.0.writeCreated", "stage.0.constructed", "entry.0.ready",
-    "publish.0.exchanged", "entry.0.applied", "entry.1.applied", "journal.committed",
-    "disposal.intent", "disposal.0.removed",
-  ])
+  @Test(
+    .functionalFileSystem,
+    arguments: [
+      "containers.identified", "stage.0.writeCreated", "stage.0.constructed", "entry.0.ready",
+      "publish.0.exchanged", "entry.0.applied", "entry.1.applied", "journal.committed",
+      "disposal.intent", "disposal.0.removed",
+    ])
   func killedMaterializationRecoversWithoutCallingProvider(_ point: String) throws {
     let fixture = try TransactionFixture()
     try installPrivate("private-before", in: fixture)
     let beforeReceipt = try Data(contentsOf: fixture.store.materializationReceiptURL)
-    let child = try stateTestProcess(root: fixture.root, arguments: ["private-install", point])
+    let child = try stateTestProcess(
+      root: fixture.root, arguments: ["private-install", point], functionalSync: true)
     defer { terminateProcess(child) }
     try ProcessWait.marker(
       fixture.root.appendingPathComponent("ready"), child: child, root: fixture.root)
@@ -228,7 +231,7 @@ struct PrivateMaterializationTests {
       #expect(["containers.identified", "stage.0.writeCreated"].contains(point))
     }
     let recovery = try stateTestProcess(
-      root: fixture.root, arguments: ["private-recover", "never"])
+      root: fixture.root, arguments: ["private-recover", "never"], functionalSync: true)
     defer { terminateProcess(recovery) }
     try ProcessWait.exit(recovery, root: fixture.root)
     #expect(recovery.terminationStatus == 0)
@@ -296,26 +299,30 @@ struct PrivateMaterializationTests {
         == Data("old instructions".utf8))
   }
 
-  @Test(arguments: [
-    "restore.1.exchanged", "restore.0.exchanged", "journal.rolledBack", "disposal.0.removed",
-  ])
+  @Test(
+    .functionalFileSystem,
+    arguments: [
+      "restore.1.exchanged", "restore.0.exchanged", "journal.rolledBack", "disposal.0.removed",
+    ])
   func recoveryCanBeKilledAndRepeatedWithoutResolvingBindings(_ point: String) throws {
     let fixture = try TransactionFixture()
     try installPrivate("private-before", in: fixture)
     let originalReceipt = try Data(contentsOf: fixture.store.materializationReceiptURL)
     let child = try stateTestProcess(
-      root: fixture.root, arguments: ["private-install", "entry.1.applied"])
+      root: fixture.root, arguments: ["private-install", "entry.1.applied"], functionalSync: true)
     defer { terminateProcess(child) }
     let marker = fixture.root.appendingPathComponent("ready")
     try ProcessWait.marker(marker, child: child, root: fixture.root)
     terminateProcess(child)
     try FileManager.default.removeItem(at: marker)
     try FileManager.default.removeItem(at: fixture.root.appendingPathComponent("provider-called"))
-    let first = try stateTestProcess(root: fixture.root, arguments: ["private-recover", point])
+    let first = try stateTestProcess(
+      root: fixture.root, arguments: ["private-recover", point], functionalSync: true)
     defer { terminateProcess(first) }
     try ProcessWait.marker(marker, child: first, root: fixture.root)
     terminateProcess(first)
-    let second = try stateTestProcess(root: fixture.root, arguments: ["private-recover", "never"])
+    let second = try stateTestProcess(
+      root: fixture.root, arguments: ["private-recover", "never"], functionalSync: true)
     defer { terminateProcess(second) }
     try ProcessWait.exit(second, root: fixture.root)
     #expect(second.terminationStatus == 0)
@@ -329,12 +336,12 @@ struct PrivateMaterializationTests {
     #expect(try !TransactionJournal.isPresent(in: DirectoryHandle(at: fixture.store.directory)))
   }
 
-  @Test(arguments: ["target", "backup", "ancestor", "restore-race"])
+  @Test(.functionalFileSystem, arguments: ["target", "backup", "ancestor", "restore-race"])
   func unsafeSensitiveRecoveryRetainsJournalAndPrivateEvidence(_ change: String) throws {
     let fixture = try TransactionFixture()
     try installPrivate("private-before", in: fixture)
     let child = try stateTestProcess(
-      root: fixture.root, arguments: ["private-install", "entry.0.applied"])
+      root: fixture.root, arguments: ["private-install", "entry.0.applied"], functionalSync: true)
     defer { terminateProcess(child) }
     try ProcessWait.marker(
       fixture.root.appendingPathComponent("ready"), child: child, root: fixture.root)
@@ -452,12 +459,12 @@ struct PrivateMaterializationTests {
     #expect(try container.read("entry.0.exchanged") == Data("unpublished-secret".utf8))
   }
 
-  @Test(arguments: ["security", "preimageAccess", "ancestry", "version"])
+  @Test(.functionalFileSystem, arguments: ["security", "preimageAccess", "ancestry", "version"])
   func missingSecurityEvidenceCannotRecoverOrMutateObjects(_ field: String) throws {
     let fixture = try TransactionFixture()
     try installPrivate("private-before", in: fixture)
     let child = try stateTestProcess(
-      root: fixture.root, arguments: ["private-install", "entry.0.applied"])
+      root: fixture.root, arguments: ["private-install", "entry.0.applied"], functionalSync: true)
     defer { terminateProcess(child) }
     try ProcessWait.marker(
       fixture.root.appendingPathComponent("ready"), child: child, root: fixture.root)

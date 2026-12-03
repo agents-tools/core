@@ -110,7 +110,8 @@ struct StateTransactionTests {
 
   private func checkReaderAndNextWriterAfterInterruption(at step: String) throws {
     let fixture = try TransactionFixture()
-    let child = try stateTestProcess(root: fixture.root, arguments: ["crash", step])
+    let child = try stateTestProcess(
+      root: fixture.root, arguments: ["crash", step], functionalSync: true)
     defer { terminateProcess(child) }
     try ProcessWait.marker(
       fixture.root.appendingPathComponent("ready"), child: child, root: fixture.root)
@@ -137,7 +138,8 @@ struct StateTransactionTests {
   @Test(.functionalFileSystem) func serializesSeparateWriterProcesses() throws {
     let fixture = try TransactionFixture()
     let children = try (0..<4).map {
-      try stateTestProcess(root: fixture.root, arguments: ["writer", "writer-\($0)"])
+      try stateTestProcess(
+        root: fixture.root, arguments: ["writer", "writer-\($0)"], functionalSync: true)
     }
     for child in children {
       try ProcessWait.exit(child, root: fixture.root)
@@ -283,7 +285,8 @@ extension StateTransactionTests {
     scope: InstallScope = .project
   ) throws {
     let child = try stateTestProcess(
-      root: fixture.root, arguments: ["crash", step, "--scope", scope.rawValue])
+      root: fixture.root, arguments: ["crash", step, "--scope", scope.rawValue],
+      functionalSync: !DirectoryHandle.usesStrictSynchronization)
     defer { terminateProcess(child) }
     try waitFor("ready", root: fixture.root, child: child)
     terminateProcess(child)
@@ -362,10 +365,12 @@ extension StateTransactionTests {
   func interruptedRecoverySerializesCompetingReader(_ point: String) throws {
     let fixture = try TransactionFixture()
     try abandon(fixture)
-    let recovery = try stateTestProcess(root: fixture.root, arguments: ["recover", point])
+    let recovery = try stateTestProcess(
+      root: fixture.root, arguments: ["recover", point], functionalSync: true)
     defer { terminateProcess(recovery) }
     try waitFor("recovery-ready", root: fixture.root, child: recovery)
-    let reader = try stateTestProcess(root: fixture.root, arguments: ["read", ""])
+    let reader = try stateTestProcess(
+      root: fixture.root, arguments: ["read", ""], functionalSync: true)
     defer { terminateProcess(reader) }
     try waitFor("reader-started", root: fixture.root, child: reader)
     Thread.sleep(forTimeInterval: 0.05)
@@ -1107,7 +1112,9 @@ extension StateTransactionTests {
     try original.write(to: config)
     let child = try stateTestProcess(
       root: fixture.root,
-      arguments: ["host-toggle-publication", TransactionCheckpoint.publication(0, .exchanged).name])
+      arguments: [
+        "host-toggle-publication", TransactionCheckpoint.publication(0, .exchanged).name,
+      ], functionalSync: true)
     defer { terminateProcess(child) }
     try ProcessWait.marker(
       fixture.root.appendingPathComponent("ready"), child: child, root: fixture.root)

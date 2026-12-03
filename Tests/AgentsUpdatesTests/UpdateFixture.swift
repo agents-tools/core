@@ -12,25 +12,32 @@ final class UpdateFixture {
   let repo: URL
   let environment: RuntimeEnvironment
   let store: StateStore
+  let fakeGit: FakeGitSourceBackend?
 
   enum Source {
-    case empty, local, git
+    case empty, local, git, realGit
   }
 
-  init(scope: InstallScope = .project, source: Source = .git) throws {
+  init(
+    scope: InstallScope = .project, source: Source = .git,
+    sharingSourcesWith peer: FakeGitSourceBackend? = nil
+  ) throws {
+    fakeGit = source == .realGit ? nil : FakeGitSourceBackend(sharingSourcesWith: peer)
     root = FileManager.default.temporaryDirectory.appendingPathComponent(
       "update-tests-" + UUID().uuidString)
     repo = root.appendingPathComponent("source")
-    environment = RuntimeEnvironment(
+    var environment = RuntimeEnvironment(
       projectDirectory: root, homeDirectory: root.appendingPathComponent("home"),
       environment: ["CLAUDE_CONFIG_DIR": root.appendingPathComponent("configured-claude").path])
+    environment.gitSourceOverride = fakeGit
+    self.environment = environment
     store = StateStore(scope: scope, environment: environment)
     do {
       for directory in [root, repo, environment.homeDirectory] {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
       }
       if source != .empty { try writeSource("old") }
-      if source == .git { try commit() }
+      if source == .git || source == .realGit { try commit() }
     } catch {
       try? FileManager.default.removeItem(at: root)
       throw error
@@ -64,8 +71,25 @@ final class UpdateFixture {
   }
 
   func commit() throws {
-    try git(["add", "."])
-    try git(["commit", "-m", "fixture"])
+    if let fakeGit {
+      try fakeGit.commit(repo)
+    } else {
+      try git(["add", "."])
+      try git(["commit", "--allow-empty", "-m", "fixture"])
+    }
+  }
+
+  func head(_ ref: String? = nil) throws -> String {
+    if let fakeGit { return try fakeGit.head(repo, ref: ref) }
+    return try git(["rev-parse", ref ?? "HEAD"])
+  }
+
+  func tag(_ name: String) throws {
+    if let fakeGit {
+      try fakeGit.tag(name, at: repo)
+    } else {
+      try git(["tag", name])
+    }
   }
 
   func declare(mode: InstallMode = .copy, agents: [AgentID] = [.codex, .claudeCode]) throws {

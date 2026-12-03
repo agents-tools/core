@@ -509,12 +509,12 @@ extension SourceCatalogInspectionTests {
 extension SourceCatalogInspectionTests {
   @Test func directEditDoesNotEraseExportedSkillRevisionEvidence() throws {
     let f = try UpdateFixture()
-    try f.git(["tag", "1.0.0"])
-    let oldRevision = try f.git(["rev-parse", "HEAD"])
+    try f.tag("1.0.0")
+    let oldRevision = try f.head()
     try f.write("Unrelated producer change\n", to: f.repo.appendingPathComponent("README.md"))
     try f.commit()
-    try f.git(["tag", "1.1.0"])
-    let newRevision = try f.git(["rev-parse", "HEAD"])
+    try f.tag("1.1.0")
+    let newRevision = try f.head()
     try #require(newRevision != oldRevision)
 
     let producer = f.root.appendingPathComponent("mixed-producer")

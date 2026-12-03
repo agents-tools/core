@@ -6,6 +6,14 @@ publication follows the [release checklist](Documentation/Reference/Release.md).
 
 ## Unreleased
 
+## 0.3.5
+
+### Changed
+
+- Skill and instruction operations reuse verified Git content during discovery
+  and application. State transactions avoid repeated directory flushes while
+  preserving recovery after interruption.
+
 ## 0.3.4
 
 ### Changed

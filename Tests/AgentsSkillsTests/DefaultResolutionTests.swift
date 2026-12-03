@@ -10,7 +10,7 @@ import Testing
 @Suite("Unqualified skill resolution", .functionalFileSystem)
 struct DefaultResolutionTests {
   @Test func warmMirrorMatchesColdAddThroughDefaultChanges() throws {
-    let fixture = try SkillFixture()
+    let fixture = try SkillFixture(realGit: true)
     func git(_ arguments: [String]) throws {
       try ProcessRunner.run(
         "/usr/bin/env", arguments: ["git", "-C", fixture.repo.path] + arguments)

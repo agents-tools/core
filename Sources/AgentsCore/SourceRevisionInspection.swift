@@ -12,6 +12,9 @@ extension SourceCache {
     guard source.kind != .wellKnown else {
       throw CoreError.invalidSource("well-known sources have no Git revisions")
     }
+    if store.environment.gitSourceOverride != nil {
+      return try resolveFixtureRevision(source)
+    }
     if source.kind == .local {
       return try SourceResolutionSession.withTemporaryRead(
         store: store, sourcePolicy: sourcePolicy, requireRecordedTransport: requireRecordedTransport

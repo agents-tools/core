@@ -475,7 +475,7 @@ private struct BundleFixture {
     try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: server.path)
     try base.write("package data\n", to: repo.appendingPathComponent("mcp/working/support"))
     try base.commit()
-    let revision = try base.git(["rev-parse", "HEAD"])
+    let revision = try base.head()
     // Git preserves file and symlink content. A second local source contributes an empty directory.
     let tree = base.root.appendingPathComponent("authoring")
     try fm.copyItem(at: skill, to: tree)

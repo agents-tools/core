@@ -77,14 +77,14 @@ struct InstructionLifecycleTests {
     _ = try InstructionOperations.updateInstalled(environment: fixture.environment, apply: true)
     let original = try InstructionOperations.renderChatGPT(
       prompt: "daily", environment: fixture.environment)
-    try fixture.git(["-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "new revision"])
+    try fixture.commit()
     let report = try InstructionOperations.updateInstalled(environment: fixture.environment)
     #expect(report.sections.isEmpty && report.targets.isEmpty && report.changedPrompts.isEmpty)
     #expect(report.hasChanges)
     _ = try InstructionOperations.updateInstalled(environment: fixture.environment, apply: true)
     #expect(
       try store.loadResolved().instructions.chatgpt["daily"]?.sections.first?.revision
-        == fixture.git(["rev-parse", "HEAD"]))
+        == fixture.head())
     #expect(
       try InstructionOperations.renderChatGPT(prompt: "daily", environment: fixture.environment)
         == original)
@@ -308,7 +308,7 @@ struct InstructionLifecycleTests {
   }
 
   @Test func discoveryReadsCommittedContainersRecursivelyFromSearchPath() throws {
-    let fixture = try InstructionFixture()
+    let fixture = try InstructionFixture(realGit: true)
     try fixture.section("one", container: "bundle/instructions")
     try fixture.section("two", container: "bundle/.agents/instructions")
     try fixture.section("three", container: "bundle/instructions/nested")
@@ -344,7 +344,6 @@ struct InstructionLifecycleTests {
     try FileManager.default.removeItem(at: fixture.repo.appendingPathComponent("instructions"))
     try fixture.section("rules")
     try fixture.section("rules", container: ".agents/instructions")
-    try fixture.git(["add", "-A"])
     try fixture.commit()
     #expect(throws: (any Error).self) {
       try InstructionOperations.list(source: source, environment: fixture.environment)
@@ -354,7 +353,6 @@ struct InstructionLifecycleTests {
     try FileManager.default.createSymbolicLink(
       atPath: fixture.repo.appendingPathComponent("instructions/link.md").path,
       withDestinationPath: "rules.md")
-    try fixture.git(["add", "-A"])
     try fixture.commit()
     #expect(throws: (any Error).self) {
       try InstructionOperations.list(source: source, environment: fixture.environment)

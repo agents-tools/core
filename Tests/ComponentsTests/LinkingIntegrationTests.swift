@@ -11,7 +11,7 @@ import Testing
 struct LinkingIntegrationTests {
   @Test(arguments: [SourceKind.local, .git])
   func annotatedObjectsConjoinAndFreezeAsCommits(_ kind: SourceKind) throws {
-    let fixture = try LinkFixture()
+    let fixture = try LinkFixture(realGit: true)
     let repository = fixture.root.appendingPathComponent("repository")
     try fixture.initialize(repository)
     try fixture.skill("one", at: repository)
@@ -157,7 +157,7 @@ struct LinkingIntegrationTests {
   }
 
   @Test func exactAcquisitionDoesNotRefreshFrozenExpressions() throws {
-    let fixture = try LinkFixture()
+    let fixture = try LinkFixture(realGit: true)
     let sourceRoot = fixture.root.appendingPathComponent("repository")
     try fixture.initialize(sourceRoot)
     try fixture.skill("one", at: sourceRoot)

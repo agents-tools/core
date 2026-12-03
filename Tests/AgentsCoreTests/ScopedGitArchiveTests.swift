@@ -632,7 +632,7 @@ struct ScopedGitArchiveTests {
     let redirected = fixture.root.appendingPathComponent("unadmitted").path
     let child = try stateTestProcess(
       root: fixture.root,
-      arguments: ["inspect-local-expression", String(revision.prefix(12))],
+      arguments: ["inspect-local-expression", String(revision.prefix(12))], functionalSync: true,
       environment: [
         "GIT_CONFIG_COUNT": "1",
         "GIT_CONFIG_KEY_0": "url.\(redirected).insteadOf",

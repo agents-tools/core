@@ -94,33 +94,8 @@ private func gitFailure(
 }
 
 struct GitTreeArchive {
-  /// A structural request visits the entry and its ancestry without selecting its children.
-  struct Selection: Hashable {
-    let path: String
-    var recursive = true
-    var followsLinks = true
-    var optional = false
-
-    static func == (lhs: Self, rhs: Self) -> Bool {
-      lhs.path.utf8.elementsEqual(rhs.path.utf8) && lhs.recursive == rhs.recursive
-        && lhs.followsLinks == rhs.followsLinks && lhs.optional == rhs.optional
-    }
-
-    func hash(into hasher: inout Hasher) {
-      hasher.combine(Data(path.utf8))
-      hasher.combine(recursive)
-      hasher.combine(followsLinks)
-      hasher.combine(optional)
-    }
-  }
-
-  struct Coverage {
-    var entries: Set<Data> = []
-    var links: Set<Data> = []
-    var gitlinks: Set<Data> = []
-    var omittedDirectories: Set<Data> = []
-    var optionalSelections: [Selection: SourceSnapshot.Lookup] = [:]
-  }
+  typealias Selection = GitSelection
+  typealias Coverage = GitCoverage
 
   private struct Entry {
     let mode: Substring

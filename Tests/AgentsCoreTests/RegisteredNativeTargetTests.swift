@@ -441,14 +441,16 @@ struct RegisteredNativeTargetTests {
     }
   }
 
-  @Test func aChangedPendingRuntimeCannotCreateAnUnrelatedRequestedDomain() throws {
+  @Test(.functionalFileSystem) func aChangedPendingRuntimeCannotCreateAnUnrelatedRequestedDomain()
+    throws
+  {
     let fixture = try NativeRouteFixture()
     let child = try stateTestProcess(
       root: fixture.root,
       arguments: [
         "shared-install", "shared.ready", "--native-routes",
         "codex.mcp.user,opencode.mcp.user.jsonc", "--shared-config", fixture.config.path,
-      ])
+      ], functionalSync: true)
     defer { terminateProcess(child) }
     try ProcessWait.marker(
       fixture.root.appendingPathComponent("ready"), child: child, root: fixture.root)
@@ -470,9 +472,11 @@ struct RegisteredNativeTargetTests {
     #expect(try FileSnapshot.read(at: fixture.root) == before)
   }
 
-  @Test(arguments: [
-    "shared.1.reservation.halfWritten", "shared.ready", "entry.0.applied", "journal.finalized",
-  ])
+  @Test(
+    .functionalFileSystem,
+    arguments: [
+      "shared.1.reservation.halfWritten", "shared.ready", "entry.0.applied", "journal.finalized",
+    ])
   func multiplePendingResourcesRecoverUnderTheirOriginalRuntime(_ point: String) throws {
     let fixture = try NativeRouteFixture()
     let child = try stateTestProcess(
@@ -480,7 +484,7 @@ struct RegisteredNativeTargetTests {
       arguments: [
         "shared-install", point, "--native-routes", "codex.mcp.user,opencode.mcp.user.jsonc",
         "--shared-config", fixture.config.path,
-      ])
+      ], functionalSync: true)
     defer { terminateProcess(child) }
     try ProcessWait.marker(
       fixture.root.appendingPathComponent("ready"), child: child, root: fixture.root)
@@ -755,7 +759,9 @@ extension RegisteredNativeTargetTests {
 }
 
 extension RegisteredNativeTargetTests {
-  @Test(arguments: ["shared.1.reservation.halfWritten", "entry.0.applied", "journal.finalized"])
+  @Test(
+    .functionalFileSystem,
+    arguments: ["shared.1.reservation.halfWritten", "entry.0.applied", "journal.finalized"])
   func namedFilesWithEqualBasenamesRecoverThroughTheirClosedRoots(_ point: String) throws {
     let fixture = try NativeRouteFixture()
     let routes = try [
@@ -768,7 +774,7 @@ extension RegisteredNativeTargetTests {
       arguments: [
         "shared-install", point, "--native-routes", routes.map(\.rawValue).joined(separator: ","),
         "--shared-config", fixture.config.path, "--scope", "user",
-      ])
+      ], functionalSync: true)
     defer { terminateProcess(child) }
     try ProcessWait.marker(
       fixture.root.appendingPathComponent("ready"), child: child, root: fixture.root)

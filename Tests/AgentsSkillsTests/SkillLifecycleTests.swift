@@ -119,7 +119,7 @@ struct SkillLifecycleTests {
 
   @Test(arguments: [InstallMode.link, .copy])
   func localGitIgnoresDirtyContentAndDoctorReportsIt(_ mode: InstallMode) throws {
-    let fixture = try SkillFixture()
+    let fixture = try SkillFixture(realGit: true)
     try fixture.skill("demo", body: "committed")
     try fixture.commit()
     try fixture.skill("demo", body: "uncommitted")
@@ -297,13 +297,17 @@ final class SkillFixture {
   let root: URL
   let repo: URL
   let environment: RuntimeEnvironment
+  let fakeGit: FakeGitSourceBackend?
 
-  init() throws {
+  init(realGit: Bool = false, sharingSourcesWith peer: FakeGitSourceBackend? = nil) throws {
     root = try temporaryDirectory()
     repo = root.appendingPathComponent("source")
-    environment = RuntimeEnvironment(
+    fakeGit = realGit ? nil : FakeGitSourceBackend(sharingSourcesWith: peer)
+    var environment = RuntimeEnvironment(
       projectDirectory: root.appendingPathComponent("project"),
       homeDirectory: root.appendingPathComponent("home"), environment: [:])
+    environment.gitSourceOverride = fakeGit
+    self.environment = environment
   }
 
   deinit { removeTemporaryDirectory(root) }
@@ -318,14 +322,27 @@ final class SkillFixture {
       to: directory.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
   }
   func commit() throws {
-    if !FileManager.default.fileExists(atPath: repo.appendingPathComponent(".git").path) {
+    if let fakeGit {
+      try fakeGit.commit(repo, branch: "master")
+    } else if !FileManager.default.fileExists(atPath: repo.appendingPathComponent(".git").path) {
       try initGitRepo(repo)
     } else {
       try FixtureGit.run(repo, ["add", "."])
       try FixtureGit.run(repo, ["commit", "--allow-empty", "-m", "fixture"])
     }
   }
-  func head() throws -> String { try gitHead(repo) }
+  func head() throws -> String {
+    if let fakeGit { return try fakeGit.head(repo) }
+    return try gitHead(repo)
+  }
+
+  func tag(_ name: String) throws {
+    if let fakeGit {
+      try fakeGit.tag(name, at: repo)
+    } else {
+      try FixtureGit.run(repo, ["tag", name])
+    }
+  }
   func add(mode: InstallMode = .link, scope: InstallScope = .project) throws -> AddOutcome {
     try SkillOperations.add(
       AddOptions(

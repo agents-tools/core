@@ -36,7 +36,7 @@ func makeDirectoriesWritable(_ root: URL) {
 let pendingRecovery = CoreError.recoveryPending(TransactionRecoveryDiagnostic.pendingMessage)
 
 func stateTestProcess(
-  root: URL, arguments: [String], environment: [String: String] = [:]
+  root: URL, arguments: [String], functionalSync: Bool = false, environment: [String: String] = [:]
 ) throws -> Process {
   var directory = Bundle(for: TransactionTestBundle.self).bundleURL
   while !FileManager.default.isExecutableFile(
@@ -46,7 +46,7 @@ func stateTestProcess(
   }
   let process = Process()
   process.executableURL = directory.appendingPathComponent("StateTestProcess")
-  process.arguments = [root.path] + arguments
+  process.arguments = (functionalSync ? ["--functional-sync"] : []) + [root.path] + arguments
   process.environment = ProcessInfo.processInfo.environment.merging(environment) { _, supplied in
     supplied
   }

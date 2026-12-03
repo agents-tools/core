@@ -8,7 +8,7 @@ import Testing
 @Suite("Ledger reconstruction", .functionalFileSystem)
 struct LedgerReplayTests {
   @Test func coldSubprocessReconstructsFrozenBResult() throws {
-    let fixture = try LinkFixture()
+    let fixture = try LinkFixture(realGit: true)
     let project = fixture.project
     try fixture.write("#!/bin/sh\nexit 0\n", to: "bin/server", base: project)
     try FileManager.default.setAttributes(
@@ -124,7 +124,7 @@ struct LedgerReplayTests {
     }
     let child = Process()
     child.executableURL = directory.appendingPathComponent("StateTestProcess")
-    child.arguments = [root.path, action]
+    child.arguments = ["--functional-sync", root.path, action]
     child.environment = ProcessInfo.processInfo.environment
     try child.run()
     defer { if child.isRunning { try? ProcessWait.terminate(child) } }

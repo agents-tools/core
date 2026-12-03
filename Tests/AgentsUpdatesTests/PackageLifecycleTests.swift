@@ -549,6 +549,7 @@ struct PackageLifecycleTests {
         let probe = Process()
         probe.executableURL = location.appendingPathComponent("StateTestProcess")
         probe.arguments = [
+          "--functional-sync",
           fixture.project.path, "lifecycle-crash",
           TransactionCheckpoint.persisted(.applying, .entry(0, .publishing), .renamed).name,
           fixture.home.path, fixture.absentAdministratorDirectory.path,

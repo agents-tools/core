@@ -79,7 +79,7 @@ struct InstalledInventoryTests {
 
   @Test(arguments: [InstallScope.project, .user])
   func detectsDriftThroughLinksForEveryRecipient(_ scope: InstallScope) throws {
-    let fixture = try SkillFixture()
+    let fixture = try SkillFixture(realGit: true)
     try fixture.skill("demo", body: "A")
     try fixture.commit()
     _ = try SkillOperations.add(

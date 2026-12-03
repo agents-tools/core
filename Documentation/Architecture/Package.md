@@ -118,9 +118,13 @@ manifest and its project scope.
   proceeding, as described in [State and cache](State.md).
 - `SourceCache` owns bare Git mirrors, requirement resolution, exact snapshots,
   digest-addressed downloads and pruning across skill, instruction and watch
-  pins. `SourceResolutionSession` shares disposable exact snapshots between
-  domain planners during one update. `StatePrecondition`, `TargetPrecondition`
-  and `PathIdentity` validate the rendered generation before application.
+  pins. `SourceResolutionSession` owns the snapshots borrowed by domain planners
+  within one admitted planning pass. Operation-owned acquisition captures can
+  supply verified exact content across passes. Package fixtures can inject a Git
+  backend through `RuntimeEnvironment` while exercising Core’s selection,
+  archive coverage and locked replay. `StatePrecondition`,
+  `TargetPrecondition` and `PathIdentity` validate the rendered generation
+  before application.
   `TransactionOutcome` follows its owning journal through commit and recovery.
   `ProcessRunner` executes synchronous subprocesses. `OwnedDuplexProcess` is a
   separate package-only, nonblocking pipe/process-group owner for bidirectional

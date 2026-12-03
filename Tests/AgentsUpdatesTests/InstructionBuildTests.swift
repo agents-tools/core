@@ -47,7 +47,7 @@ struct InstructionBuildTests {
     try fixture.write(oldA, to: a)
     try fixture.write("# Malformed old B\n", to: b)
     try fixture.commit()
-    let old = try fixture.git(["rev-parse", "HEAD"])
+    let old = try fixture.head()
     func declaration(_ names: [String]) -> Declaration {
       Declaration(
         sources: ["fixture": .init(kind: .local, location: fixture.repo.path)],
@@ -63,7 +63,7 @@ struct InstructionBuildTests {
     try fixture.write("# Malformed new A\n", to: a)
     try fixture.write(newB, to: b)
     try fixture.commit()
-    let latest = try fixture.git(["rev-parse", "HEAD"])
+    let latest = try fixture.head()
     try apply(["a", "b"])
     let skills = try fixture.store.loadResolved().skills
     #expect(skills["a"]?.revision == old)

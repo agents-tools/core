@@ -2,11 +2,16 @@ import Foundation
 
 /// Frozen Git reference evidence for a resolution session. Tags at the same version retain
 /// the existing lexical tie break; branches and revision expressions must name one commit.
-struct SourceCatalog {
-  var tags: [String: String]
-  var references: [String: String]
+package struct SourceCatalog: Sendable {
+  package var tags: [String: String]
+  package var references: [String: String]
 
-  func candidates(
+  package init(tags: [String: String], references: [String: String]) {
+    self.tags = tags
+    self.references = references
+  }
+
+  package func candidates(
     requirements: [SourceRequirement?], spending: (Int) throws -> Void = { _ in }
   ) throws -> [SourceRevision] {
     for requirement in requirements {

@@ -372,7 +372,14 @@ Journal publication orders the new journal file barrier before rename, then the
 parent directory barrier. Ordinary preimage files are synced once with their
 parent barrier; tree synchronization syncs file contents and concentrates each
 level's directory barrier after its children. On macOS a synchronization barrier
-also uses `F_FULLFSYNC` to request a storage flush.
+also uses `F_FULLFSYNC` to request a storage flush. During writable ancestry
+traversal on proven single-store local APFS, each existing parent submits its
+metadata with `fsync`. The last parent of each group flushes before it closes.
+A group is bounded by the device and filesystem identities and by directory
+creation checkpoints. Each parent receives its own barrier when the storage
+topology cannot establish that guarantee. An anchored writer synchronizes the
+project directory before acquiring the scope lock and reuses the admitted scope
+descriptor while it verifies the scope and lock identity.
 
 ### Publication and concurrent writers
 

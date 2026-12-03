@@ -246,7 +246,7 @@ struct PublicInspectionTests {
     let discovery = try UpdateOperations.discover(declaration, environment: f.environment)
     #expect(!discovery.components.isEmpty)
     #expect(
-      discovery.sourceRevisions.values.flatMap { $0 }.contains(try f.git(["rev-parse", "HEAD"])))
+      discovery.sourceRevisions.values.flatMap { $0 }.contains(try f.head()))
     #expect(try FileHash.folderHash(f.root) == before)
     #expect(discovery.readLocations.contains { $0.path == f.repo.path })
     let request = discovery.updateRequest()

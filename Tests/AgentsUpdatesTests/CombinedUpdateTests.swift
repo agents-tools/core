@@ -34,7 +34,7 @@ struct CombinedUpdateTests {
     #expect(receipt.report == preview && receipt.installedSkills.count == 1)
     let lock = try fixture.store.loadResolved()
     let installed = try #require(lock.skills["demo"])
-    let revision = try fixture.git(["rev-parse", "main"])
+    let revision = try fixture.head("main")
     #expect(lock.sources[installed.source]?.requirement == .branch("main"))
     #expect(installed.installs == [AgentID.codex.rawValue: .copy])
     #expect(installed.revision == revision)
@@ -130,7 +130,7 @@ struct CombinedUpdateTests {
   }
 
   @Test func cachePublicationFailureLeavesBothKindsUnchanged() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .realGit)
     try fixture.install()
     try fixture.advance()
     let before = try fixture.snapshot()
@@ -150,8 +150,8 @@ struct CombinedUpdateTests {
   }
 
   @Test func pruningUsesMergedPinsWatchAndLiveSourcesAndRollsBack() throws {
-    let fixture = try UpdateFixture()
-    let rules = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .realGit)
+    let rules = try UpdateFixture(source: .realGit)
     try fixture.install()
     let cache = fixture.store.cacheDirectory
     let live = cache.appendingPathComponent("artifact-content/" + String(repeating: "a", count: 64))
@@ -257,7 +257,7 @@ struct CombinedUpdateTests {
 
   @Test func independentSourcesContributeTheirOwnedRecords() throws {
     let fixture = try UpdateFixture()
-    let other = try UpdateFixture()
+    let other = try UpdateFixture(sharingSourcesWith: fixture.fakeGit)
     try fixture.declare()
     var declaration = try fixture.store.loadDeclaration()
     declaration.sources["rules"] = SourceDeclaration(kind: .local, location: other.repo.path)
@@ -270,8 +270,8 @@ struct CombinedUpdateTests {
     _ = try fixture.apply()
     let lock = try fixture.store.loadResolved()
     #expect(lock.sources.count == 2)
-    #expect(try lock.skills["demo"]?.revision == fixture.git(["rev-parse", "HEAD"]))
-    #expect(try lock.instructions.sections.first?.revision == other.git(["rev-parse", "HEAD"]))
+    #expect(try lock.skills["demo"]?.revision == fixture.head())
+    #expect(try lock.instructions.sections.first?.revision == other.head())
     #expect(lock.skills["demo"]?.source != lock.instructions.sections.first?.source)
     #expect(try !fixture.preview().hasChanges)
   }
@@ -359,7 +359,7 @@ struct CombinedUpdateTests {
     let before = try fixture.snapshot()
     let id = try #require(fixture.store.loadResolved().skills["demo"]?.source)
     let cache = try SourceCache(store: fixture.store).materializedURL(
-      sourceID: id, revision: fixture.git(["rev-parse", "HEAD"]))
+      sourceID: id, revision: fixture.head())
     #expect(throws: UpdateApplyError.self) {
       try UpdateOperations.withPreparedUpdate(
         environment: fixture.environment,
@@ -420,10 +420,10 @@ struct CombinedUpdateTests {
   }
 
   @Test func sharedSourceAdvancingBetweenPlannersUsesOnePin() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .realGit)
     try fixture.install()
     try fixture.advance()
-    let pin = try fixture.git(["rev-parse", "HEAD"])
+    let pin = try fixture.head()
     try UpdateOperations.withPreparedUpdate(
       environment: fixture.environment,
       checkpoint: { step in
@@ -596,7 +596,7 @@ struct CombinedUpdateTests {
     try declaration.updateInstructions { $0?.sections = [] }
     try fixture.store.save(declaration: declaration, ledger: fixture.store.loadLedger())
     _ = try fixture.apply()
-    try fixture.git(["commit", "--allow-empty", "-m", "repin"])
+    try fixture.commit()
     let prompt = try fixture.preview()
     #expect(prompt.hasChanges && prompt.skills.isEmpty && prompt.instructions.targets.isEmpty)
     #expect(prompt.instructions.changedPrompts.isEmpty)

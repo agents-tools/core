@@ -11,7 +11,7 @@ import Testing
 struct InstructionSourceDiagnosticTests {
   @Test(arguments: [SourceKind.local, .git])
   func annotatedTagObjectRevisionsResolveToLockedCommits(_ kind: SourceKind) throws {
-    let fixture = try InstructionFixture()
+    let fixture = try InstructionFixture(realGit: true)
     try fixture.section("file")
     try fixture.section("prompt")
     try fixture.commit()
@@ -40,7 +40,7 @@ struct InstructionSourceDiagnosticTests {
 
   @Test(arguments: [true, false])
   func advertisedTagObjectsResolveWithoutFetching(_ retainMirror: Bool) throws {
-    let fixture = try InstructionFixture()
+    let fixture = try InstructionFixture(realGit: true)
     try fixture.section("prompt")
     try fixture.commit()
     let commit = try fixture.git(["rev-parse", "HEAD"])
@@ -69,7 +69,7 @@ struct InstructionSourceDiagnosticTests {
 
   @Test(arguments: ["missing", "tree", "tagged-tree"])
   func unresolvedObjectRevisionsAreReportedWithoutWrites(_ objectKind: String) throws {
-    let fixture = try InstructionFixture()
+    let fixture = try InstructionFixture(realGit: true)
     try fixture.section("prompt")
     try fixture.commit()
     let commit = try fixture.git(["rev-parse", "HEAD"])
@@ -97,7 +97,7 @@ struct InstructionSourceDiagnosticTests {
 
   @Test(arguments: [SourceKind.local, .git])
   func newerBranchRevisionsIncludeFileAndPromptPinsWithoutWrites(_ kind: SourceKind) throws {
-    let fixture = try InstructionFixture()
+    let fixture = try InstructionFixture(realGit: true)
     try fixture.section("file")
     try fixture.section("prompt")
     try fixture.commit()
@@ -135,7 +135,7 @@ struct InstructionSourceDiagnosticTests {
 
   @Test(arguments: [SourceKind.local, .git])
   func promptOnlyPinsUseMatchingVersionBoundsAndAnnotatedTags(_ kind: SourceKind) throws {
-    let fixture = try InstructionFixture()
+    let fixture = try InstructionFixture(realGit: true)
     try fixture.section("prompt")
     try fixture.commit()
     try fixture.git(["-c", "tag.gpgsign=false", "tag", "v1.0.0"])
@@ -160,7 +160,7 @@ struct InstructionSourceDiagnosticTests {
 
   @Test(arguments: [SourceKind.local, .git])
   func unavailableMatchingRevisionIsReportedWithoutWrites(_ kind: SourceKind) throws {
-    let fixture = try InstructionFixture()
+    let fixture = try InstructionFixture(realGit: true)
     try fixture.section("prompt")
     try fixture.commit()
     try install(fixture, kind: kind, requirement: .branch("main"), files: [])
@@ -182,7 +182,7 @@ struct InstructionSourceDiagnosticTests {
 
   @Test(arguments: [SourceKind.local, .git])
   func immutablePinsDoNotAdvanceWithTheBranch(_ kind: SourceKind) throws {
-    let fixture = try InstructionFixture()
+    let fixture = try InstructionFixture(realGit: true)
     try fixture.section("prompt")
     try fixture.commit()
     let pin = try fixture.git(["rev-parse", "HEAD"])
@@ -199,7 +199,7 @@ struct InstructionSourceDiagnosticTests {
   }
 
   @Test func pathScopedAliasesInspectTheirOwnTransports() throws {
-    let fixture = try InstructionFixture()
+    let fixture = try InstructionFixture(realGit: true)
     try fixture.section("alpha", container: "alpha/instructions")
     try fixture.section("beta", container: "beta/instructions")
     try fixture.commit()

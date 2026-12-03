@@ -157,7 +157,12 @@ the domain modules. Skill-only restore and update apply only the skill domain.
 `InstructionOperations.renderChatGPT` verifies locked sections and reads the current
 consumer-owned append file at export. Update and install do not require that file;
 producer-owned append resources remain frozen at their selected source.
-Watch remains a separate subscription API. Add inspection returns source-relative `Skill.path` and `Skill.skillFile` coordinates, never paths into a released snapshot.
+Watch remains a separate subscription API. Add inspection returns
+source-relative `Skill.path` and `Skill.skillFile` coordinates. Discovery and
+application may share verified exact Git exports or archive bytes for one
+operation. Each admission observes mutable Git selections and validates its
+own declaration generation. Prepared archive selections survive footprint
+retries within that operation.
 
 ## Failure and Recovery
 

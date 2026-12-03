@@ -249,7 +249,7 @@ struct SourcePolicyTests {
           environment: publisher.environment))
     }
     let server = try #require(bundle.components.first)
-    let resourceRevision = try publisher.git(["rev-parse", "HEAD"])
+    let resourceRevision = try publisher.head()
     #expect(
       server.sources.contains { $0.revision == resourceRevision && $0.policyOrigin == .missing })
     #expect(server.entries.contains { $0.path.hasSuffix("/server") && $0.executable })

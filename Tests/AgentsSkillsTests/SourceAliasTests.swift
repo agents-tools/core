@@ -51,7 +51,7 @@ struct SkillSourceAliasTests {
     try FileManager.default.createDirectory(at: skill, withIntermediateDirectories: true)
     try "---\nname: other\ndescription: Test skill\n---\n\nB\n".write(
       to: skill.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
-    try initGitRepo(mirror)
+    try #require(fixture.fakeGit).commit(mirror, branch: "master")
     for repo in [fixture.repo, mirror] {
       _ = try SkillOperations.add(
         AddOptions(source: repo.path, agents: [.codex], environment: fixture.environment))

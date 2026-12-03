@@ -317,7 +317,9 @@ struct NativeArrayReceiptTests {
     }
   }
 
-  @Test(arguments: ["stage.0.constructed", "entry.1.applied", "journal.committed"])
+  @Test(
+    .functionalFileSystem,
+    arguments: ["stage.0.constructed", "entry.1.applied", "journal.committed"])
   func restartRecoversSealedArrayReceiptWithoutAProducer(_ point: String) throws {
     let fixture = try TransactionFixture()
     var environment = fixture.store.environment
@@ -335,7 +337,8 @@ struct NativeArrayReceiptTests {
       receiptURL = try store.materializationReceipts(for: target.path).url
       previousReceipt = try Data(contentsOf: receiptURL)
     }
-    let child = try stateTestProcess(root: fixture.root, arguments: ["shared-array-edit", point])
+    let child = try stateTestProcess(
+      root: fixture.root, arguments: ["shared-array-edit", point], functionalSync: true)
     defer { terminateProcess(child) }
     try ProcessWait.marker(
       fixture.root.appendingPathComponent("ready"), child: child, root: fixture.root)

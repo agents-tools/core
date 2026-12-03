@@ -6,16 +6,18 @@ import Testing
 
 @Suite("Read-only watch inspection", .functionalFileSystem)
 struct WatchInspectionTests {
-  @Test(arguments: [
-    TransactionCheckpoint.publication(0, .exchanged).name,
-    TransactionCheckpoint.phase(.committed).name,
-  ])
+  @Test(
+    .functionalFileSystem,
+    arguments: [
+      TransactionCheckpoint.publication(0, .exchanged).name,
+      TransactionCheckpoint.phase(.committed).name,
+    ])
   func pendingTransactionLeavesStateUnchanged(_ step: String) throws {
     let fixture = try WatchGitFixture()
     try fixture.watch.add("source", environment: fixture.environment)
     try fixture.rewrite("replacement")
     let child = try stateTestProcess(
-      root: fixture.root, arguments: ["watch-seen", step])
+      root: fixture.root, arguments: ["watch-seen", step], functionalSync: true)
     try fixture.kill(child, at: step)
     try #require(
       FileManager.default.fileExists(
@@ -30,7 +32,9 @@ struct WatchInspectionTests {
     #expect(try FileHash.folderHash(fixture.store.directory) == before)
   }
 
-  @Test(arguments: [TransactionCheckpoint.journalRemoved.name, "watch.references.0.0.deleted"])
+  @Test(
+    .functionalFileSystem,
+    arguments: [TransactionCheckpoint.journalRemoved.name, "watch.references.0.0.deleted"])
   func pendingRefCleanupLeavesStateUnchanged(_ step: String) throws {
     let fixture = try WatchGitFixture()
     let first = try fixture.head()
@@ -38,7 +42,7 @@ struct WatchInspectionTests {
     try fixture.rewrite("replacement")
     let committed = try fixture.head()
     let child = try stateTestProcess(
-      root: fixture.root, arguments: ["watch-seen", step])
+      root: fixture.root, arguments: ["watch-seen", step], functionalSync: true)
     try fixture.kill(child, at: step)
     try #require(
       !FileManager.default.fileExists(

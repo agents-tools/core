@@ -19,7 +19,7 @@ struct ScopedPinPublicationTests {
     TransactionCheckpoint.persisted(.committed, .terminal, .renamed).name,
   ])
   func interruptedRestoreRecoversAndRetries(_ checkpoint: String) throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .realGit)
     let source = fixture.repo
     let payload = Data("pinned content".utf8)
     try payload.write(to: source.appendingPathComponent("instructions.md"))
@@ -57,7 +57,7 @@ struct ScopedPinPublicationTests {
 
 extension ScopedPinPublicationTests {
   @Test func combinedShrinksLegacyPinAndRestoresOnlyMissingPin() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .realGit)
     try fixture.install(mode: .link, agents: [.codex])
     let revision = try fixture.git(["rev-parse", "HEAD"])
     let source = SourceDeclaration(kind: .local, location: fixture.repo.path)
@@ -108,7 +108,7 @@ extension ScopedPinPublicationTests {
   }
 
   @Test func filteredInstructionUpdateAcceptsEditedRootSkill() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .realGit)
     let live = fixture.root.appendingPathComponent("live")
     let skill = live.appendingPathComponent("SKILL.md")
     try fixture.write("---\nname: live\ndescription: live\n---\n\nold\n", to: skill)
@@ -142,8 +142,8 @@ extension ScopedPinPublicationTests {
 extension ScopedPinPublicationTests {
   @Test(arguments: [false, true])
   func frozenDeploymentAuthenticatesRetainedPathsBeforeGrowingThePin(_ tampered: Bool) throws {
-    let f = try UpdateFixture()
-    let candidate = try UpdateFixture()
+    let f = try UpdateFixture(source: .realGit)
+    let candidate = try UpdateFixture(source: .realGit)
     try f.write(
       "---\ndescription: Additional instructions.\n---\n\n# More\n\nFrozen pin growth content.\n",
       to: f.repo.appendingPathComponent("instructions/more.md"))
@@ -196,7 +196,7 @@ extension ScopedPinPublicationTests {
   }
 
   @Test func internalSymlinkKeepsLegacySupportShapeInWarmAndColdRestore() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .realGit)
     let folder = f.repo.appendingPathComponent("skills/demo")
     try f.write("reference", to: folder.appendingPathComponent("README.md"))
     try FileManager.default.createSymbolicLink(
@@ -222,7 +222,7 @@ extension ScopedPinPublicationTests {
   }
 
   @Test func coldReplayRejectsUncoveredRefDependentSupport() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .realGit)
     let relative = "shared/banner.txt"
     try f.write(
       "$Format:%<(64,trunc)%(describe:tags=true)$\n", to: f.repo.appendingPathComponent(relative))
@@ -283,7 +283,7 @@ extension ScopedPinPublicationTests {
   }
 
   @Test func historicalArchiveMustMatchTheLockedHash() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .realGit)
     let relative = "legacy.txt"
     try fixture.write(
       "$Format:%(describe:tags=true)$\n", to: fixture.repo.appendingPathComponent(relative))
@@ -327,7 +327,7 @@ extension ScopedPinPublicationTests {
 
 extension ScopedPinPublicationTests {
   @Test func liveDescendantVetoesBothPinGrowthAndRetirement() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .realGit)
     try f.write(
       "---\ndescription: Additional instructions.\n---\n\n# More\n",
       to: f.repo.appendingPathComponent("instructions/more.md"))
@@ -376,7 +376,7 @@ extension ScopedPinPublicationTests {
 
 extension ScopedPinPublicationTests {
   @Test func supportBytesCannotBeReplacedByAnEquallySizedFile() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .realGit)
     let link = f.repo.appendingPathComponent("skills/demo/run.sh")
     try FileManager.default.removeItem(at: link)
     try FileManager.default.createSymbolicLink(

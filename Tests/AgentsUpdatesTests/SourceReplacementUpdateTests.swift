@@ -18,7 +18,7 @@ struct SourceReplacementUpdateTests {
         ]), ledger: .init())
     let identity = "local:" + f.repo.path
     let watch = try JSONEncoder().encode(
-      WatchState(sources: [identity: .init(seen: .revision(try f.git(["rev-parse", "HEAD"])))]))
+      WatchState(sources: [identity: .init(seen: .revision(try f.head()))]))
     try watch.write(to: f.store.watchURL)
     _ = try f.apply()
     let snapshot = try UpdateOperations.inspect(environment: f.environment)

@@ -6,6 +6,7 @@ import Testing
 @Suite("Watch Git ref retention", .functionalFileSystem)
 struct WatchReferenceTests {
   @Test(
+    .functionalFileSystem,
     arguments: [false, true],
     ["watch.references.0.0.deleted", "watch.references.0.synced", "watch.references.cleared"])
   func interruptedCleanupUsesCommittedBaselines(_ removing: Bool, _ step: String) throws {
@@ -25,7 +26,8 @@ struct WatchReferenceTests {
     // Exercise packed refs as well as loose retention refs.
     try fixture.mirrorGit(["pack-refs", "--all"])
     let child = try stateTestProcess(
-      root: fixture.root, arguments: [removing ? "watch-remove" : "watch-seen", step])
+      root: fixture.root, arguments: [removing ? "watch-remove" : "watch-seen", step],
+      functionalSync: true)
     try fixture.kill(child, at: step)
     let state = try fixture.recoveredWatch()
     #expect(state.sources[fixture.id]?.seen == (removing ? nil : .revision(replacement)))
@@ -41,7 +43,8 @@ struct WatchReferenceTests {
     if !removing { #expect(try fixture.cachedInstruction(replacement).contains("replacement")) }
   }
 
-  @Test func interruptedRollbackCleanupPreservesThePreviousBaseline() throws {
+  @Test(.functionalFileSystem) func interruptedRollbackCleanupPreservesThePreviousBaseline() throws
+  {
     let fixture = try WatchGitFixture()
     let first = try fixture.head()
     try fixture.watch.add("source", environment: fixture.environment)
@@ -50,11 +53,13 @@ struct WatchReferenceTests {
     let replacement = try fixture.head()
     let writer = try stateTestProcess(
       root: fixture.root,
-      arguments: ["watch-seen", TransactionCheckpoint.publication(0, .exchanged).name])
+      arguments: ["watch-seen", TransactionCheckpoint.publication(0, .exchanged).name],
+      functionalSync: true)
     try fixture.kill(writer, at: TransactionCheckpoint.publication(0, .exchanged).name)
     #expect(try fixture.watchRefs() == [first, replacement])
     let recovery = try stateTestProcess(
-      root: fixture.root, arguments: ["watch-recover", "watch.references.0.0.deleted"])
+      root: fixture.root, arguments: ["watch-recover", "watch.references.0.0.deleted"],
+      functionalSync: true)
     try fixture.kill(recovery, at: "watch.references.0.0.deleted")
     #expect(try fixture.recoveredWatch().sources[fixture.id]?.seen == .revision(first))
     #expect(try fixture.stateBytes() == before)
@@ -65,14 +70,14 @@ struct WatchReferenceTests {
     #expect(try fixture.cachedInstruction(first).contains("initial"))
   }
 
-  @Test func corruptWatchStateStopsPendingRefCleanup() throws {
+  @Test(.functionalFileSystem) func corruptWatchStateStopsPendingRefCleanup() throws {
     let fixture = try WatchGitFixture()
     let first = try fixture.head()
     try fixture.watch.add("source", environment: fixture.environment)
     try fixture.rewrite("replacement")
     let replacement = try fixture.head()
     let child = try stateTestProcess(
-      root: fixture.root, arguments: ["watch-seen", "watch.mirror.synced"])
+      root: fixture.root, arguments: ["watch-seen", "watch.mirror.synced"], functionalSync: true)
     try fixture.kill(child, at: "watch.mirror.synced")
     let corrupt = Data("invalid watch state".utf8)
     try corrupt.write(to: fixture.store.watchURL)

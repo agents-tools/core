@@ -170,6 +170,9 @@ package struct SourceCache {
 
   /// Fetching only changes the bare mirror. No installed or materialized tree moves.
   package func resolve(_ source: SourceDeclaration) throws -> SourceRevision {
+    if store.environment.gitSourceOverride != nil {
+      return try resolveFixtureRevision(source)
+    }
     let id = try source.identity(environment: store.environment)
     let mirror = try fetch(source, id: id)
     let tags = try git(
@@ -180,6 +183,15 @@ package struct SourceCache {
       mirror, ["rev-parse", "--verify", ref.name + "^{commit}"],
       operation: .resolveRevision(revision: ref.name), source: source.location)
     return SourceRevision(revision: revision, version: ref.version)
+  }
+
+  func resolveFixtureRevision(_ source: SourceDeclaration) throws -> SourceRevision {
+    try requireGit(source)
+    return try SourceResolutionSession.withTemporaryRead(
+      store: store, sourcePolicy: sourcePolicy, requireRecordedTransport: requireRecordedTransport
+    ) { session in
+      try session.inspectLocalRevision(source)
+    }
   }
 
   /// Captures all advertised refs in an owned mirror. The caller uses a disposable cache.
@@ -255,6 +267,15 @@ package struct SourceCache {
 
   /// Subscriptions follow branches even when installations select a tag or version range.
   func watchRevision(_ source: SourceDeclaration, revision: String? = nil) throws -> String {
+    if let backend = store.environment.gitSourceOverride {
+      try requireGit(source)
+      if let revision {
+        guard !revision.isEmpty, !revision.hasPrefix("-"), !revision.contains("\0") else {
+          throw CoreError.invalidSource("invalid watch revision")
+        }
+      }
+      return try backend.watchRevision(of: fixtureSource(source), expression: revision)
+    }
     let id = try source.identity(environment: store.environment)
     let mirror = try fetch(source, id: id)
     let ref: String
@@ -276,6 +297,10 @@ package struct SourceCache {
   func watchCommitCount(sourceID: String, source: String, seen: String, current: String) throws
     -> Int
   {
+    if let backend = store.environment.gitSourceOverride {
+      try requireRetainedFixtureSource(sourceID: sourceID, location: source)
+      return try backend.commitCount(sourceID: sourceID, location: source, from: seen, to: current)
+    }
     let count = try git(
       mirrorURL(sourceID: sourceID), ["rev-list", "--count", seen + ".." + current],
       operation: .countCommits, source: source)
@@ -285,6 +310,11 @@ package struct SourceCache {
 
   /// Publish objects and their retention ref durably before the scope journal can name them.
   func retainWatchRevision(sourceID: String, source: String, revision: String) throws {
+    if let backend = store.environment.gitSourceOverride {
+      try requireRetainedFixtureSource(sourceID: sourceID, location: source)
+      return try backend.retain(
+        sourceID: sourceID, location: source, commits: [revision], offline: false)
+    }
     let url = mirrorURL(sourceID: sourceID)
     try withMirrorLock(at: url) { descriptor in
       try retainWatchRevisions([revision], at: url, source: source, descriptor: descriptor)
@@ -510,6 +540,13 @@ package struct SourceCache {
       }
     }
     try requireGit(source)
+    if store.environment.gitSourceOverride != nil {
+      let pin = try resolveFixtureRevision(source)
+      return try withGitSelection(
+        source, revision: pin.revision, selections: [.init(path: ".")],
+        offline: false
+      ) { try body(pin, $0) }
+    }
     if let acquisition = anonymousAcquisition(source) {
       let exact: String?
       if case .revision(let object) = source.requirement, Self.isObjectID(object) {
@@ -666,6 +703,10 @@ package struct SourceCache {
   ) throws -> T {
     let declared = try declaration(sourceID: sourceID, source: source)
     try requireGit(declared)
+    if store.environment.gitSourceOverride != nil {
+      return try withGitSelection(
+        declared, revision: revision, selections: [.init(path: ".")], offline: false, body)
+    }
     let root = try Self.privateWorkspace(prefix: "agents-snapshot-")
     defer { try? FileManager.default.removeItem(at: root) }
     let tree = try withMirrorLock(at: mirrorURL(sourceID: sourceID)) { lock in
@@ -848,6 +889,23 @@ package struct SourceCache {
     _ body: (URL) throws -> T
   ) throws -> T {
     try requireGit(source)
+    if let backend = store.environment.gitSourceOverride {
+      try Task.checkCancellation()
+      let declared = fixtureSource(source)
+      guard Self.isObjectID(revision),
+        try backend.resolveCommit(revision, of: declared, offline: offline) == revision
+      else { throw CoreError.invalidState("expected exact Git commit") }
+      return try FileSystem.withDisposableWorkspace(prefix: "agents-fixture-export-") { workspace in
+        let tree = workspace.appendingPathComponent("tree", isDirectory: true)
+        try FileSystem.createDirectory(at: tree, durable: false)
+        let coverage = try backend.export(
+          declared, commit: revision, selections: selections, offline: offline,
+          historical: historical, uncoveredSupport: uncoveredSupport, into: tree)
+        observingCoverage?(coverage)
+        try Task.checkCancellation()
+        return try body(tree)
+      }
+    }
     let id = try source.identity(environment: store.environment)
     let root = try Self.privateWorkspace(prefix: "agents-snapshot-")
     defer { try? FileManager.default.removeItem(at: root) }
@@ -941,6 +999,11 @@ package struct SourceCache {
       }
       let kind: SourceKind = identity.hasPrefix("local:") ? .local : .git
       let pins = groups[identity]!.map(\.revision).sorted()
+      if let backend = store.environment.gitSourceOverride {
+        try requireRetainedFixtureSource(sourceID: identity, location: location)
+        try backend.retain(sourceID: identity, location: location, commits: pins, offline: offline)
+        continue
+      }
       let mirror = mirrorURL(sourceID: identity)
       try withMirrorLock(at: mirror) { descriptor in
         for revision in pins {
@@ -1056,6 +1119,23 @@ package struct SourceCache {
     }
     return SourceDeclaration(
       kind: source.kind, location: location, requirement: source.requirement, path: source.path)
+  }
+
+  func fixtureSource(_ source: SourceDeclaration) -> SourceDeclaration {
+    var source = source
+    if source.kind == .local {
+      source.location = source.localURL(environment: store.environment).path
+    }
+    return source
+  }
+
+  private func requireRetainedFixtureSource(sourceID: String, location: String) throws {
+    let source = SourceDeclaration(
+      kind: sourceID.hasPrefix("local:") ? .local : .git, location: location)
+    try requireGit(source)
+    guard try source.identity(environment: store.environment) == sourceID else {
+      throw CoreError.invalidState("conflicting Git retention coordinates")
+    }
   }
 
   private func fetch(_ source: SourceDeclaration, id: String) throws -> URL {

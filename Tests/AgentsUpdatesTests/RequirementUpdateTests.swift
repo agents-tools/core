@@ -12,7 +12,7 @@ import Testing
 struct RequirementUpdateTests {
   @Test func skillInstructionAndCombinedUpdatesKeepPinsAndOriginalLedgerBytes() throws {
     let fixture = try UpdateFixture()
-    try fixture.git(["tag", "1.2.0"])
+    try fixture.tag("1.2.0")
     try fixture.declare(agents: [.codex])
     var declaration = try fixture.store.loadDeclaration()
     declaration.agents = [.codex]
@@ -56,7 +56,7 @@ struct RequirementUpdateTests {
     #expect(try fixture.store.loadDeclaration().instructions?.agents == [.codex])
     #expect(try fixture.bytes(fixture.store.resolvedURL) == recordedBytes)
     try fixture.advance()
-    try fixture.git(["tag", "1.3.0"])
+    try fixture.tag("1.3.0")
     _ = try fixture.apply()
     let changed = try fixture.bytes(fixture.store.resolvedURL)
     #expect(changed != recordedBytes)
@@ -65,6 +65,6 @@ struct RequirementUpdateTests {
     #expect(rewrittenSources[id]["requirement"] as? [String: String] == ["from": "1.2.0"])
     #expect(
       try fixture.store.loadResolved().skills["demo"]?.revision
-        == fixture.git(["rev-parse", "HEAD"]))
+        == fixture.head())
   }
 }

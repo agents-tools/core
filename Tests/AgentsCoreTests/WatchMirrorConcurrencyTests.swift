@@ -5,7 +5,7 @@ import Testing
 
 @Suite("Watch mirror exclusion", .functionalFileSystem)
 struct WatchMirrorConcurrencyTests {
-  @Test(arguments: [false, true])
+  @Test(.functionalFileSystem, arguments: [false, true])
   func parentDeathKeepsGitDeletionExclusive(_ packed: Bool) throws {
     let fixture = try WatchGitFixture()
     let first = try fixture.head()
@@ -19,7 +19,8 @@ struct WatchMirrorConcurrencyTests {
         "[ \"$ref\" = \"refs/agents-watch/\(first)\" ] && [ \"$new\" = \"\(String(repeating: "0", count: first.count))\" ]"
     )
     defer { pause.terminate() }
-    let parent = try stateTestProcess(root: fixture.root, arguments: ["watch-seen", ""])
+    let parent = try stateTestProcess(
+      root: fixture.root, arguments: ["watch-seen", ""], functionalSync: true)
     defer { terminateProcess(parent) }
     try pause.wait()
     let locks = try gitLocks(fixture)
@@ -32,7 +33,7 @@ struct WatchMirrorConcurrencyTests {
     try #require(kill(pause.hook, 0) == 0)
     let contention = try ProcessSignal(at: fixture.root.appendingPathComponent("writer-contended"))
     let acknowledger = try stateTestProcess(
-      root: fixture.root, arguments: ["watch-acknowledge", first])
+      root: fixture.root, arguments: ["watch-acknowledge", first], functionalSync: true)
     defer { terminateProcess(acknowledger) }
     #expect(try contention.receive() == "contended")
     #expect(acknowledger.isRunning)
@@ -51,11 +52,13 @@ struct WatchMirrorConcurrencyTests {
     #expect(try fixture.cachedInstruction(first).contains("initial"))
   }
 
-  @Test func temporaryListingAndFirstSubscriptionCompleteWithoutSharedMirror() throws {
+  @Test(.functionalFileSystem)
+  func temporaryListingAndFirstSubscriptionCompleteWithoutSharedMirror() throws {
     let fixture = try WatchGitFixture()
     try FileManager.default.removeItem(at: fixture.store.directory)
 
-    let initial = try stateTestProcess(root: fixture.root, arguments: ["instruction-list", ""])
+    let initial = try stateTestProcess(
+      root: fixture.root, arguments: ["instruction-list", ""], functionalSync: true)
     defer { terminateProcess(initial) }
     try finishProcesses([initial], root: fixture.root)
     let listingResult = fixture.root.appendingPathComponent("listing-finished")
@@ -86,7 +89,7 @@ struct WatchMirrorConcurrencyTests {
     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: git.path)
     let path = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin"
     let listing = try stateTestProcess(
-      root: fixture.root, arguments: ["instruction-list", ""],
+      root: fixture.root, arguments: ["instruction-list", ""], functionalSync: true,
       environment: ["PATH": bin.path + ":" + path])
     defer {
       try? release.send("release")
@@ -98,7 +101,8 @@ struct WatchMirrorConcurrencyTests {
     #expect(!exists(fixture.store.directory))
     #expect(!exists(fixture.store.cacheDirectory))
 
-    let writer = try stateTestProcess(root: fixture.root, arguments: ["watch-subscribe", ""])
+    let writer = try stateTestProcess(
+      root: fixture.root, arguments: ["watch-subscribe", ""], functionalSync: true)
     defer { terminateProcess(writer) }
     try finishProcesses([writer], root: fixture.root)
     #expect(listing.isRunning)

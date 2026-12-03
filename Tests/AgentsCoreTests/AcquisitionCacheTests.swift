@@ -167,12 +167,15 @@ import Testing
     #expect(retry.reclaimedBytes == inventory.totalBytes)
   }
 
-  @Test func independentReadersAndPublishersCoordinateWithCleanAndRecoverDetachedTrash() throws {
+  @Test(.functionalFileSystem)
+  func independentReadersAndPublishersCoordinateWithCleanAndRecoverDetachedTrash() throws {
     let root = try temporaryDirectory()
     defer { removeTemporaryDirectory(root) }
     let cache = fixtureCache(root)
-    let first = try stateTestProcess(root: root, arguments: ["acquisition-publish"])
-    let second = try stateTestProcess(root: root, arguments: ["acquisition-publish"])
+    let first = try stateTestProcess(
+      root: root, arguments: ["acquisition-publish"], functionalSync: true)
+    let second = try stateTestProcess(
+      root: root, arguments: ["acquisition-publish"], functionalSync: true)
     defer {
       terminateProcess(first)
       terminateProcess(second)
@@ -181,7 +184,8 @@ import Testing
     #expect(try cache.inspect().entries.count == 1)
     try cache.write(Data("other".utf8), store: .http, key: key("b"), object: "response")
 
-    let reader = try stateTestProcess(root: root, arguments: ["acquisition-read", "leased"])
+    let reader = try stateTestProcess(
+      root: root, arguments: ["acquisition-read", "leased"], functionalSync: true)
     defer { terminateProcess(reader) }
     try ProcessWait.marker(root.appendingPathComponent("ready"), child: reader, root: root)
     try ProcessWait.stopped(reader, root: root, timeout: 10)
@@ -192,7 +196,8 @@ import Testing
     try finishProcesses([reader], root: root)
     try FileManager.default.removeItem(at: root.appendingPathComponent("ready"))
 
-    let cleaner = try stateTestProcess(root: root, arguments: ["acquisition-clean", "detached"])
+    let cleaner = try stateTestProcess(
+      root: root, arguments: ["acquisition-clean", "detached"], functionalSync: true)
     defer { terminateProcess(cleaner) }
     try ProcessWait.marker(root.appendingPathComponent("ready"), child: cleaner, root: root)
     try ProcessWait.stopped(cleaner, root: root, timeout: 10)

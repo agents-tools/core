@@ -167,6 +167,45 @@ package final class SourceResolutionSession {
       }
       return Set(selected).count == 1 ? [SourceRevision(revision: selected[0])] : []
     }
+    if let backend = store.environment.gitSourceOverride {
+      let fixtureSource = cache.fixtureSource(source)
+      var catalog: SourceCatalog
+      if let frozen = catalogs[id] {
+        catalog = frozen
+      } else {
+        catalog = try backend.catalog(for: fixtureSource)
+        for _ in catalog.references { try spending(1) }
+      }
+      for requirement in requirements {
+        guard case .revision(let expression) = requirement,
+          catalog.references[expression] == nil
+        else { continue }
+        try spending(1)
+        let base = String(expression.prefix { $0 != "^" && $0 != "~" })
+        let suffix = expression.dropFirst(base.count)
+        let frozenRevision = GitAcquisition.reference(base, in: catalog)?.1
+        if let frozenRevision, suffix.isEmpty {
+          catalog.references[expression] = frozenRevision
+          continue
+        }
+        let object = (frozenRevision ?? base) + suffix
+        do {
+          catalog.references[expression] = try backend.resolveCommit(
+            object, of: fixtureSource, offline: false)
+        } catch CoreError.notFound {
+          continue
+        }
+      }
+      catalogs[id] = catalog
+      let pins = try catalog.candidates(requirements: requirements, spending: spending)
+      for pin in pins {
+        guard try commit(pin.revision, source: source) == pin.revision else {
+          throw CoreError.invalidState("fixture catalog did not name an exact Git commit")
+        }
+      }
+      try Task.checkCancellation()
+      return pins
+    }
     if catalogs[id] == nil {
       if source.kind == .local, try isGitSource(source) {
         catalogs[id] = try localCatalog(source, identity: id, spending: spending).catalog
@@ -340,7 +379,13 @@ package final class SourceResolutionSession {
     let source = declaringSource(source)
     let identity = try source.identity(environment: store.environment)
     var pin = pin
-    if !offline { pin.revision = try commit(pin.revision, source: source) }
+    if !offline {
+      let revision = try commit(pin.revision, source: source)
+      if store.environment.gitSourceOverride != nil, pin.revision != revision {
+        throw CoreError.invalidState("expected exact Git commit")
+      }
+      pin.revision = revision
+    }
     let key = SourceSnapshotID(source: identity, revision: pin.revision)
     let root: URL
     if let existing = exact[key] {
@@ -486,9 +531,10 @@ package final class SourceResolutionSession {
     }
     do {
       return try cache.withGitSelection(
-        pin.source, revision: pin.key.revision, selections: selections, offline: true,
-        historical: historical, uncoveredSupport: uncoveredSupport, take)
-    } catch CoreError.notFound where !offline {
+        pin.source, revision: pin.key.revision, selections: selections,
+        offline: store.environment.gitSourceOverride == nil || offline, historical: historical,
+        uncoveredSupport: uncoveredSupport, take)
+    } catch CoreError.notFound where !offline && store.environment.gitSourceOverride == nil {
       return try objectCache.withGitSelection(
         declaringSource(pin.source), revision: pin.key.revision, selections: selections,
         offline: false, historical: historical, uncoveredSupport: uncoveredSupport, take)
@@ -565,7 +611,10 @@ package final class SourceResolutionSession {
       expandedGit[key, default: [:]].merge(lookups, uniquingKeysWith: { _, next in next })
     }
 
-    let exportKey = try capturesExactExports ? cache.exportKey(source, revision: key.revision) : nil
+    let usesBackend = store.environment.gitSourceOverride != nil
+    let exportKey =
+      try capturesExactExports && !usesBackend
+      ? cache.exportKey(source, revision: key.revision) : nil
     if let exportKey, selections.count == 1, let selection = selections.first {
       for capture in acquisitions.exports(for: exportKey) {
         let captured = capture.selections
@@ -600,7 +649,9 @@ package final class SourceResolutionSession {
 
     // The disposable caches can already own the objects behind a frozen selection.
     let available: SourceCache
-    if try temporaryCache.catalogRevision(key.revision, source: source) == key.revision {
+    if usesBackend {
+      available = cache
+    } else if try temporaryCache.catalogRevision(key.revision, source: source) == key.revision {
       available = temporaryCache
     } else if try objectCache.catalogRevision(key.revision, source: source) == key.revision {
       available = objectCache
@@ -609,7 +660,7 @@ package final class SourceResolutionSession {
     }
     var coverage = GitTreeArchive.Coverage()
     try available.withGitSelection(
-      source, revision: key.revision, selections: selections, offline: true,
+      source, revision: key.revision, selections: selections, offline: !usesBackend || offline,
       ordinarySiblings: selections.count > 1,
       observingCoverage: { coverage = $0 },
       { tree in
@@ -722,6 +773,9 @@ package final class SourceResolutionSession {
     if let pin = try candidates(for: source, requirements: [source.requirement]).first {
       return pin
     }
+    if store.environment.gitSourceOverride != nil {
+      throw CoreError.notFound("source has no matching revision: " + source.location)
+    }
     let local = try localCatalog(source, identity: source.identity(environment: store.environment))
     let ref = try SourceReference(
       requirement: source.requirement, tags: Array(local.catalog.tags.keys))
@@ -745,7 +799,13 @@ package final class SourceResolutionSession {
       source: source.identity(environment: store.environment), revision: object)
     if let existing = commits[key] { return existing }
     let resolved: String
-    if advertisements[key.source] != nil,
+    if let backend = store.environment.gitSourceOverride {
+      try cache.requireGit(source)
+      resolved = try backend.resolveCommit(object, of: cache.fixtureSource(source), offline: false)
+      guard SourceCache.isObjectID(resolved) else {
+        throw CoreError.invalidState("invalid fixture Git commit")
+      }
+    } else if advertisements[key.source] != nil,
       let acquisition = cache.anonymousAcquisition(source),
       let pack = try cache.attemptAnonymous({ try acquisition.exact(object) })
     {
@@ -966,7 +1026,12 @@ package final class SourceResolutionSession {
     let local = source.localURL(environment: store.environment)
     if BundleSourceLocation.container(of: local, in: store) != nil { return false }
     if let checked = localRepositoryChecks[local] { return checked }
-    let checked = try SourceCache.isLocalRepository(local)
+    let checked: Bool
+    if let backend = store.environment.gitSourceOverride {
+      checked = try backend.isRepository(at: local)
+    } else {
+      checked = try SourceCache.isLocalRepository(local)
+    }
     localRepositoryChecks[local] = checked
     return checked
   }

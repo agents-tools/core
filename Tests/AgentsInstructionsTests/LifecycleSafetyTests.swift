@@ -119,7 +119,7 @@ struct InstructionLifecycleSafetyTests {
     let fixture = try InstructionFixture()
     try fixture.section("rules")
     try fixture.commit()
-    let revision = try fixture.git(["rev-parse", "HEAD"])
+    let revision = try fixture.head()
     try fixture.section("rules", body: "Uncommitted")
     let outcome = try InstructionOperations.add(
       InstructionAddOptions(

@@ -141,11 +141,13 @@ struct WatchStateTests {
     #expect(throws: CoreError.self) { try declaration.validate(environment: environment) }
   }
 
-  @Test(arguments: [
-    TransactionCheckpoint.publication(0, .exchanged).name,
-    TransactionCheckpoint.publication(1, .exchanged).name,
-    TransactionCheckpoint.phase(.committed).name, TransactionCheckpoint.containerRemoved(0).name,
-  ])
+  @Test(
+    .functionalFileSystem,
+    arguments: [
+      TransactionCheckpoint.publication(0, .exchanged).name,
+      TransactionCheckpoint.publication(1, .exchanged).name,
+      TransactionCheckpoint.phase(.committed).name, TransactionCheckpoint.containerRemoved(0).name,
+    ])
   func interruptedWatchAndDeclarationRecoverTogether(_ checkpoint: String) throws {
     let root = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(at: root) }
@@ -159,7 +161,8 @@ struct WatchStateTests {
     ])
     try store.save(declaration: declaration, ledger: ResolvedLedger(), watch: WatchState())
     let lockBytes = try Data(contentsOf: store.resolvedURL)
-    let child = try stateTestProcess(root: root, arguments: ["watch-crash", checkpoint])
+    let child = try stateTestProcess(
+      root: root, arguments: ["watch-crash", checkpoint], functionalSync: true)
     defer { terminateProcess(child) }
     let marker = root.appendingPathComponent("ready")
     try ProcessWait.marker(marker, child: child, root: root)

@@ -161,7 +161,7 @@ struct PluginLinkingTests {
 
   @Test(arguments: [false, true])
   func pluginDiscoverySkipsLinkWithExportIgnoredTarget(_ warm: Bool) throws {
-    let fixture = try LinkFixture()
+    let fixture = try LinkFixture(realGit: true)
     let repository = fixture.root.appendingPathComponent("producer")
     try fixture.initialize(repository)
     let claude = "review/.claude-plugin/plugin.json"

@@ -9,10 +9,11 @@ import Testing
 /// within a bounded deadline.
 @Suite("Test process termination")
 struct ProcessTerminationTests {
-  @Test func pausedChildIsObservedStoppedBeforeResuming() throws {
+  @Test(.functionalFileSystem) func pausedChildIsObservedStoppedBeforeResuming() throws {
     let root = try temporaryDirectory()
     defer { removeTemporaryDirectory(root) }
-    let child = try stateTestProcess(root: root, arguments: ["pause", "paused"])
+    let child = try stateTestProcess(
+      root: root, arguments: ["pause", "paused"], functionalSync: true)
     defer { terminateProcess(child) }
     try ProcessWait.marker(root.appendingPathComponent("ready"), child: child, root: root)
     try ProcessWait.stopped(child, root: root)
@@ -21,10 +22,11 @@ struct ProcessTerminationTests {
     #expect(child.terminationStatus == 0)
   }
 
-  @Test func stoppedChildIsTerminatedWhenTheFirstKillIsLost() throws {
+  @Test(.functionalFileSystem) func stoppedChildIsTerminatedWhenTheFirstKillIsLost() throws {
     let root = try temporaryDirectory()
     defer { removeTemporaryDirectory(root) }
-    let child = try stateTestProcess(root: root, arguments: ["pause", "paused"])
+    let child = try stateTestProcess(
+      root: root, arguments: ["pause", "paused"], functionalSync: true)
     defer { terminateProcess(child) }
     try ProcessWait.marker(root.appendingPathComponent("ready"), child: child, root: root)
     try ProcessWait.stopped(child, root: root)
@@ -37,10 +39,12 @@ struct ProcessTerminationTests {
     #expect(child.terminationReason == .uncaughtSignal)
   }
 
-  @Test func markedChildThatNeverStopsIsTerminatedWithinTheDeadline() throws {
+  @Test(.functionalFileSystem) func markedChildThatNeverStopsIsTerminatedWithinTheDeadline() throws
+  {
     let root = try temporaryDirectory()
     defer { removeTemporaryDirectory(root) }
-    let child = try stateTestProcess(root: root, arguments: ["unstopped-marker"])
+    let child = try stateTestProcess(
+      root: root, arguments: ["unstopped-marker"], functionalSync: true)
     defer { terminateProcess(child) }
     try ProcessWait.marker(root.appendingPathComponent("ready"), child: child, root: root)
     #expect(throws: (any Error).self) { try ProcessWait.stopped(child, root: root, timeout: 0.5) }
@@ -50,10 +54,11 @@ struct ProcessTerminationTests {
     #expect(child.terminationReason == .uncaughtSignal)
   }
 
-  @Test func terminationLoopIsBoundedWhenSignalsNeverArrive() throws {
+  @Test(.functionalFileSystem) func terminationLoopIsBoundedWhenSignalsNeverArrive() throws {
     let root = try temporaryDirectory()
     defer { removeTemporaryDirectory(root) }
-    let child = try stateTestProcess(root: root, arguments: ["unstopped-marker"])
+    let child = try stateTestProcess(
+      root: root, arguments: ["unstopped-marker"], functionalSync: true)
     defer { terminateProcess(child) }
     try ProcessWait.marker(root.appendingPathComponent("ready"), child: child, root: root)
     let start = Date()
