@@ -131,14 +131,13 @@ manifest and its project scope.
   `SkillOperations.watchOperations()`, and declaration access by
   `AgentsManifest`. See [Watch](Watch.md) for the public API.
 - `AgentRegistry` owns agent skill locations. `RuntimeEnvironment` supplies the
-  project root, home directory and environment. New Codex user deployments use
-  `$CODEX_HOME/skills` (default `~/.codex/skills`). The `skills-codex-private`
-  ledger root and `codex-private` journal root identify that location.
-  User-scope `skills-codex` ledger entries and `codex` journal paths continue
-  to identify `~/.agents/skills`, which Antigravity also scans. Migration
-  verifies legacy ownership and destination availability, and retains a shared
-  leaf while another deployment owns it. Recipients that share a physical
-  destination agree on install mode.
+  project root, home directory and environment. Project deployments use
+  `.agents/skills`, with `.claude/skills` for Claude Code. Recipients that
+  share a project destination agree on install mode. Each user deployment uses
+  its host-private `userSkillsDirectory`, recorded under `skills-<agent>`.
+  `nativeUserScanDirectories` includes the private directory for each host and
+  `~/.agents/skills` for Codex, Cursor, Gemini CLI, OpenCode and Antigravity
+  for read-only inventory, governance and audit.
 - `FileHash` hashes tree entries, hidden files and symlink destinations;
   `PathSafety` checks paths and creates filesystem skill identities.
 
@@ -484,7 +483,9 @@ The combined update graph continues to freeze and replay `kind: plugin`
 through its existing resource and transaction path.
 
 `SkillGovernance.inspect` compares declared host plugin state with observed
-installation and enablement, and checks the merged project and user scan roots
+installation and enablement. In user scope it flags skill directories and
+symlinks in `~/.agents/skills` that can expose skills across hosts. It checks
+the merged project and user scan roots
 against effectively enabled plugin skills. Collisions report parsed names and
 physical file identity, with host-visible plugin namespaces for Antigravity and
 Claude Code. Its advisory budgets estimate the UTF-8 bytes of

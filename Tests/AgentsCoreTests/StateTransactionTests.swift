@@ -630,6 +630,40 @@ private final class SynchronizationCount: @unchecked Sendable {
 }
 
 extension StateTransactionTests {
+  @Test(.functionalFileSystem, arguments: [false, true], [".agents", ".cursor"])
+  func userTransactionsRejectRootsThatAliasAnotherSkillDirectory(
+    _ symlink: Bool, _ reserved: String
+  ) throws {
+    let fixture = try TransactionFixture()
+    var environment = fixture.store.environment
+    let blocked = environment.homeDirectory.appendingPathComponent(reserved + "/skills")
+    let target: URL
+    if symlink {
+      target = environment.homeDirectory.appendingPathComponent(".codex/skills")
+      try FileManager.default.createDirectory(at: blocked, withIntermediateDirectories: true)
+      try FileManager.default.createDirectory(
+        at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try FileManager.default.createSymbolicLink(at: target, withDestinationURL: blocked)
+    } else {
+      environment.environment["CODEX_HOME"] = blocked.deletingLastPathComponent().path
+      target = blocked
+    }
+
+    let store = StateStore(scope: .user, environment: environment)
+    let paths = TransactionPaths(store: store)
+    let refused = CoreError.unsafePath(
+      reserved == ".agents"
+        ? "user skill installation aliases the shared skills directory"
+        : "user skill installation aliases another host's skills directory")
+    let installation = try store.skillInstallationTarget(for: .codex, named: "demo")
+    #expect(throws: refused) {
+      try paths.path(for: installation.url, installation: installation)
+    }
+    #expect(throws: refused) { try paths.path(for: target.appendingPathComponent("demo")) }
+    #expect(throws: refused) { try paths.rootURL("codex") }
+    #expect(!FileManager.default.fileExists(atPath: blocked.appendingPathComponent("demo").path))
+  }
+
   @Test(.functionalFileSystem) func userRecoveryBindsConfiguredTargetsAndPreservesProjectState()
     throws
   {
@@ -640,8 +674,12 @@ extension StateTransactionTests {
     environment.environment["CLAUDE_CONFIG_DIR"] = configured.path
     let store = StateStore(scope: .user, environment: environment)
     try store.save(declaration: Declaration(), resolved: ResolvedState())
+    let shared = environment.homeDirectory.appendingPathComponent(".agents/skills/demo")
+    #expect(throws: CoreError.unsafePath("unmanaged state transaction path")) {
+      try TransactionPaths(store: store).path(for: shared)
+    }
     let targets = [
-      environment.homeDirectory.appendingPathComponent(".agents/skills/demo"),
+      environment.homeDirectory.appendingPathComponent(".cursor/skills/demo"),
       configured.appendingPathComponent("skills/demo"),
     ]
     for target in targets {
@@ -964,52 +1002,6 @@ extension StateTransactionTests {
       try fixture.store.withLock(outcome: outcome) {}
     }
     #expect(outcome.terminal == .rolledBack && !outcome.recoveryPending)
-  }
-}
-
-extension StateTransactionTests {
-  @Test(.functionalFileSystem) func interruptedLegacyCodexJournalStillRecoversInTheSharedRoot()
-    throws
-  {
-    let fixture = try TransactionFixture()
-    var environment = fixture.store.environment
-    environment.environment["CODEX_HOME"] =
-      fixture.root.appendingPathComponent("codex-override").path
-    let store = StateStore(scope: .user, environment: environment)
-    let legacy = try store.skillInstallationTarget(for: .codex, named: "demo", root: "skills-codex")
-    let privateSkill = try store.skillInstallationTarget(for: .codex, named: "demo")
-    for (target, content) in [(legacy, "legacy-original"), (privateSkill, "unmanaged-private")] {
-      try FileManager.default.createDirectory(at: target.url, withIntermediateDirectories: true)
-      try Data(content.utf8).write(to: target.url.appendingPathComponent("SKILL.md"))
-    }
-    let child = try stateTestProcess(
-      root: fixture.root,
-      arguments: [
-        "legacy-codex-publication", TransactionCheckpoint.publication(0, .exchanged).name,
-        "--scope", "user",
-      ])
-    defer { terminateProcess(child) }
-    let marker = fixture.root.appendingPathComponent("ready")
-    try ProcessWait.marker(marker, child: child, root: fixture.root)
-    try ProcessWait.stopped(child, root: fixture.root)
-    let journal = store.directory.appendingPathComponent("transaction.json")
-    #expect(try String(contentsOf: journal, encoding: .utf8).contains("codex/demo"))
-    terminateProcess(child)
-    #expect(throws: CoreError.recoveryPending(TransactionRecoveryDiagnostic.pendingMessage)) {
-      try store.loadLedger()
-    }
-    #expect(throws: CoreError.transactionRecovered(store.directory.path)) {
-      try store.withLock {}
-    }
-    #expect(
-      !FileManager.default.fileExists(
-        atPath: store.directory.appendingPathComponent("transaction.json").path))
-    #expect(
-      try String(contentsOf: legacy.url.appendingPathComponent("SKILL.md"), encoding: .utf8)
-        == "legacy-original")
-    #expect(
-      try String(contentsOf: privateSkill.url.appendingPathComponent("SKILL.md"), encoding: .utf8)
-        == "unmanaged-private")
   }
 }
 

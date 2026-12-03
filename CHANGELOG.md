@@ -6,6 +6,33 @@ publication follows the [release checklist](Documentation/Reference/Release.md).
 
 ## Unreleased
 
+## 0.3.4
+
+### Changed
+
+- Install user-scope skills exclusively under each host's private directory
+  using the `skills-<agent>` ledger root. The defaults are `~/.codex/skills`,
+  `~/.claude/skills`, `~/.cursor/skills`, `~/.gemini/skills`,
+  `~/.config/opencode/skills`, and `~/.gemini/config/skills`. Overrides use
+  `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, and `XDG_CONFIG_HOME`. User-scope skill
+  installations no longer write to `~/.agents/skills`. Project placement is
+  unchanged.
+- Replace `codex-legacy-skill-link` with `shared-user-skill` warnings for skill
+  directories and symlinks, including dangling symlinks, exposed across hosts
+  through `~/.agents/skills`. Host plugin drift, collision, and listing-budget
+  checks continue to cover the private skill directories.
+
+### Removed
+
+- Remove the transitional `skills-codex-private` ledger root, the
+  `codex-private` journal root, and automatic shared-root migration. When
+  upgrading from 0.3.2 or 0.3.3, finish pending user transactions with that
+  version. Before running `agents update --apply --scope user` to regenerate
+  `~/.agents/agents.resolved`, set aside the old lock and move previously managed
+  entries out of the private install destinations. Skills kept in
+  `~/.agents/skills` remain discoverable as unmanaged entries. To prevent
+  cross-host exposure, move them into the intended host's private directory.
+
 ## 0.3.3
 
 ### Fixed

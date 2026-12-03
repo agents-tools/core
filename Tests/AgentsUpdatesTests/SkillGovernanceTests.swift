@@ -5,6 +5,74 @@ import Testing
 
 @Suite("Deterministic skill governance", .functionalFileSystem)
 struct SkillGovernanceTests {
+  @Test func budgetsAndPluginCollisionsUseEachHostsPrivateUserSkills() throws {
+    let fixture = try HostPluginFixture()
+    let config = fixture.root.appendingPathComponent("config")
+    var environment = fixture.environment
+    environment.environment["XDG_CONFIG_HOME"] = config.path
+    let home = fixture.home
+    let cursor = home.appendingPathComponent(".cursor/skills/review")
+    try fixture.skill(path: cursor, name: "cursor-review", description: "Cursor skill")
+    let cursorOnly = try SkillGovernance.inspect(scope: .user, environment: environment)
+    #expect(cursorOnly.skillBudgets?.map(\.agent) == [.cursor])
+    #expect(cursorOnly.skillBudgets?.first?.skills == 1)
+
+    let codex = home.appendingPathComponent(".codex/skills/review")
+    let claude = home.appendingPathComponent(".claude/skills/review")
+    let antigravity = home.appendingPathComponent(".gemini/config/skills/review")
+    try fixture.skill(path: codex, name: "review", description: "Codex skill")
+    try fixture.skill(path: claude, name: "vendor:review", description: "Claude skill")
+    try fixture.skill(path: antigravity, name: "review", description: "Antigravity skill")
+    try fixture.skill(
+      path: home.appendingPathComponent(".gemini/skills/review"), name: "gemini-review",
+      description: "Gemini skill")
+    try fixture.skill(
+      path: config.appendingPathComponent("opencode/skills/review"), name: "opencode-review",
+      description: "OpenCode skill")
+    let codexPlugin = home.appendingPathComponent(".codex/plugins/cache/curated/github/1")
+    try fixture.codexBundle("curated/github/1")
+    try fixture.write(
+      "[plugins.\"github@curated\"]\n", at: home.appendingPathComponent(".codex/config.toml"))
+    let claudePlugin = home.appendingPathComponent(".claude/plugins/cache/work/vendor/1")
+    try fixture.write(
+      #"{"plugins":{"vendor@work":[{"scope":"user","installPath":"\#(claudePlugin.path)"}]}}"#,
+      at: home.appendingPathComponent(".claude/plugins/installed_plugins.json"))
+    try fixture.write(
+      #"{"enabledPlugins":{"vendor@work":true}}"#,
+      at: home.appendingPathComponent(".claude/settings.json"))
+    let antigravityPlugin = home.appendingPathComponent(".gemini/config/plugins/vendor")
+    try fixture.write(
+      #"{"name":"vendor"}"#, at: antigravityPlugin.appendingPathComponent("plugin.json"))
+    for plugin in [codexPlugin, claudePlugin, antigravityPlugin] {
+      try fixture.skill(
+        path: plugin.appendingPathComponent("skills/review"), name: "review",
+        description: "Plugin skill")
+    }
+
+    let report = try SkillGovernance.inspect(scope: .user, environment: environment)
+    #expect(report.skillBudgets?.map(\.agent) == AgentID.allCases)
+    #expect(report.skillBudgets?.map(\.skills) == [1, 1, 1, 1, 1, 2])
+    let listingContents = [
+      "reviewCodex skill",
+      "vendor:reviewClaude skill",
+      "cursor-reviewCursor skill",
+      "gemini-reviewGemini skill",
+      "opencode-reviewOpenCode skill",
+      "reviewAntigravity skillvendor:reviewPlugin skill",
+    ]
+    let listingSizes = listingContents.map { $0.utf8.count }
+    #expect(report.skillBudgets?.map(\.utf8Bytes) == listingSizes)
+    let collisions = report.checks.filter { $0.collision != nil }
+    #expect(collisions.map(\.agent) == [.codex, .claudeCode, .antigravity])
+    #expect(
+      collisions.compactMap(\.collision) == [.divergentTarget, .divergentTarget, .basenameOverlap])
+    #expect(
+      collisions.compactMap(\.path)
+        == [codex, claude, antigravity].map {
+          $0.appendingPathComponent("SKILL.md").path
+        })
+  }
+
   @Test func comparesParsedNamesAndPhysicalFilesAgainstDefaultEnabledPlugins() throws {
     let fixture = try HostPluginFixture()
     let plugin = fixture.home.appendingPathComponent(".gemini/config/plugins/wrong-directory")

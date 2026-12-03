@@ -110,11 +110,17 @@ struct OrganizationWorkspaceInspection: PreparedEvidence {
     let base =
       store.scope == .project
       ? store.environment.projectDirectory : store.environment.homeDirectory
+    var skillDirectories = AgentRegistry.skillAgents.map {
+      AgentRegistry.installSkillsDirectory(
+        for: $0, scope: store.scope, environment: store.environment)
+    }
+    if store.scope == .user {
+      skillDirectories.append(
+        AgentRegistry.canonicalSkillsDirectory(scope: .user, environment: store.environment))
+    }
     var directories: [String: URL] = [:]
-    for agent in AgentRegistry.skillAgents {
-      let url = AgentRegistry.installSkillsDirectory(
-        for: agent, scope: store.scope, environment: store.environment
-      ).standardizedFileURL
+    for directory in skillDirectories {
+      let url = directory.standardizedFileURL
       let relative =
         url.path.hasPrefix(base.path + "/")
         ? String(url.path.dropFirst(base.path.count + 1)) : url.path

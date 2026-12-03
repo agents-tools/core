@@ -312,16 +312,6 @@ if arguments[2].hasPrefix("acquisition-") {
     transform: { before in
       (before ?? Data()) + Data("[plugins.'demo@test']\nenabled = false\n".utf8)
     })
-} else if arguments[2] == "legacy-codex-publication" {
-  var environment = store.environment
-  environment.environment["CODEX_HOME"] = root.appendingPathComponent("codex-override").path
-  let user = StateStore(scope: .user, environment: environment)
-  let legacy = try user.skillInstallationTarget(for: .codex, named: "demo", root: "skills-codex")
-  try user.withLock(installations: [legacy]) {
-    let transaction = FileTransaction(store: user, checkpoint: { try stop($0) })
-    try transaction.replaceSkill(legacy, with: .copy(root.appendingPathComponent("new")))
-    try transaction.commit()
-  }
 } else if arguments[2] == "publication-recover" {
   let outcome = TransactionOutcome()
   let result: String

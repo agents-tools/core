@@ -19,10 +19,11 @@ enum HostPluginDocuments {
           uninterruptedBytes: maximumBytes)))
   }
 
-  static func directory(_ url: URL) throws -> [URL] {
+  static func directory(_ url: URL, includingHidden: Bool = false) throws -> [URL] {
     do {
       return try FileManager.default.contentsOfDirectory(
-        at: url, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]
+        at: url, includingPropertiesForKeys: [.isDirectoryKey],
+        options: includingHidden ? [] : [.skipsHiddenFiles]
       ).sorted { $0.lastPathComponent.utf8.lexicographicallyPrecedes($1.lastPathComponent.utf8) }
     } catch let error as CocoaError
       where [.fileNoSuchFile, .fileReadNoSuchFile].contains(error.code)

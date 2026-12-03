@@ -3,61 +3,6 @@ import AgentsInstructions
 import Foundation
 
 package enum DeploymentConstruction {
-  package static func retargetLegacyCodexSkills(
-    _ previous: ResolvedLedger, scope: InstallScope,
-    selecting: (LedgerDeployment) throws -> Bool
-  ) throws -> ResolvedLedger {
-    guard scope == .user else { return previous }
-    var next = previous
-    for index in next.deployments.indices {
-      let deployment = next.deployments[index]
-      if isCodexSkill(deployment, root: "skills-codex"), try selecting(deployment) {
-        next.deployments[index].target.root = AgentRegistry.skillRootKey(for: .codex, scope: scope)
-        next.deployments[index].target.path = PathSafety.sanitizeName(deployment.target.path)
-      }
-    }
-    return next
-  }
-
-  private static func isCodexSkill(_ deployment: LedgerDeployment, root: String) -> Bool {
-    deployment.route == "agents/skill@1" && deployment.target.kind == .registered
-      && deployment.target.root == root && deployment.recipients == [.codex]
-  }
-
-  package static func preserveUnselectedLegacyCodexSkills(
-    in next: inout ResolvedLedger, previous: ResolvedLedger, scope: InstallScope,
-    roots: [String: URL], selecting: (String, ResolvedLedger) throws -> Bool
-  ) throws {
-    guard scope == .user else { return }
-    var historical: [String: Set<LedgerLocation>] = [:]
-    for deployment in previous.deployments where isCodexSkill(deployment, root: "skills-codex") {
-      guard try !deployment.owners.contains(where: { try selecting($0, previous) }) else {
-        continue
-      }
-      for owner in deployment.owners {
-        let key = try LedgerImpact.identity(
-          previous.components[owner]!, ledger: previous, roots: roots)
-        historical[key, default: []].insert(deployment.target)
-      }
-    }
-    guard !historical.isEmpty else { return }
-    let root = AgentRegistry.skillRootKey(for: .codex, scope: scope)
-    for index in next.deployments.indices {
-      let deployment = next.deployments[index]
-      guard isCodexSkill(deployment, root: root),
-        try !deployment.owners.contains(where: { try selecting($0, next) })
-      else { continue }
-      let targets = try deployment.owners.reduce(into: Set<LedgerLocation>()) { targets, owner in
-        let key = try LedgerImpact.identity(next.components[owner]!, ledger: next, roots: roots)
-        targets.formUnion(historical[key] ?? [])
-      }
-      guard targets.count <= 1 else {
-        throw CoreError.invalidState("ambiguous historical target for an unselected Codex skill")
-      }
-      if let target = targets.first { next.deployments[index].target = target }
-    }
-  }
-
   package static func validateCopiedSkill(_ tree: URL) throws {
     guard let real = PathSafety.realPath(tree.path),
       let children = FileManager.default.enumerator(
