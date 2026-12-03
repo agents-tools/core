@@ -1077,11 +1077,11 @@ final class TransactionLockContext {
     let project = try existingProjectRoot?.openValidated()
     guard let directory = scopeDirectory else { return }
     let object = try directory.objectIdentity
-    let current: FileObjectIdentity?
+    let current: FileObjectIdentity
     if let project,
       project.url.path.utf8.elementsEqual(directory.url.deletingLastPathComponent().path.utf8)
     {
-      current = try project.info(directory.url.lastPathComponent).map(FileObjectIdentity.init)
+      current = try project.child(directory.url.lastPathComponent).objectIdentity
     } else {
       current = try DirectoryHandle(at: directory.url).objectIdentity
     }

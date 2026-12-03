@@ -360,21 +360,19 @@ public struct WatchOperations: Sendable {
             ($0.name, $0.artifact.digest)
           }))
     }
-    let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(
-      "agents-watch-preview-" + UUID().uuidString)
-    try FileSystem.createDirectory(at: temporary, durable: false)
-    defer { try? FileManager.default.removeItem(at: temporary) }
-    var source = source
-    if source.kind == .local {
-      source.location = source.localURL(environment: store.environment).path
+    return try FileSystem.withDisposableWorkspace(prefix: "agents-watch-preview-") { temporary in
+      var source = source
+      if source.kind == .local {
+        source.location = source.localURL(environment: store.environment).path
+      }
+      var environment = store.environment
+      environment.projectDirectory = temporary
+      return .revision(
+        try SourceCache(
+          store: StateStore(scope: .project, environment: environment),
+          sourcePolicy: sourcePolicy(store)
+        ).watchRevision(source))
     }
-    var environment = store.environment
-    environment.projectDirectory = temporary
-    return .revision(
-      try SourceCache(
-        store: StateStore(scope: .project, environment: environment),
-        sourcePolicy: sourcePolicy(store)
-      ).watchRevision(source))
   }
 
   private struct AddPlan {
@@ -494,31 +492,30 @@ public struct WatchOperations: Sendable {
     guard expected == nil || expected == current else {
       throw CoreError.invalidState("watch content changed; refresh before acknowledging")
     }
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(
-      "agents-watch-" + UUID().uuidString)
-    try FileSystem.createDirectory(at: root, durable: false)
-    defer { try? FileManager.default.removeItem(at: root) }
     // Each nested cache transaction names its checkpoints within its artifact and role, so
     // they stay distinct from one another and from the watch commit.
     func artifactCache(_ scope: String) -> SourceCache {
       SourceCache(store: store) { try checkpoint("watch.artifact." + scope + "." + $0) }
     }
-    for (index, artifact) in artifacts.enumerated() {
-      let directory = root.appendingPathComponent(artifact.name)
-      try FileSystem.createDirectory(at: directory, durable: false)
-      for (path, data) in artifact.files {
-        let destination = try PathSafety.resolvedChild(base: directory, subpath: path)
-        try FileSystem.createDirectory(at: destination.deletingLastPathComponent(), durable: false)
-        try FileSystem.write(data, to: destination, durable: false)
+    try FileSystem.withDisposableWorkspace(prefix: "agents-watch-") { root in
+      for (index, artifact) in artifacts.enumerated() {
+        let directory = root.appendingPathComponent(artifact.name)
+        try FileSystem.createDirectory(at: directory, durable: false)
+        for (path, data) in artifact.files {
+          let destination = try PathSafety.resolvedChild(base: directory, subpath: path)
+          try FileSystem.createDirectory(
+            at: destination.deletingLastPathComponent(), durable: false)
+          try FileSystem.write(data, to: destination, durable: false)
+        }
+        for (payload, (digest, data)) in artifact.payloads.sorted(by: { $0.key < $1.key })
+          .enumerated()
+        {
+          _ = try artifactCache("\(index).payload.\(payload)").storeArtifact(data, digest: digest)
+        }
+        _ = try artifactCache("\(index).content").materializeArtifact(
+          directory, digest: artifact.artifact.digest,
+          hash: "sha256:" + FileHash.folderHash(directory))
       }
-      for (payload, (digest, data)) in artifact.payloads.sorted(by: { $0.key < $1.key })
-        .enumerated()
-      {
-        _ = try artifactCache("\(index).payload.\(payload)").storeArtifact(data, digest: digest)
-      }
-      _ = try artifactCache("\(index).content").materializeArtifact(
-        directory, digest: artifact.artifact.digest,
-        hash: "sha256:" + FileHash.folderHash(directory))
     }
     return .artifacts(
       Dictionary(uniqueKeysWithValues: artifacts.map { ($0.name, $0.artifact.digest) }))

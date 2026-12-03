@@ -1,7 +1,7 @@
 import Foundation
 
-/// Exact packs borrowed by one synchronous operation and retained independently of the shared
-/// cache. The update owns this workspace through apply, including a reviewed pause.
+/// Exact packs, archives and exports borrowed by one synchronous operation. Captures for
+/// individual admissions share this workspace through apply, including a reviewed pause.
 package final class GitAcquisitionCaptures {
   struct ExportKey: Hashable {
     let origin: Data
@@ -21,12 +21,14 @@ package final class GitAcquisitionCaptures {
     var packs = Set<String>()
     var archives: [String: String] = [:]
     var exports: [ExportKey: [Export]] = [:]
+    var closed = false
 
     deinit {
       if let directory { try? PrivateSourceRecovery.removeWorkspace(directory) }
     }
 
     func workspace() throws -> DirectoryHandle {
+      guard !closed else { throw CoreError.invalidState("acquisition captures are closed") }
       if let directory { return directory }
       let directory = try PrivateSourceRecovery.makeWorkspace(
         prefix: "agents-acquisition-captures-")
@@ -41,6 +43,26 @@ package final class GitAcquisitionCaptures {
   package convenience init() { self.init(ExactContent()) }
 
   private init(_ exact: ExactContent) { self.exact = exact }
+
+  package static func withCaptures<Result>(_ body: (GitAcquisitionCaptures) throws -> Result)
+    throws -> Result
+  {
+    let captures = GitAcquisitionCaptures()
+    let result = try body(captures)
+    try captures.cleanup()
+    return result
+  }
+
+  package func cleanup() throws {
+    guard !exact.closed else { return }
+    if let directory = exact.directory { try PrivateSourceRecovery.removeWorkspace(directory) }
+    exact.directory = nil
+    exact.closed = true
+    exact.packs.removeAll()
+    exact.archives.removeAll()
+    exact.exports.removeAll()
+    archiveSelections.removeAll()
+  }
 
   package func freshAdmission() -> GitAcquisitionCaptures {
     GitAcquisitionCaptures(exact)

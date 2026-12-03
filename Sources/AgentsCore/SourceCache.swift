@@ -633,8 +633,9 @@ package struct SourceCache {
     _ source: SourceDeclaration, cacheSource: Bool, _ body: (SourceRevision, URL) throws -> T
   ) throws -> T {
     if !cacheSource {
-      let root = FileManager.default.temporaryDirectory.appendingPathComponent(
-        "agents-discovery-" + UUID().uuidString)
+      let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+        .appendingPathComponent(
+          "agents-discovery-" + UUID().uuidString)
       try FileSystem.createDirectory(at: root, durable: false)
       defer { try? FileManager.default.removeItem(at: root) }
       if case .revision(let object) = source.requirement, Self.isObjectID(object),

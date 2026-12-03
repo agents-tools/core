@@ -29,9 +29,10 @@ struct PrivateSourceRecovery {
     environment.homeDirectory.appendingPathComponent(".agents-source-recovery", isDirectory: true)
   }
 
-  static func makeWorkspace(prefix: String) throws -> DirectoryHandle {
-    let parent = try DirectoryHandle(
-      at: FileManager.default.temporaryDirectory.resolvingSymlinksInPath())
+  static func makeWorkspace(
+    prefix: String, temporaryBase: URL = FileManager.default.temporaryDirectory
+  ) throws -> DirectoryHandle {
+    let parent = try DirectoryHandle(at: temporaryBase.resolvingSymlinksInPath())
     return try parent.createPrivateDirectory(prefix + UUID().uuidString, durable: false)
   }
 

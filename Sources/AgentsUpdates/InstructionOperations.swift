@@ -23,10 +23,18 @@ extension InstructionOperations {
   public static func add(
     _ options: InstructionAddOptions, beforeApply: ((InstructionUpdateReport) throws -> Void)? = nil
   ) throws -> InstructionAddOutcome {
+    try GitAcquisitionCaptures.withCaptures {
+      try add(options, beforeApply: beforeApply, acquisitions: $0)
+    }
+  }
+
+  private static func add(
+    _ options: InstructionAddOptions, beforeApply: ((InstructionUpdateReport) throws -> Void)?,
+    acquisitions: GitAcquisitionCaptures
+  ) throws -> InstructionAddOutcome {
     let store = StateStore(scope: options.scope, environment: options.environment)
     let organization = try OrganizationPolicySnapshot(store: store)
     try organization.admit()
-    let acquisitions = GitAcquisitionCaptures()
     let (digest, initial, available, id, alias) = try store.withReadLock {
       let declaration = try store.readDeclaration()
       let digest = try store.declarationDocument(prepared: nil)?.digest ?? "absent"

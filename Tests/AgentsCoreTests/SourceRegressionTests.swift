@@ -7,6 +7,53 @@ import Testing
 
 @Suite("Source regressions", .functionalFileSystem)
 struct SourceRegressionTests {
+  enum CaptureExit: CaseIterable { case success, cleanupFailure, primaryFailure }
+
+  @Test(arguments: CaptureExit.allCases)
+  func operationOwnedCaptureCleanupIsObservable(_ exit: CaptureExit) throws {
+    let root = try temporaryDirectory()
+    defer { removeTemporaryDirectory(root) }
+    let displaced = root.appendingPathComponent("displaced-captures")
+    let primary = CoreError.invalidState("operation failed before cleanup")
+    var cleanupError: CoreError?
+    var workspace: URL?
+    func operation() throws {
+      try GitAcquisitionCaptures.withCaptures { captures in
+        let admission = captures.freshAdmission()
+        let tree = root.appendingPathComponent("tree")
+        try FileManager.default.createDirectory(at: tree, withIntermediateDirectories: false)
+        let bytes = Data("exported source".utf8)
+        try bytes.write(to: tree.appendingPathComponent("content"))
+        let key = GitAcquisitionCaptures.ExportKey(
+          origin: Data("fixture".utf8), kind: .local,
+          revision: String(repeating: "a", count: 40), requiresRecordedTransport: false)
+        try admission.retainExport(tree, for: key, selections: [], coverage: .init())
+        let exported = try #require(captures.exports(for: key).first?.tree)
+        #expect(try Data(contentsOf: exported.appendingPathComponent("content")) == bytes)
+        let directory = exported.deletingLastPathComponent()
+        workspace = directory
+        if exit != .success {
+          try FileManager.default.moveItem(at: directory, to: displaced)
+          cleanupError = .invalidState(
+            "disposable workspace identity changed: " + directory.lastPathComponent)
+        }
+        if exit == .primaryFailure { throw primary }
+      }
+    }
+
+    switch exit {
+    case .success: try operation()
+    case .cleanupFailure:
+      #expect { try operation() } throws: { error in
+        guard let cleanupError else { return false }
+        return (error as? CoreError) == cleanupError
+      }
+    case .primaryFailure:
+      #expect(throws: primary) { try operation() }
+    }
+    #expect(!FileManager.default.fileExists(atPath: try #require(workspace).path))
+  }
+
   @Test func localSnapshotsPreserveAliasedTreesMetadataAndMemoizedIdentity() throws {
     let root = try temporaryDirectory()
     defer { removeTemporaryDirectory(root) }

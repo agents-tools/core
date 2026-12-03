@@ -40,9 +40,9 @@ extension MarketplaceOperations {
     let preparation = try MarketplacePreparation(
       request, store: store, usingPendingResolution: true, hostedAccess: hostedAccess)
     let report = try preparation.withUpdateRequest(store: store, replace: false) { update in
-      try UpdateOperations.marketplaceLockPlan(
+      try UpdateOperations.withMarketplaceLockPlan(
         update, store: store, organizationPolicy: preparation.organizationPolicy
-      ).report
+      ) { $0.report }
     }
     return MarketplaceLockPreview(
       resolution: preparation.resolution, report: report, request: request,
@@ -81,12 +81,14 @@ extension MarketplaceOperations {
       throw CoreError.invalidState("marketplace catalog changed; refresh the preview")
     }
     return try preparation.withUpdateRequest(store: store, replace: false) { update in
-      let plan = try UpdateOperations.marketplaceLockPlan(
-        update, store: store, organizationPolicy: preparation.organizationPolicy)
-      guard preview.report.displayedFingerprint == plan.report.displayedFingerprint else {
-        throw CoreError.invalidState("marketplace lock candidate changed; refresh the preview")
+      try UpdateOperations.withMarketplaceLockPlan(
+        update, store: store, organizationPolicy: preparation.organizationPolicy
+      ) { plan in
+        guard preview.report.displayedFingerprint == plan.report.displayedFingerprint else {
+          throw CoreError.invalidState("marketplace lock candidate changed; refresh the preview")
+        }
+        return try body(plan)
       }
-      return try body(plan)
     }
   }
 

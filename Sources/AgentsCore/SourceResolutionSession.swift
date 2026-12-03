@@ -81,19 +81,15 @@ package final class SourceResolutionSession {
       store: store, mode: .temporary, sourcePolicy: sourcePolicy,
       requireRecordedTransport: requireRecordedTransport, stagedLocalSources: stagedLocalSources,
       acquisitions: acquisitions)
-    do {
-      let result = try body(session)
-      try Task.checkCancellation()
-      try session.close()
-      return result
-    } catch {
-      try session.close()
-      throw error
-    }
+    let result = try body(session)
+    try Task.checkCancellation()
+    try session.close()
+    return result
   }
 
   package func close() throws {
     guard !closed else { return }
+    if !capturesExactExports { try acquisitions.cleanup() }
     try PrivateSourceRecovery.removeWorkspace(workspaceDirectory)
     closed = true
     exact.removeAll()
@@ -183,15 +179,22 @@ package final class SourceResolutionSession {
         try spending(1)
         let base = String(expression.prefix { $0 != "^" && $0 != "~" })
         let suffix = expression.dropFirst(base.count)
-        let frozenRevision = GitAcquisition.reference(base, in: catalog)?.1
-        if let frozenRevision, suffix.isEmpty {
+        if SourceCache.isObjectID(expression) {
+          catalog.references[expression] = try commit(expression, source: source)
+          continue
+        }
+        // A missing name belongs to this frozen advertisement, even if the producer adds it.
+        guard
+          let frozenRevision = GitAcquisition.reference(base, in: catalog)?.1
+            ?? catalog.references.values.first(where: { $0 == base })
+        else { continue }
+        if suffix.isEmpty {
           catalog.references[expression] = frozenRevision
           continue
         }
-        let object = (frozenRevision ?? base) + suffix
         do {
           catalog.references[expression] = try backend.resolveCommit(
-            object, of: fixtureSource, offline: false)
+            frozenRevision + suffix, of: fixtureSource, offline: false)
         } catch CoreError.notFound {
           continue
         }

@@ -32,14 +32,15 @@ public enum UpdateOperations {
   ) throws -> CombinedUpdateReport {
     let store = StateStore(scope: scope, environment: environment)
     let organization = try OrganizationPolicySnapshot(store: store)
-    let acquisitions = GitAcquisitionCaptures()
-    return try withReadPlan(store: store) { admitted, installations in
-      try UpdatePlan.withPlan(
-        request: UpdateRequest(kinds: [.instructions]), store: store, admitted: admitted,
-        installations: installations, checkpoint: { _ in }, provider: RequiredBindingProvider(),
-        organizationPolicy: organization, acquisitions: acquisitions,
-        instructionPreview: { $0 },
-        { _ in throw CoreError.invalidState("instruction output preview requires compilation") })
+    return try GitAcquisitionCaptures.withCaptures { acquisitions in
+      try withReadPlan(store: store) { admitted, installations in
+        try UpdatePlan.withPlan(
+          request: UpdateRequest(kinds: [.instructions]), store: store, admitted: admitted,
+          installations: installations, checkpoint: { _ in }, provider: RequiredBindingProvider(),
+          organizationPolicy: organization, acquisitions: acquisitions,
+          instructionPreview: { $0 },
+          { _ in throw CoreError.invalidState("instruction output preview requires compilation") })
+      }
     }
   }
 
@@ -65,7 +66,7 @@ public enum UpdateOperations {
     _ request: UpdateRequest, scope: InstallScope, environment: RuntimeEnvironment,
     checkpoint: @escaping (String) throws -> Void = { _ in },
     organizationPolicy: OrganizationPolicySnapshot? = nil,
-    acquisitions: GitAcquisitionCaptures = .init(),
+    acquisitions: GitAcquisitionCaptures? = nil,
     _ body: (UpdatePlan, Set<NativeTargetRoute>, [String: SkillInstallationTarget]) throws -> Result
   ) throws -> Result {
     let store = StateStore(scope: scope, environment: environment)
@@ -74,25 +75,33 @@ public enum UpdateOperations {
       try organizationPolicy
       ?? OrganizationPolicySnapshot(
         store: store, offline: request.restoresOffline)
-    return try withReadPlan(store: store) { admitted, installations in
+    let captures = acquisitions ?? GitAcquisitionCaptures()
+    let result = try withReadPlan(store: store) { admitted, installations in
       try UpdatePlan.withPlan(
         request: request, store: store, admitted: admitted, installations: installations,
         checkpoint: checkpoint, provider: RequiredBindingProvider(),
-        organizationPolicy: organization, acquisitions: acquisitions
+        organizationPolicy: organization, acquisitions: captures
       ) { try body($0, admitted, installations) }
     }
+    if acquisitions == nil { try captures.cleanup() }
+    return result
   }
 
-  static func marketplaceLockPlan(
-    _ request: UpdateRequest, store: StateStore, organizationPolicy: OrganizationPolicySnapshot
-  ) throws -> MarketplaceLockPlan {
-    let acquisitions = GitAcquisitionCaptures()
-    return try withReadPlan(store: store) { admitted, installations in
-      try UpdatePlan.withPlan(
-        request: request, store: store, admitted: admitted, installations: installations,
-        checkpoint: { _ in }, provider: RequiredBindingProvider(),
-        organizationPolicy: organizationPolicy, acquisitions: acquisitions, marketplaceLock: { $0 }
-      ) { _ in throw CoreError.invalidState("a lock-only write requires a marketplace resolution") }
+  static func withMarketplaceLockPlan<Result>(
+    _ request: UpdateRequest, store: StateStore, organizationPolicy: OrganizationPolicySnapshot,
+    _ body: (MarketplaceLockPlan) throws -> Result
+  ) throws -> Result {
+    try GitAcquisitionCaptures.withCaptures { acquisitions in
+      let plan = try withReadPlan(store: store) { admitted, installations in
+        try UpdatePlan.withPlan(
+          request: request, store: store, admitted: admitted, installations: installations,
+          checkpoint: { _ in }, provider: RequiredBindingProvider(),
+          organizationPolicy: organizationPolicy, acquisitions: acquisitions,
+          marketplaceLock: { $0 }
+        ) { _ in throw CoreError.invalidState("a lock-only write requires a marketplace resolution")
+        }
+      }
+      return try body(plan)
     }
   }
 
@@ -186,7 +195,7 @@ public enum UpdateOperations {
     while true {
       do {
         try validatePreflight()
-        return try store.withLock(
+        let result = try store.withLock(
           checkpoint: checkpoint, outcome: outcome, footprint: admitted,
           installations: Array(installations.values), existingRoot: existingRoot,
           beforeScopeLock: validatePreflight
@@ -213,6 +222,8 @@ public enum UpdateOperations {
             return result
           }
         }
+        try acquisitions.cleanup()
+        return result
       } catch let required as RequiredRoutes where !delivered {
         admitted.formUnion(required.routes)
         installations.merge(required.installations, uniquingKeysWith: { _, next in next })

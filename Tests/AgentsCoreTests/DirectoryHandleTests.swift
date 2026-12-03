@@ -7,6 +7,41 @@ import Testing
 
 @Suite("Portable filesystem contracts")
 struct DirectoryHandleTests {
+  @Test func disposableWorkspaceResolvesOnlyItsTrustedTemporaryBase() throws {
+    let root = try temporaryDirectory()
+    defer { removeTemporaryDirectory(root) }
+    let base = root.appendingPathComponent("temporary")
+    let alias = root.appendingPathComponent("temporary-alias")
+    let outside = root.appendingPathComponent("outside")
+    for directory in [base, outside] {
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    }
+    try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: base)
+
+    let workspace = try FileSystem.withDisposableWorkspace(
+      prefix: "agents-watch-preview-", temporaryBase: alias
+    ) { workspace in
+      #expect(workspace.deletingLastPathComponent().path == base.resolvingSymlinksInPath().path)
+      let content = workspace.appendingPathComponent("subdir/content")
+      try FileSystem.createDirectory(at: content.deletingLastPathComponent(), durable: false)
+      let bytes = Data("preview".utf8)
+      try FileSystem.write(bytes, to: content, durable: false)
+      #expect(try Data(contentsOf: content) == bytes)
+
+      let childAlias = workspace.appendingPathComponent("child-alias")
+      try FileManager.default.createSymbolicLink(at: childAlias, withDestinationURL: outside)
+      #expect(throws: CoreError.self) {
+        try FileSystem.createDirectory(at: childAlias.appendingPathComponent("new"), durable: false)
+      }
+      #expect(throws: CoreError.self) {
+        try FileSystem.write(bytes, to: childAlias.appendingPathComponent("new"), durable: false)
+      }
+      #expect(try FileManager.default.contentsOfDirectory(atPath: outside.path).isEmpty)
+      return workspace
+    }
+    #expect(!FileManager.default.fileExists(atPath: workspace.path))
+  }
+
   @Test func linkEvidenceHashesRawDestinationBytes() throws {
     let root = try temporaryDirectory()
     defer { removeTemporaryDirectory(root) }

@@ -91,7 +91,7 @@ struct MarketplaceLockPlan: PreparedEvidence {
   ) throws -> MarketplaceLockReport {
     let validateBeforeLock = { try validate() }
     do {
-      return try store.withLock(
+      let result = try store.withLock(
         checkpoint: checkpoint, outcome: outcome, existingRoot: existingRoot,
         beforeScopeLock: validateBeforeLock
       ) {
@@ -128,6 +128,8 @@ struct MarketplaceLockPlan: PreparedEvidence {
         organizationPolicy.rememberVerifiedPolicies()
         return report
       }
+      try acquisitions.cleanup()
+      return result
     } catch {
       throw UpdateApplyError(outcome: outcome, underlyingError: error)
     }

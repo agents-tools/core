@@ -9,6 +9,32 @@ import Testing
 
 @Suite("State transactions")
 struct StateTransactionTests {
+  @Test(.enabled(if: geteuid() != 0))
+  func anchoredJournalPersistenceRechecksScopeReadPermission() throws {
+    let root = try temporaryDirectory()
+    defer { removeTemporaryDirectory(root) }
+    let store = StateStore(scope: .project, environment: RuntimeEnvironment(projectDirectory: root))
+    let anchor = try store.captureExistingProjectRoot()
+    try store.withLock(existingRoot: anchor) {
+      let context = try #require(TransactionLockContext.current(store))
+      let directory = try #require(try context.durablyAdmittedScope())
+      let journal = try TransactionJournal(
+        id: UUID(), scope: directory.identity, roots: [:], entries: [], containers: [])
+      let session = TransactionSession(journal: journal, directory: directory, parents: []) { _ in
+        Issue.record("a journal write began without scope read permission")
+      }
+
+      try #require(chmod(directory.url.path, 0o300) == 0)
+      defer { #expect(chmod(directory.url.path, 0o700) == 0) }
+      try #require(platform_access(directory.descriptor, ".", W_OK | X_OK) == 0)
+      #expect(throws: FileSystem.permissionDenied(at: directory.url)) {
+        try session.persist(.created)
+      }
+      #expect(try directory.info(TransactionJournal.fileName) == nil)
+      #expect(try directory.info(TransactionJournal.incompleteFileName) == nil)
+    }
+  }
+
   @Test(.functionalFileSystem) func recoveringACacheJournalDoesNotCommitTheCombinedOutcome() throws
   {
     let fixture = try TransactionFixture()

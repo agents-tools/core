@@ -12,6 +12,15 @@ extension SkillOperations {
   package static func add(_ supplied: AddOptions, checkpoint: @escaping (String) throws -> Void)
     throws -> AddOutcome
   {
+    try GitAcquisitionCaptures.withCaptures {
+      try add(supplied, checkpoint: checkpoint, acquisitions: $0)
+    }
+  }
+
+  private static func add(
+    _ supplied: AddOptions, checkpoint: @escaping (String) throws -> Void,
+    acquisitions: GitAcquisitionCaptures
+  ) throws -> AddOutcome {
     var options = supplied
     let argument = try SourceArgument(options.source)
     if let name = argument.name {
@@ -22,7 +31,6 @@ extension SkillOperations {
     }
     let store = StateStore(scope: options.scope, environment: options.environment)
     let organization = try OrganizationPolicySnapshot(store: store)
-    let acquisitions = GitAcquisitionCaptures()
     let (declaration, digest, ledger, source, id, available) = try store.withReadLock {
       let declaration = try store.readDeclaration()
       let digest = try store.declarationDocument(prepared: nil)?.digest ?? "absent"

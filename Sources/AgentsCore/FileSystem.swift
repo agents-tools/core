@@ -85,21 +85,23 @@ package enum FileSystem {
   }
 
   package static func createDirectory(at url: URL, durable: Bool = true) throws {
-    // Foundation callers permit existing aliases; descriptor operations still
-    // pin the resolved ancestry and create each missing component with 0700.
+    // Persistent callers permit existing aliases. Disposable callers pass a path under
+    // a resolved workspace so components below it are opened without following links.
     let path = durable ? url.resolvingSymlinksInPath() : url
     _ = try DirectoryHandle(at: path, create: true, durable: durable)
   }
 
   package static func withDisposableWorkspace<T>(
-    prefix: String, _ body: (URL) throws -> T
+    prefix: String, temporaryBase: URL = FileManager.default.temporaryDirectory,
+    _ body: (URL) throws -> T
   ) throws -> T {
-    let directory = try PrivateSourceRecovery.makeWorkspace(prefix: prefix)
+    let directory = try PrivateSourceRecovery.makeWorkspace(
+      prefix: prefix, temporaryBase: temporaryBase)
     let result: T
     do {
       result = try body(directory.url)
     } catch {
-      try PrivateSourceRecovery.removeWorkspace(directory)
+      try? PrivateSourceRecovery.removeWorkspace(directory)
       throw error
     }
     try PrivateSourceRecovery.removeWorkspace(directory)
