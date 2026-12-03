@@ -639,7 +639,6 @@ struct PackageLifecycleTests {
       let watchdog = Task(priority: .high) {
         try? await Task.sleep(for: .seconds(30))
         guard !Task.isCancelled else { return }
-        operation.cancel()
         if let pending = settled.withLock({ value in
           let current = value
           value = nil
@@ -648,6 +647,7 @@ struct PackageLifecycleTests {
           pending.resume(
             throwing: CoreError.invalidState("Lifecycle command cancellation exceeded 30s watchdog")
           )
+          operation.cancel()
         }
       }
       Task(priority: .high) {

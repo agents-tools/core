@@ -63,7 +63,6 @@ private final class MCPAcceptanceBundle: NSObject {}
         let watchdog = Task(priority: .high) {
           try? await Task.sleep(for: .seconds(30))
           guard !Task.isCancelled else { return }
-          runner.cancel()
           if let pending = settled.withLock({ value in
             let current = value
             value = nil
@@ -71,6 +70,7 @@ private final class MCPAcceptanceBundle: NSObject {}
           }) {
             pending.resume(
               throwing: CoreError.invalidState("MCP blocked-write cleanup exceeded 30s watchdog"))
+            runner.cancel()
           }
         }
         Task(priority: .high) {
