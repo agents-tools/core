@@ -84,18 +84,35 @@ package enum FileSystem {
     }
   }
 
-  package static func createDirectory(at url: URL) throws {
+  package static func createDirectory(at url: URL, durable: Bool = true) throws {
     // Foundation callers permit existing aliases; descriptor operations still
     // pin the resolved ancestry and create each missing component with 0700.
-    _ = try DirectoryHandle(at: url.resolvingSymlinksInPath(), create: true)
+    let path = durable ? url.resolvingSymlinksInPath() : url
+    _ = try DirectoryHandle(at: path, create: true, durable: durable)
+  }
+
+  package static func withDisposableWorkspace<T>(
+    prefix: String, _ body: (URL) throws -> T
+  ) throws -> T {
+    let directory = try PrivateSourceRecovery.makeWorkspace(prefix: prefix)
+    let result: T
+    do {
+      result = try body(directory.url)
+    } catch {
+      try PrivateSourceRecovery.removeWorkspace(directory)
+      throw error
+    }
+    try PrivateSourceRecovery.removeWorkspace(directory)
+    return result
   }
 
   package static func requireWritableFile(at url: URL) throws {
     try requireAccess(R_OK | W_OK, at: url)
   }
 
-  package static func write(_ data: Data, to url: URL) throws {
-    let parent = try DirectoryHandle(at: url.deletingLastPathComponent().resolvingSymlinksInPath())
-    try parent.write(url.lastPathComponent, data: data)
+  package static func write(_ data: Data, to url: URL, durable: Bool = true) throws {
+    let directory = url.deletingLastPathComponent()
+    let parent = try DirectoryHandle(at: durable ? directory.resolvingSymlinksInPath() : directory)
+    try parent.write(url.lastPathComponent, data: data, durable: durable)
   }
 }

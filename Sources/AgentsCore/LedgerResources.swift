@@ -288,19 +288,19 @@ package enum LedgerResources {
         ? destination
         : try PathSafety.resolvedChild(base: destination, subpath: entry.path)
       switch entry.kind {
-      case .directory: try FileSystem.createDirectory(at: file)
+      case .directory: try FileSystem.createDirectory(at: file, durable: false)
       case .file:
         guard let id = entry.object, let bytes = objects[id],
           "sha256:" + FileHash.sha256Hex(data: bytes) == id
         else {
           throw CoreError.invalidState("missing or corrupt content object")
         }
-        try FileSystem.createDirectory(at: file.deletingLastPathComponent())
-        try FileSystem.write(bytes, to: file)
+        try FileSystem.createDirectory(at: file.deletingLastPathComponent(), durable: false)
+        try FileSystem.write(bytes, to: file, durable: false)
         try FileManager.default.setAttributes(
           [.posixPermissions: entry.executable ? 0o755 : 0o644], ofItemAtPath: file.path)
       case .symlink:
-        try FileSystem.createDirectory(at: file.deletingLastPathComponent())
+        try FileSystem.createDirectory(at: file.deletingLastPathComponent(), durable: false)
         guard let link = entry.link else { throw CoreError.invalidState("missing link") }
         try FileManager.default.createSymbolicLink(atPath: file.path, withDestinationPath: link)
       }

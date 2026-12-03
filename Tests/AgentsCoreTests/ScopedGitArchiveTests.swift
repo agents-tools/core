@@ -44,6 +44,44 @@ struct ScopedGitArchiveTests {
   }
 
   @Test(.functionalFileSystem)
+  func borrowedPinExpandsOrdinarySiblingsAndKeepsOrderedFailures() throws {
+    let fixture = try Repository()
+    let paths = ["one", "two", "three"]
+    for path in paths { try fixture.write(path, "siblings/" + path) }
+    try fixture.commit()
+    let revision = try fixture.git(["rev-parse", "HEAD"])
+    let identity = try fixture.source.identity(environment: fixture.store.environment)
+    func pin(_ paths: [String]) -> LedgerGitPin {
+      LedgerGitPin(
+        key: .init(source: identity, revision: revision), source: fixture.source,
+        resources: Dictionary(
+          uniqueKeysWithValues: paths.map { path in
+            (
+              path,
+              .init(
+                kind: .git, source: identity, path: "siblings/" + path, hash: "",
+                entries: [.init(path: ".", kind: .file, executable: false)])
+            )
+          }))
+    }
+    try SourceResolutionSession.withTemporaryRead(store: fixture.store) { session in
+      let view = try session.snapshot(fixture.source, at: .init(revision: revision), offline: true)
+      _ = try view.resource("siblings/one")
+      let root = try #require(try session.borrowedGitTree(pin(paths)))
+      for path in paths {
+        #expect(
+          try String(contentsOf: root.appendingPathComponent("siblings/" + path), encoding: .utf8)
+            == path)
+      }
+      #expect {
+        _ = try session.borrowedGitTree(pin(["four-missing", "zero-missing"] + paths))
+      } throws: { error in
+        String(describing: error).contains("siblings/four-missing")
+      }
+    }
+  }
+
+  @Test(.functionalFileSystem)
   func archiveSubstitutionsUseFullOrderAndIgnoreTagAndProducerConfiguration() throws {
     let fixture = try Repository()
     try fixture.write("*.txt export-subst\nignored export-ignore\n", ".gitattributes")
@@ -163,12 +201,26 @@ struct ScopedGitArchiveTests {
     let tree = try directory.makeDirectory("origin")
     try tree.write("executable", data: Data("contents".utf8), mode: 0o755)
     let flushes = Mutex(0)
+    var scratch: URL?
     try DirectoryHandle.$synchronizationObserver.withValue(
       .init(didSynchronize: { flushes.withLock { $0 += 1 } })
     ) {
       try directory.copy("copy", from: directory, named: "origin", durable: false)
+      try FileSystem.withDisposableWorkspace(prefix: "agents-test-disposable-") { workspace in
+        scratch = workspace
+        let parent = try DirectoryHandle(at: workspace)
+        let child = try parent.createPrivateDirectory("nested", durable: false)
+        try child.createPrivateFile("exact", durable: false).write(Data("bytes".utf8))
+        #expect(try child.read("exact") == Data("bytes".utf8))
+        let path = workspace.appendingPathComponent("file-snapshot")
+        try FileSystem.createDirectory(at: path, durable: false)
+        try FileSystem.write(
+          Data("snapshot".utf8), to: path.appendingPathComponent("file"),
+          durable: false)
+      }
     }
     #expect(flushes.withLock { $0 } == 0)
+    #expect(!FileManager.default.fileExists(atPath: try #require(scratch).path))
     #expect(try directory.child("copy").read("executable") == Data("contents".utf8))
     #expect((try directory.child("copy").info("executable")?.st_mode ?? 0) & 0o777 == 0o755)
   }

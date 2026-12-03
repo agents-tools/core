@@ -173,6 +173,15 @@ struct TransactionPaths {
     checkpoint: (DirectoryHandle.AncestryStep) throws -> Void = { _ in }
   ) throws -> DirectoryHandle {
     let url = try rootURL(key)
+    if key == "state",
+      let held = try TransactionLockContext.current(store)?.durablyAdmittedScope()
+    {
+      if create {
+        try FileSystem.requireAccess(
+          R_OK | W_OK | X_OK, at: url, parent: held.descriptor, name: ".")
+      }
+      return held
+    }
     if let context = TransactionLockContext.current(store), let root = context.projectRootDirectory,
       let observation = context.existingProjectRoot,
       let anchored = try observation.descendant(
@@ -382,16 +391,10 @@ struct TransactionPaths {
     }
     let ancestry = components.descendants.dropLast()
     for (index, name) in ancestry.enumerated() {
-      if create {
-        let depth = ancestry.count - 1 - index
-        let created = try directory.info(name) == nil
-        if created {
-          try directory.makeDirectory(name) { try checkpoint(.created(depth: depth)) }
-        }
-        try directory.sync()
-        if created { try checkpoint(.synced(depth: depth)) }
-      }
-      directory = try directory.child(name)
+      directory =
+        try create
+        ? directory.admitChild(name, depth: ancestry.count - index - 1, checkpoint: checkpoint)
+        : directory.child(name)
     }
     return directory
   }

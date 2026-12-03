@@ -32,7 +32,12 @@ struct PrivateSourceRecovery {
   static func makeWorkspace(prefix: String) throws -> DirectoryHandle {
     let parent = try DirectoryHandle(
       at: FileManager.default.temporaryDirectory.resolvingSymlinksInPath())
-    return try parent.createPrivateDirectory(prefix + UUID().uuidString)
+    return try parent.createPrivateDirectory(prefix + UUID().uuidString, durable: false)
+  }
+
+  static func removeWorkspace(_ directory: DirectoryHandle) throws {
+    let parent = try DirectoryHandle(at: directory.url.deletingLastPathComponent())
+    try parent.removeDisposable(directory.url.lastPathComponent, identity: directory.objectIdentity)
   }
 
   func requirePublicationAccess() throws {

@@ -22,6 +22,7 @@ extension SkillOperations {
     }
     let store = StateStore(scope: options.scope, environment: options.environment)
     let organization = try OrganizationPolicySnapshot(store: store)
+    let acquisitions = GitAcquisitionCaptures()
     let (declaration, digest, ledger, source, id, available) = try store.withReadLock {
       let declaration = try store.readDeclaration()
       let digest = try store.declarationDocument(prepared: nil)?.digest ?? "absent"
@@ -33,7 +34,8 @@ extension SkillOperations {
           selection.applied(to: selection.source), reference: options.alias ?? "skill source",
           in: store)
       }
-      let (source, id, available) = try SkillOperations.inspect(options, declaration: declaration)
+      let (source, id, available) = try SkillOperations.inspect(
+        options, declaration: declaration, acquisitions: acquisitions.freshAdmission())
       try organization.validate()
       return (declaration, digest, try store.readLedger(), source, id, available)
     }
@@ -122,7 +124,8 @@ extension SkillOperations {
       request.automaticSkill = (id, available[0].name)
     }
     return try UpdateOperations.withDomainUpdate(
-      request, scope: options.scope, environment: options.environment, checkpoint: checkpoint
+      request, scope: options.scope, environment: options.environment, checkpoint: checkpoint,
+      acquisitions: acquisitions
     ) { prepared in
       let result = try prepared.apply()
       return AddOutcome(

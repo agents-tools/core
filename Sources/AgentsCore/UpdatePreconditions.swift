@@ -265,16 +265,10 @@ public struct ExistingProjectRoot: Sendable {
     let parts = relative.split(separator: "/").map(String.init)
     var current = root
     for (index, name) in parts.enumerated() {
-      if create {
-        let depth = parts.count - index - 1
-        if try current.info(name) == nil {
-          try current.makeDirectory(name) { try checkpoint(.created(depth: depth)) }
-          try checkpoint(.synced(depth: depth))
-        } else {
-          try current.sync()
-        }
-      }
-      current = try current.child(name)
+      current =
+        try create
+        ? current.admitChild(name, depth: parts.count - index - 1, checkpoint: checkpoint)
+        : current.child(name)
       try validate()
     }
     return current

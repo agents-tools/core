@@ -148,6 +148,7 @@ public enum UpdateOperations {
     admittedOrganizationPolicy: OrganizationPolicySnapshot? = nil,
     expectedFingerprint: String? = nil,
     existingRoot: ExistingProjectRoot? = nil,
+    acquisitions: GitAcquisitionCaptures = .init(),
     _ body: (PreparedUpdate) throws -> Result
   ) throws -> Result {
     let store = StateStore(scope: scope, environment: environment)
@@ -162,7 +163,6 @@ public enum UpdateOperations {
       try admittedOrganizationPolicy
       ?? OrganizationPolicySnapshot(
         store: store, offline: request.restoresOffline)
-    let acquisitions = GitAcquisitionCaptures()
     var preflight: UpdatePlan.Admission?
     if expectedFingerprint != nil || OrganizationPolicySnapshot.configured(store) {
       do {
@@ -228,11 +228,13 @@ public enum UpdateOperations {
   static func withDomainUpdate<Result>(
     _ request: UpdateRequest, scope: InstallScope, environment: RuntimeEnvironment,
     checkpoint: @escaping (String) throws -> Void = { _ in },
+    acquisitions: GitAcquisitionCaptures = .init(),
     _ body: (PreparedUpdate) throws -> Result
   ) throws -> Result {
     do {
-      return try withPreparedUpdate(
-        request, scope: scope, environment: environment, checkpoint: checkpoint, body)
+      return try prepare(
+        request, scope: scope, environment: environment, checkpoint: checkpoint,
+        provider: RequiredBindingProvider(), acquisitions: acquisitions, body)
     } catch let error as UpdateApplyError {
       if case .unchanged = error.disposition { throw error.underlyingError }
       throw error

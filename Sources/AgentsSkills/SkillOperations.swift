@@ -214,7 +214,7 @@ public enum SkillOperations {
 
 extension SkillOperations {
   package static func inspect(
-    _ options: AddOptions, declaration: Declaration
+    _ options: AddOptions, declaration: Declaration, acquisitions: GitAcquisitionCaptures? = nil
   ) throws -> (SourceDeclaration, String, [Skill]) {
     let argument = try SourceArgument(options.source).selection(
       in: declaration, requirement: options.sourceRequirement, path: options.path,
@@ -227,32 +227,34 @@ extension SkillOperations {
     let policy = try SourcePolicySnapshot(store: store)
     try policy.effective.require(source, environment: store.environment)
     return try SourceResolutionSession.withTemporaryRead(
-      store: store, sourcePolicy: policy.effective
+      store: store, sourcePolicy: policy.effective, acquisitions: acquisitions
     ) { session in
-      let lifecycle = try SkillLifecycle(
+      let lifecycle = SkillLifecycle(
         store: store,
         provider: WellKnownProvider(
           sourcePolicy: policy.effective, sourceAccess: store.environment.sourceAccess),
         resolutions: session)
-      let found = try lifecycle.discover(
+      let (id, available) = try lifecycle.withDiscovery(
         source,
         live: options.mode == .edit
           || (options.listOnly && source.kind == .local && source.requirement == nil),
         fullDepth: options.fullDepth,
         names: policy.effective.isConfigured && !options.skillNames.isEmpty
-          ? options.skillNames.map { $0.lowercased() } : nil,
-        cacheSource: false)
-      let selected = try lifecycle.select(found.skills, names: options.skillNames)
-      let available = selected.map { skill in
-        var skill = skill
-        if PathSafety.isContained(URL(fileURLWithPath: skill.path), in: found.root) {
-          skill.path = PathSafety.relativePath(skill.path, to: found.root.path)
-          skill.skillFile = PathSafety.relativePath(skill.skillFile, to: found.root.path)
+          ? options.skillNames.map { $0.lowercased() } : nil
+      ) { found in
+        let selected = try lifecycle.select(found.skills, names: options.skillNames)
+        let available = selected.map { skill in
+          var skill = skill
+          if PathSafety.isContained(URL(fileURLWithPath: skill.path), in: found.root) {
+            skill.path = PathSafety.relativePath(skill.path, to: found.root.path)
+            skill.skillFile = PathSafety.relativePath(skill.skillFile, to: found.root.path)
+          }
+          return skill
         }
-        return skill
+        return (found.id, available)
       }
       try policy.validate()
-      return (source, found.id, available)
+      return (source, id, available)
     }
   }
 }

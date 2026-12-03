@@ -2,6 +2,7 @@ import AgentsManifest
 import CPlatform
 import Foundation
 import StateTestSupport
+import Synchronization
 import Testing
 
 @testable import AgentsCore
@@ -570,7 +571,8 @@ extension StateTransactionTests {
     try fixture.check(committed: false)
   }
 
-  @Test func scopeCreationSyncsParentBeforeAllowingTargets() throws {
+  @Test(arguments: [false, true])
+  func scopeCreationSyncsParentBeforeAllowingTargets(_ anchored: Bool) throws {
     try #require(DirectoryHandle.usesStrictSynchronization)
     let root = try temporaryDirectory()
     defer { removeTemporaryDirectory(root) }
@@ -583,19 +585,49 @@ extension StateTransactionTests {
     #expect(
       !FileManager.default.fileExists(atPath: root.appendingPathComponent("lock-acquired").path))
     terminateProcess(child)
-    // The interrupted creator's entry receives a parent barrier like every existing component.
+    // The interrupted creator's entry must receive a successful parent barrier before lock creation.
     let scope = root.appendingPathComponent(".agent")
-    let barriers = SynchronizationCount()
+    let parent = try DirectoryHandle(at: root.resolvingSymlinksInPath()).objectIdentity
+    let synchronizedBeforeLock = Mutex(false)
     var steps: [String] = []
+    let state = StateStore(
+      scope: .project, environment: RuntimeEnvironment(projectDirectory: root, homeDirectory: root))
+    let anchor = try state.captureExistingProjectRoot()
+    let lock = scope.appendingPathComponent(".agents.lock")
+    if anchored, geteuid() != 0 {
+      try #require(chmod(scope.path, 0o500) == 0)
+      defer { _ = chmod(scope.path, 0o700) }
+      #expect(throws: FileSystem.permissionDenied(at: scope.resolvingSymlinksInPath())) {
+        try state.withLock(existingRoot: anchor) { Issue.record("admitted inaccessible state") }
+      }
+      #expect(!FileManager.default.fileExists(atPath: lock.path))
+    }
     try DirectoryHandle.$synchronizationObserver.withValue(
-      DirectoryHandle.SynchronizationObserver(didSynchronize: { barriers.add() }),
+      DirectoryHandle.SynchronizationObserver(didSynchronizeDescriptor: { descriptor in
+        var attributes = stat()
+        if fstat(descriptor, &attributes) == 0, FileObjectIdentity(attributes) == parent,
+          !FileManager.default.fileExists(atPath: lock.path)
+        {
+          synchronizedBeforeLock.withLock { $0 = true }
+        }
+      }),
       operation: {
         try #require(DirectoryHandle.usesStrictSynchronization)
-        try FileLock.withLock(
-          at: scope.appendingPathComponent(".agents.lock"), checkpoint: { steps.append($0) },
-          {
-            #expect(barriers.value == scope.resolvingSymlinksInPath().pathComponents.count - 1)
-          })
+        if anchored {
+          try state.withLock(checkpoint: { steps.append($0) }, existingRoot: anchor) {
+            #expect(synchronizedBeforeLock.withLock { $0 })
+            let held = try TransactionLockContext.current(state)?.durablyAdmittedScope()
+            #expect(held != nil)
+          }
+          try state.withReadLock {
+            let held = try TransactionLockContext.current(state)?.durablyAdmittedScope()
+            #expect(held == nil)
+          }
+        } else {
+          try FileLock.withLock(at: lock, checkpoint: { steps.append($0) }) {
+            #expect(synchronizedBeforeLock.withLock { $0 })
+          }
+        }
       })
     #expect(steps.isEmpty)
     let new = root.appendingPathComponent("new/ancestry/.agents")
@@ -611,21 +643,6 @@ extension StateTransactionTests {
         }
         #expect(steps.count == 6)
       })
-  }
-}
-
-private final class SynchronizationCount: @unchecked Sendable {
-  private let lock = NSLock()
-  private var count = 0
-  var value: Int {
-    lock.lock()
-    defer { lock.unlock() }
-    return count
-  }
-  func add() {
-    lock.lock()
-    defer { lock.unlock() }
-    count += 1
   }
 }
 

@@ -35,13 +35,15 @@ struct VerifiedVCSArchive {
   }
 
   func extract(
-    named name: String, in parent: DirectoryHandle, environment: RuntimeEnvironment
+    named name: String, in parent: DirectoryHandle, environment: RuntimeEnvironment,
+    durable: Bool = true
   ) throws -> URL {
     let tree = try PrivateTree(
       entries: entries, provider: NoArchiveBindings(), environment: environment)
     var bytes = 0
     try tree.construct(
-      named: name, in: parent, bytes: &bytes, admit: { _, _, _ in }, validate: {})
+      named: name, in: parent, bytes: &bytes, durable: durable,
+      admit: { _, _, _ in }, validate: {})
     return parent.url.appendingPathComponent(name, isDirectory: true)
   }
 

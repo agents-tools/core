@@ -362,7 +362,7 @@ public struct WatchOperations: Sendable {
     }
     let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(
       "agents-watch-preview-" + UUID().uuidString)
-    try FileSystem.createDirectory(at: temporary)
+    try FileSystem.createDirectory(at: temporary, durable: false)
     defer { try? FileManager.default.removeItem(at: temporary) }
     var source = source
     if source.kind == .local {
@@ -496,7 +496,7 @@ public struct WatchOperations: Sendable {
     }
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(
       "agents-watch-" + UUID().uuidString)
-    try FileSystem.createDirectory(at: root)
+    try FileSystem.createDirectory(at: root, durable: false)
     defer { try? FileManager.default.removeItem(at: root) }
     // Each nested cache transaction names its checkpoints within its artifact and role, so
     // they stay distinct from one another and from the watch commit.
@@ -505,11 +505,11 @@ public struct WatchOperations: Sendable {
     }
     for (index, artifact) in artifacts.enumerated() {
       let directory = root.appendingPathComponent(artifact.name)
-      try FileSystem.createDirectory(at: directory)
+      try FileSystem.createDirectory(at: directory, durable: false)
       for (path, data) in artifact.files {
         let destination = try PathSafety.resolvedChild(base: directory, subpath: path)
-        try FileSystem.createDirectory(at: destination.deletingLastPathComponent())
-        try FileSystem.write(data, to: destination)
+        try FileSystem.createDirectory(at: destination.deletingLastPathComponent(), durable: false)
+        try FileSystem.write(data, to: destination, durable: false)
       }
       for (payload, (digest, data)) in artifact.payloads.sorted(by: { $0.key < $1.key })
         .enumerated()

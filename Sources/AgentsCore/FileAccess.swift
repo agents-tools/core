@@ -172,7 +172,9 @@ extension DirectoryHandle {
 
   /// Returns an empty verified inode. No producer receives a writable payload
   /// path before verification; inherited ACLs are retained and evaluated as found.
-  func createPrivateFile(_ name: String, executable: Bool = false) throws -> PrivateFileHandle {
+  func createPrivateFile(
+    _ name: String, executable: Bool = false, durable: Bool = true
+  ) throws -> PrivateFileHandle {
     try requireAccessComponent(name)
     let parentEvidence = try privateCreationParent()
     let file = openat(
@@ -199,18 +201,18 @@ extension DirectoryHandle {
       }
       let result = PrivateFileHandle(
         descriptor: file, parent: self, name: name, evidence: evidence,
-        parentEvidence: parentEvidence)
+        parentEvidence: parentEvidence, durable: durable)
       retained = true
       return result
     } catch {
       try? removeEmptyPrivateCreation(
         name, identity: FileObjectIdentity(created), directory: false,
-        parentEvidence: parentEvidence)
+        parentEvidence: parentEvidence, durable: durable)
       throw error
     }
   }
 
-  func createPrivateDirectory(_ name: String) throws -> DirectoryHandle {
+  func createPrivateDirectory(_ name: String, durable: Bool = true) throws -> DirectoryHandle {
     try requireAccessComponent(name)
     let parentEvidence = try privateCreationParent()
     guard mkdirat(descriptor, name, 0o700) == 0 else {
@@ -226,12 +228,16 @@ extension DirectoryHandle {
       guard try accessEvidence(name) == evidence else {
         throw CoreError.invalidState("private directory changed during creation")
       }
-      try directory.sync()
-      try sync()
+      if durable {
+        try directory.sync()
+        try sync()
+      }
       return directory
     } catch {
       try? removeEmptyPrivateCreation(
-        name, identity: FileObjectIdentity(created), directory: true, parentEvidence: parentEvidence
+        name, identity: FileObjectIdentity(created), directory: true,
+        parentEvidence: parentEvidence,
+        durable: durable
       )
       throw error
     }
@@ -248,7 +254,7 @@ extension DirectoryHandle {
 
   private func removeEmptyPrivateCreation(
     _ name: String, identity: FileObjectIdentity, directory: Bool,
-    parentEvidence: FileAccessEvidence
+    parentEvidence: FileAccessEvidence, durable: Bool = true
   ) throws {
     // If the namespace lost its protection, retain the empty object for its owner
     // rather than risking an unlink of an external replacement.
@@ -256,7 +262,7 @@ extension DirectoryHandle {
     guard try info(name).map(FileObjectIdentity.init) == identity else { return }
     // A failed creation has never received bytes. rmdir also refuses unexpected children.
     guard unlinkat(descriptor, name, directory ? AT_REMOVEDIR : 0) == 0 else { return }
-    try sync()
+    if durable { try sync() }
   }
 }
 
@@ -268,16 +274,18 @@ final class PrivateFileHandle {
   private let parent: DirectoryHandle
   private let name: String
   private let parentEvidence: FileAccessEvidence
+  private let durable: Bool
 
   fileprivate init(
     descriptor: Int32, parent: DirectoryHandle, name: String, evidence: FileAccessEvidence,
-    parentEvidence: FileAccessEvidence
+    parentEvidence: FileAccessEvidence, durable: Bool
   ) {
     self.descriptor = descriptor
     self.parent = parent
     self.name = name
     self.evidence = evidence
     self.parentEvidence = parentEvidence
+    self.durable = durable
   }
 
   deinit { close(descriptor) }
@@ -297,10 +305,12 @@ final class PrivateFileHandle {
         offset += count
       }
     }
-    guard DirectoryHandle.descriptorBarrier(descriptor) == 0 else {
-      throw CoreError.invalidState("cannot synchronize private file")
+    if durable {
+      guard DirectoryHandle.descriptorBarrier(descriptor) == 0 else {
+        throw CoreError.invalidState("cannot synchronize private file")
+      }
+      try parent.sync()
     }
-    try parent.sync()
   }
 }
 

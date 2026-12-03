@@ -146,6 +146,13 @@ struct GitTreeArchive {
     var description: String { "missing Git commit " + revision }
   }
 
+  struct IncompatibleSelections: Error {}
+
+  static var siblingArgumentBudget: Int {
+    // The isolated Git environment and fixed arguments fit in the reserved space.
+    min(32 * 1024, max(0, sysconf(_SC_ARG_MAX) - 16 * 1024))
+  }
+
   private func git(_ args: [String], input: Data? = nil, in directory: URL? = nil) throws -> String
   {
     try Task.checkCancellation()
@@ -190,29 +197,38 @@ struct GitTreeArchive {
     .invalidState("Git commit \(revision) at \(path): \(message)")
   }
 
-  private func checkObjects(_ objects: [String: String]) throws {
-    guard !objects.isEmpty else { return }
+  @discardableResult
+  private func checkObjects(_ objects: [String: String]) throws -> [String: Int] {
+    guard !objects.isEmpty else { return [:] }
     let ids = objects.keys.sorted()
     let output = try git(
-      ["cat-file", "--batch-check=%(objectname) %(objecttype)"],
+      ["cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)"],
       input: Data((ids.joined(separator: "\n") + "\n").utf8))
     let records = output.split(separator: "\n")
     guard records.count == ids.count else { throw integrity(".", "invalid Git object evidence") }
+    var sizes: [String: Int] = [:]
     for (id, record) in zip(ids, records) {
       if id == revision && record == "\(id) missing" { throw MissingCommit(revision: revision) }
-      guard record == "\(id) \(objects[id]!)" else {
+      let fields = record.split(separator: " ", omittingEmptySubsequences: false)
+      guard fields.count == 3, fields[0] == id, fields[1] == objects[id]! else {
         if id == revision {
           throw CoreError.invalidState("Git selection is not a commit: " + revision)
         }
         throw integrity(".", "missing or invalid object " + id)
       }
+      guard !fields[2].isEmpty, fields[2].utf8.allSatisfy({ (48...57).contains($0) }),
+        let size = Int(fields[2])
+      else { throw integrity(".", "invalid Git object size " + id) }
+      sizes[id] = size
     }
+    return sizes
   }
 
   /// Resolve path components in filesystem order and export the corresponding archive entries.
   /// Optional selections are absent only after a successful lookup in the parent tree.
   func extract(
     _ requested: [Selection], into destination: URL, uncoveredSupport: Set<Data> = [],
+    ordinarySiblings: Bool = false,
     observingCoverage: ((Coverage) -> Void)? = nil
   ) throws {
     guard SourceCache.isObjectID(revision) else {
@@ -309,10 +325,18 @@ struct GitTreeArchive {
         let path = (parents.map(\.name) + [name]).joined(separator: "/")
         let key = Data(path.utf8)
         guard let child = try listing(parents.last?.tree ?? root)[Data(name.utf8)] else {
+          if ordinarySiblings { throw IncompatibleSelections() }
           if (request.optional && activeLinks == 0) || nestedLink { return }
           throw integrity(request.path, "missing locked path at " + path)
         }
         let entry = Entry(mode: child.mode, type: child.type, oid: child.oid, path: key)
+        if ordinarySiblings {
+          let eligible =
+            pending.isEmpty
+            ? entry.type == "blob" && (entry.mode == "100644" || entry.mode == "100755")
+            : entry.isDirectory
+          guard eligible else { throw IncompatibleSelections() }
+        }
         try select(entry)
         if observingSelection { traversed.insert(key) }
         if entry.isLink {
@@ -373,11 +397,13 @@ struct GitTreeArchive {
     }
     do {
       for request in requested { try resolve(request) }
+    } catch let error as IncompatibleSelections {
+      throw error
     } catch {
       try checkObjects([revision: "commit"])
       throw error
     }
-    try checkObjects(requiredObjects)
+    let objectSizes = try checkObjects(requiredObjects)
     func coverage(for entries: Set<Data>) -> Coverage {
       Coverage(
         entries: entries, links: Set(found.values.lazy.filter(\.isLink).map(\.path)),
@@ -389,7 +415,7 @@ struct GitTreeArchive {
           return .spellingMiss
         })
     }
-    try FileSystem.createDirectory(at: destination)
+    try FileSystem.createDirectory(at: destination, durable: false)
     guard !pathspecs.isEmpty else {
       try createDirectories(directories.values, in: destination)
       observingCoverage?(coverage(for: Set(directories.keys)))
@@ -401,7 +427,7 @@ struct GitTreeArchive {
         found.values.filter { $0.type == "blob" && !$0.isLink }.sorted {
           $0.path.lexicographicallyPrecedes($1.path)
         },
-        uncoveredSupport: uncoveredSupport)
+        sizes: objectSizes, uncoveredSupport: uncoveredSupport)
     let args = ["--literal-pathspecs", "archive", "--format=tar", revision]
     let selection =
       historical || stateful || expanded.contains(Data())
@@ -525,9 +551,9 @@ struct GitTreeArchive {
     }
   }
 
-  private func usesStatefulSubstitution(_ files: [Entry], uncoveredSupport: Set<Data>) throws
-    -> Bool
-  {
+  private func usesStatefulSubstitution(
+    _ files: [Entry], sizes: [String: Int], uncoveredSupport: Set<Data>
+  ) throws -> Bool {
     guard !files.isEmpty else { return false }
     let input = Data(files.flatMap { Array($0.path) + [0] })
     let output = try git(
@@ -539,30 +565,10 @@ struct GitTreeArchive {
     let substitutions = files.enumerated().compactMap { index, file in
       fields[index * 3 + 2] == "set" ? file : nil
     }
-    let objects = Set(substitutions.map(\.oid)).sorted()
-    var sizes: [String: Int] = [:]
-    if objects.count > 1 {
-      let output = try git(
-        ["cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)"],
-        input: Data((objects.joined(separator: "\n") + "\n").utf8))
-      let records = output.split(separator: "\n")
-      guard records.count == objects.count else { throw integrity(".", "invalid Git blob sizes") }
-      for (object, record) in zip(objects, records) {
-        let fields = record.split(separator: " ")
-        if fields.count == 3, fields[0] == object, fields[1] == "blob",
-          let size = Int(fields[2]), size >= 0
-        {
-          sizes[object] = size
-        }
-      }
-    }
     var stateful = false
     for file in substitutions {
       let path = String(decoding: file.path, as: UTF8.self)
-      let size =
-        try sizes[file.oid]
-        ?? Int(git(["cat-file", "-s", file.oid]).trimmingCharacters(in: .newlines))
-      guard let bytes = size, bytes >= 0, bytes <= LedgerLimits.standard.resourceBytes else {
+      guard let bytes = sizes[file.oid], bytes <= LedgerLimits.standard.resourceBytes else {
         throw UnverifiableGitArchive(revision: revision, path: path)
       }
       let args = ["cat-file", "blob", file.oid]

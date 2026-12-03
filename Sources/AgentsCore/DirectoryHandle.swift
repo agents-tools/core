@@ -7,17 +7,27 @@ package final class DirectoryHandle {
     /// Returns zero on success or the errno of the failed descriptor barrier.
     let barrier: (@Sendable (Int32) -> Int32)?
     let didSynchronize: @Sendable () -> Void
+    let didSynchronizeDescriptor: @Sendable (Int32) -> Void
 
     init(
       barrier: (@Sendable (Int32) -> Int32)? = nil,
-      didSynchronize: @escaping @Sendable () -> Void = {}
+      didSynchronize: @escaping @Sendable () -> Void = {},
+      didSynchronizeDescriptor: @escaping @Sendable (Int32) -> Void = { _ in }
     ) {
       self.barrier = barrier
       self.didSynchronize = didSynchronize
+      self.didSynchronizeDescriptor = didSynchronizeDescriptor
     }
   }
 
   @TaskLocal static var synchronizationObserver: SynchronizationObserver?
+
+  enum AncestryBarrier: Equatable, Sendable {
+    case submit, flush
+  }
+
+  @TaskLocal static var ancestryBarrierProbe: (@Sendable (AncestryBarrier, Int32) -> Int32)?
+  @TaskLocal static var ancestryBeforeCreate: (@Sendable (Int32, String) throws -> Void)?
 
   package static var usesStrictSynchronization: Bool { synchronizationObserver?.barrier == nil }
 
@@ -37,7 +47,10 @@ package final class DirectoryHandle {
 
   static func descriptorBarrier(_ descriptor: Int32) -> Int32 {
     if let barrier = synchronizationObserver?.barrier { return barrier(descriptor) }
-    return platform_sync(descriptor) == 0 ? 0 : errno
+    #if os(macOS)
+      guard platform_fsync(descriptor) == 0 else { return errno }
+    #endif
+    return platform_full_sync(descriptor) == 0 ? 0 : errno
   }
 
   static func descriptorBarrier(_ file: FileHandle) throws {
@@ -68,7 +81,7 @@ package final class DirectoryHandle {
   /// With `create`, every component's parent is synced. Checkpoints mark only components
   /// this call creates, so their names and number do not depend on the host path.
   init(
-    at url: URL, create: Bool = false, reportMissing: Bool = false,
+    at url: URL, create: Bool = false, reportMissing: Bool = false, durable: Bool = true,
     checkpoint: (AncestryStep) throws -> Void = { _ in }
   ) throws {
     self.url = url.standardizedFileURL
@@ -79,27 +92,48 @@ package final class DirectoryHandle {
     }
     defer { if current >= 0 { close(current) } }
     let components = self.url.pathComponents.dropFirst()
+    #if os(macOS)
+      let grouping = create && durable && Self.usesStrictSynchronization
+      var volume = grouping ? VolumeIdentity(current) : nil
+      // Mount identities may be recycled after unmount. Cache proofs for this walk.
+      var eligibleVolumes: [VolumeIdentity: Bool] = [:]
+      var pending = false
+    #endif
     for (index, component) in components.enumerated() {
       // macOS exposes these root-owned system directories through immutable aliases.
       // All task-controlled components, including every cache ancestor, use O_NOFOLLOW.
       let systemAlias = index == 0 && platform_system_alias(component)
+      let depth = components.count - 1 - index
+      var info = stat()
+      var created = false
+      var lostRace = false
       if create {
-        let depth = components.count - 1 - index
-        var info = stat()
-        var created = false
         if fstatat(current, component, &info, AT_SYMLINK_NOFOLLOW) != 0 {
-          guard errno == ENOENT, mkdirat(current, component, 0o700) == 0 else {
+          guard errno == ENOENT else {
             throw FileSystem.posixError(
               errno, at: self.url, otherwise: .unsafePath("cannot create directory: \(url.path)"))
           }
-          try FileSystem.requireAccess(
-            R_OK | W_OK | X_OK, at: self.url, parent: current, name: component)
-          created = true
-          try checkpoint(.created(depth: depth))
+          #if os(macOS)
+            if pending {
+              try Self.ancestryBarrier(.flush, current)
+              pending = false
+            }
+          #endif
+          try Self.ancestryBeforeCreate?(current, component)
+          created = mkdirat(current, component, 0o700) == 0
+          guard created || errno == EEXIST,
+            fstatat(current, component, &info, AT_SYMLINK_NOFOLLOW) == 0
+          else {
+            throw FileSystem.posixError(
+              errno, at: self.url, otherwise: .unsafePath("cannot create directory: \(url.path)"))
+          }
+          lostRace = !created
+          if created {
+            try FileSystem.requireAccess(
+              R_OK | W_OK | X_OK, at: self.url, parent: current, name: component)
+            try checkpoint(.created(depth: depth))
+          }
         }
-        // An existing entry may have been published by an interrupted creator.
-        try Self.synchronize(current)
-        if created { try checkpoint(.synced(depth: depth)) }
       }
       let next = openat(
         current, component, O_RDONLY | O_DIRECTORY | (systemAlias ? 0 : O_NOFOLLOW) | O_CLOEXEC)
@@ -107,6 +141,49 @@ package final class DirectoryHandle {
         if reportMissing && errno == ENOENT { throw CoreError.notFound(self.url.path) }
         throw FileSystem.posixError(
           errno, at: self.url, otherwise: .unsafePath("unsafe directory: \(url.path)"))
+      }
+      if create {
+        do {
+          if !systemAlias || info.st_mode & S_IFMT != S_IFLNK {
+            var opened = stat()
+            guard fstat(next, &opened) == 0,
+              FileObjectIdentity(opened) == FileObjectIdentity(info)
+            else { throw CoreError.unsafePath("directory changed while opening: \(url.path)") }
+          }
+          if lostRace {
+            try FileSystem.requireAccess(
+              R_OK | W_OK | X_OK, at: self.url, parent: next, name: ".")
+          }
+          if durable {
+            // An existing entry may have been published by an interrupted creator.
+            #if os(macOS)
+              let nextVolume = grouping && depth > 0 ? VolumeIdentity(next) : nil
+              let eligible =
+                !created
+                && volume.map {
+                  if let cached = eligibleVolumes[$0] { return cached }
+                  let proved = platform_apfs_single_store(current)
+                  eligibleVolumes[$0] = proved
+                  return proved
+                } == true
+              if eligible {
+                try Self.ancestryBarrier(.submit, current)
+                pending = volume == nextVolume
+                if !pending { try Self.ancestryBarrier(.flush, current) }
+              } else {
+                try Self.synchronize(current)
+                pending = false
+              }
+              volume = nextVolume
+            #else
+              try Self.synchronize(current)
+            #endif
+          }
+          if created { try checkpoint(.synced(depth: depth)) }
+        } catch {
+          close(next)
+          throw error
+        }
       }
       close(current)
       current = next
@@ -117,6 +194,35 @@ package final class DirectoryHandle {
     descriptor = current
     current = -1
   }
+
+  #if os(macOS)
+    private struct VolumeIdentity: Hashable {
+      let device: dev_t
+      let first: Int32
+      let second: Int32
+
+      init?(_ descriptor: Int32) {
+        var identity = platform_volume_identity()
+        guard platform_apfs_volume(descriptor, &identity) else { return nil }
+        device = identity.device
+        (first, second) = identity.fsid
+      }
+    }
+
+    private static func ancestryBarrier(_ phase: AncestryBarrier, _ descriptor: Int32) throws {
+      let error: Int32
+      if let probe = ancestryBarrierProbe {
+        error = probe(phase, descriptor)
+      } else {
+        let result = phase == .submit ? platform_fsync(descriptor) : platform_full_sync(descriptor)
+        error = result == 0 ? 0 : errno
+      }
+      guard error == 0 else {
+        throw CoreError.invalidState("cannot sync filesystem entry: \(error)")
+      }
+      if phase == .flush { didSynchronize(descriptor) }
+    }
+  #endif
 
   private init(parent: DirectoryHandle, name: String) throws {
     url = parent.url.appendingPathComponent(name)
@@ -139,6 +245,14 @@ package final class DirectoryHandle {
     var opened = stat()
     guard fstat(directory.descriptor, &opened) == 0, Self.sameGeneration(expected, opened) else {
       throw CoreError.invalidState("directory changed before reading: \(name)")
+    }
+    return directory
+  }
+
+  private func child(_ name: String, identity expected: stat) throws -> DirectoryHandle {
+    let directory = try child(name)
+    guard try directory.objectIdentity == FileObjectIdentity(expected) else {
+      throw CoreError.invalidState("directory changed while opening: \(name)")
     }
     return directory
   }
@@ -212,9 +326,18 @@ package final class DirectoryHandle {
     try checkpoint(RemovalPoint(path: "", step: .synced))
   }
 
+  func removeDisposable(_ name: String, identity: FileObjectIdentity) throws {
+    guard try info(name).map(FileObjectIdentity.init) == identity else {
+      throw CoreError.invalidState("disposable workspace identity changed: " + name)
+    }
+    try removeContents(
+      name, expected: nil, identity: identity, prefix: "", durable: false, checkpoint: { _ in })
+  }
+
   private func removeContents(
     _ name: String, expected: FileSnapshot?, identity: FileObjectIdentity?, prefix: String,
     streaming: Bool = false, streamingChildren: [String: FileObjectIdentity] = [:],
+    durable: Bool = true,
     checkpoint: (RemovalPoint) throws -> Void
   ) throws {
     guard let info = try info(name) else { return }
@@ -249,9 +372,10 @@ package final class DirectoryHandle {
           streaming: streaming
             || (streamingChildren[child] != nil
               && streamingChildren[child] == recorded?[Data(child.utf8)]?.identity),
+          durable: durable,
           checkpoint: checkpoint)
       }
-      try directory.sync()
+      if durable { try directory.sync() }
     } else if let expected,
       try FileSnapshot.read(name, from: self, streaming: streaming ? observed : nil) != expected
     {
@@ -468,20 +592,66 @@ package final class DirectoryHandle {
       try FileSystem.requireAccess(
         R_OK | W_OK | X_OK, at: url.appendingPathComponent(name), parent: descriptor)
     }
-    guard mkdirat(descriptor, name, 0o700) == 0 else {
+    guard let created = try createDirectory(name, syncParent: syncParent, afterCreate: afterCreate)
+    else {
+      throw FileSystem.posixError(
+        EEXIST, at: url.appendingPathComponent(name),
+        otherwise: .invalidState("cannot create directory: \(name)"))
+    }
+    return created
+  }
+
+  private func createDirectory(
+    _ name: String, syncParent: Bool, afterCreate: () throws -> Void
+  ) throws -> DirectoryHandle? {
+    if mkdirat(descriptor, name, 0o700) != 0 {
+      if errno == EEXIST { return nil }
       throw FileSystem.posixError(
         errno, at: url.appendingPathComponent(name),
         otherwise: .invalidState("cannot create directory: \(name)"))
     }
+    guard let created = try info(name) else {
+      throw CoreError.invalidState("created directory disappeared: \(name)")
+    }
     try FileSystem.requireAccess(
       R_OK | W_OK | X_OK, at: url.appendingPathComponent(name), parent: descriptor)
     try afterCreate()
-    let directory = try child(name)
+    let directory = try child(name, identity: created)
     guard fchmod(directory.descriptor, 0o700) == 0 else {
       throw CoreError.invalidState("cannot set directory permissions")
     }
     if syncParent { try sync() }
     return directory
+  }
+
+  func admitChild(
+    _ name: String, depth: Int, checkpoint: (AncestryStep) throws -> Void
+  ) throws -> DirectoryHandle {
+    let child: DirectoryHandle
+    let created: Bool
+    if let observed = try info(name) {
+      child = try self.child(name, identity: observed)
+      created = false
+    } else if let new = try createDirectory(
+      name, syncParent: false,
+      afterCreate: {
+        try checkpoint(.created(depth: depth))
+      })
+    {
+      child = new
+      created = true
+    } else {
+      guard let winner = try info(name) else {
+        throw CoreError.invalidState("directory creation winner disappeared: \(name)")
+      }
+      child = try self.child(name, identity: winner)
+      try FileSystem.requireAccess(
+        R_OK | W_OK | X_OK, at: child.url, parent: child.descriptor, name: ".")
+      created = false
+    }
+    try sync()
+    if created { try checkpoint(.synced(depth: depth)) }
+    return child
   }
 
   func sync() throws {
@@ -499,7 +669,7 @@ package final class DirectoryHandle {
 
   func write(
     _ name: String, data: Data, mode: mode_t = 0o600, preservingMetadataOf original: String? = nil,
-    originalParent: DirectoryHandle? = nil, syncParent: Bool = true,
+    originalParent: DirectoryHandle? = nil, syncParent: Bool = true, durable: Bool = true,
     afterCreate: () throws -> Void = {}
   ) throws {
     if try info(name) != nil {
@@ -533,12 +703,12 @@ package final class DirectoryHandle {
       guard fstat(source, &attributes) == 0 else {
         throw CoreError.invalidState("cannot inspect file metadata")
       }
-      try Self.copyMetadata(from: source, to: file, mode: attributes.st_mode)
+      try Self.copyMetadata(from: source, to: file, mode: attributes.st_mode, durable: durable)
     } else {
       guard fchmod(file, mode) == 0 else { throw CoreError.invalidState("cannot set permissions") }
-      try Self.synchronize(file)
+      if durable { try Self.synchronize(file) }
     }
-    if syncParent { try sync() }
+    if durable && syncParent { try sync() }
   }
 
   /// Replaces an index or journal whose update is serialized by its writer lock.
@@ -716,7 +886,12 @@ package final class DirectoryHandle {
     guard error == 0 else {
       throw CoreError.invalidState("cannot sync filesystem entry: \(error)")
     }
+    didSynchronize(file)
+  }
+
+  private static func didSynchronize(_ descriptor: Int32) {
     synchronizationObserver?.didSynchronize()
+    synchronizationObserver?.didSynchronizeDescriptor(descriptor)
   }
 
   enum CopyStep: String { case directoryCreated, fileCreated, linkCreated, entryCopied }

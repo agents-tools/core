@@ -35,7 +35,16 @@ bool platform_system_alias(const char *name);
 int platform_exchange(int sourceDirectory, const char *name, int destinationDirectory, const char *destination);
 int platform_rename_exclusive(int sourceDirectory, const char *name, int destinationDirectory, const char *destination);
 bool platform_same_generation(const struct stat *first, const struct stat *second);
-int platform_sync(int descriptor);
+int platform_fsync(int descriptor);
+int platform_full_sync(int descriptor);
+#if defined(__APPLE__)
+struct platform_volume_identity {
+  dev_t device;
+  int32_t fsid[2];
+};
+bool platform_apfs_volume(int descriptor, struct platform_volume_identity *identity);
+bool platform_apfs_single_store(int descriptor);
+#endif
 int platform_directory_birthtime(int descriptor, int64_t *seconds, int64_t *nanoseconds);
 int platform_copy_data(int source, int destination);
 int platform_copy_metadata(int source, int destination, mode_t mode);

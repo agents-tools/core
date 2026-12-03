@@ -9,7 +9,12 @@
 #include <zlib.h>
 
 #if defined(__APPLE__)
+#include <CoreFoundation/CoreFoundation.h>
+#include <IOKit/IOKitLib.h>
+#include <IOKit/storage/IOMedia.h>
+#include <IOKit/storage/IOStorageProtocolCharacteristics.h>
 #include <copyfile.h>
+#include <sys/mount.h>
 #include <sys/sysctl.h>
 #else
 #include <sys/syscall.h>
@@ -127,16 +132,116 @@ int platform_directory_birthtime(int descriptor, int64_t *seconds, int64_t *nano
   return 0;
 }
 
-int platform_sync(int descriptor) {
+int platform_fsync(int descriptor) {
   int result;
   do { result = fsync(descriptor); } while (result < 0 && errno == EINTR);
-#if defined(__APPLE__)
-  if (result == 0) {
-    do { result = fcntl(descriptor, F_FULLFSYNC); } while (result < 0 && errno == EINTR);
-  }
-#endif
   return result;
 }
+
+int platform_full_sync(int descriptor) {
+#if defined(__APPLE__)
+  int result;
+  do { result = fcntl(descriptor, F_FULLFSYNC); } while (result < 0 && errno == EINTR);
+  return result;
+#else
+  return platform_fsync(descriptor);
+#endif
+}
+
+#if defined(__APPLE__)
+static bool local_apfs(int descriptor, struct statfs *mount) {
+  return fstatfs(descriptor, mount) == 0 && (mount->f_flags & MNT_LOCAL) &&
+    strcmp(mount->f_fstypename, "apfs") == 0;
+}
+
+bool platform_apfs_volume(int descriptor, struct platform_volume_identity *identity) {
+  struct statfs mount;
+  struct stat entry;
+  if (!local_apfs(descriptor, &mount) || fstat(descriptor, &entry) != 0) return false;
+  identity->device = entry.st_dev;
+  memcpy(identity->fsid, mount.f_fsid.val, sizeof(identity->fsid));
+  return true;
+}
+
+static io_registry_entry_t unique_entry(io_iterator_t iterator) {
+  io_registry_entry_t entry = IOIteratorNext(iterator);
+  io_registry_entry_t other = IOIteratorNext(iterator);
+  if (other || !IOIteratorIsValid(iterator)) {
+    if (other) IOObjectRelease(other);
+    if (entry) IOObjectRelease(entry);
+    entry = IO_OBJECT_NULL;
+  }
+  IOObjectRelease(iterator);
+  return entry;
+}
+
+static bool take_provider(io_registry_entry_t *entry, const char *type) {
+  io_iterator_t providers;
+  io_registry_entry_t parent = IO_OBJECT_NULL;
+  if (IORegistryEntryGetParentIterator(*entry, kIOServicePlane, &providers) == KERN_SUCCESS) {
+    parent = unique_entry(providers);
+  }
+  IOObjectRelease(*entry);
+  *entry = parent;
+  return parent && IOObjectConformsTo(parent, type);
+}
+
+bool platform_apfs_single_store(int descriptor) {
+  struct statfs mount;
+  if (!local_apfs(descriptor, &mount) || strncmp(mount.f_mntfromname, "/dev/disk", 9) != 0) {
+    return false;
+  }
+  CFMutableDictionaryRef matching = IOBSDNameMatching(kIOMainPortDefault, 0, mount.f_mntfromname + 5);
+  if (!matching) return false;
+  io_iterator_t matches;
+  if (IOServiceGetMatchingServices(kIOMainPortDefault, matching, &matches) != KERN_SUCCESS) {
+    return false;
+  }
+  io_registry_entry_t entry = unique_entry(matches);
+  if (!entry) return false;
+  bool single = false;
+  if (IOObjectConformsTo(entry, "AppleAPFSSnapshot") && !take_provider(&entry, "AppleAPFSVolume")) {
+    goto done;
+  }
+  if (!IOObjectConformsTo(entry, "AppleAPFSVolume") ||
+      !take_provider(&entry, "AppleAPFSContainer") ||
+      !take_provider(&entry, "AppleAPFSMedia") ||
+      !take_provider(&entry, "AppleAPFSContainerScheme")) goto done;
+
+  // A composited scheme can import multiple physical stores through one logical provider.
+  CFTypeRef composited = IORegistryEntryCreateCFProperty(
+    entry, CFSTR("APFSComposited"), kCFAllocatorDefault, 0);
+  bool ordinary = composited == kCFBooleanFalse;
+  if (composited) CFRelease(composited);
+  if (!ordinary || !take_provider(&entry, kIOMediaClass)) goto done;
+  CFTypeRef content = IORegistryEntryCreateCFProperty(
+    entry, CFSTR(kIOMediaContentKey), kCFAllocatorDefault, 0);
+  bool store = content && CFEqual(content, CFSTR("7C3457EF-0000-11AA-AA11-00306543ECAC"));
+  if (content) CFRelease(content);
+  if (!store ||
+      !take_provider(&entry, "IOGUIDPartitionScheme") ||
+      !take_provider(&entry, kIOMediaClass)) goto done;
+  CFTypeRef whole = IORegistryEntryCreateCFProperty(
+    entry, CFSTR(kIOMediaWholeKey), kCFAllocatorDefault, 0);
+  bool whole_media = whole == kCFBooleanTrue;
+  if (whole) CFRelease(whole);
+  if (!whole_media ||
+      !take_provider(&entry, "IOBlockStorageDriver") ||
+      !take_provider(&entry, "IOBlockStorageDevice")) goto done;
+
+  // An image, virtual media or externally aggregated disk need not have one hardware cache.
+  CFTypeRef protocol = IORegistryEntryCreateCFProperty(
+    entry, CFSTR(kIOPropertyProtocolCharacteristicsKey), kCFAllocatorDefault, 0);
+  if (protocol && CFGetTypeID(protocol) == CFDictionaryGetTypeID()) {
+    CFTypeRef location = CFDictionaryGetValue(protocol, CFSTR(kIOPropertyPhysicalInterconnectLocationKey));
+    single = location && CFEqual(location, CFSTR(kIOPropertyInternalKey));
+  }
+  if (protocol) CFRelease(protocol);
+done:
+  if (entry) IOObjectRelease(entry);
+  return single;
+}
+#endif
 
 int platform_copy_data(int source, int destination) {
 #if defined(__APPLE__)

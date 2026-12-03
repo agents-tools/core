@@ -12,6 +12,20 @@ import Testing
 
 @Suite("Read-only skill inspection", .functionalFileSystem)
 struct ReadOnlyInspectionTests {
+  @Test func borrowedSkillDiscoveryReturnsBothRelativePaths() throws {
+    let fixture = try SkillFixture()
+    try fixture.skill("demo", body: "Committed content")
+    try fixture.commit()
+    let result = try SkillOperations.add(
+      AddOptions(
+        source: fixture.repo.path, listOnly: true, sourceRequirement: .revision(try fixture.head()),
+        environment: fixture.environment))
+    let skill = try #require(result.availableSkills.first)
+    #expect(skill.path == "skills/demo")
+    #expect(skill.skillFile == "skills/demo/SKILL.md")
+    #expect(!FileManager.default.fileExists(atPath: fixture.store().directory.path))
+  }
+
   @Test(arguments: [false, true], [false, true])
   func firstSkillAddRetriesAnUnlockedRead(_ cached: Bool, _ bodyThrows: Bool) throws {
     let fixture = try SkillFixture()

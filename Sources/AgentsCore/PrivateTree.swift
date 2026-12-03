@@ -124,13 +124,13 @@ struct PrivateTree {
   }
 
   func construct(
-    named name: String, in container: DirectoryHandle, bytes: inout Int,
+    named name: String, in container: DirectoryHandle, bytes: inout Int, durable: Bool = true,
     admit: (FileSnapshot, FileAccessEvidence, [TreeMemberAccess]?) throws -> Void,
     validate: () throws -> Void
   )
     throws
   {
-    let root = try container.createPrivateDirectory(name)
+    let root = try container.createPrivateDirectory(name, durable: durable)
     func parent(_ path: String) throws -> (DirectoryHandle, String) {
       let parts = path.split(separator: "/").map(String.init)
       var directory = root
@@ -140,7 +140,7 @@ struct PrivateTree {
     for entry in entries {
       if case .directory = entry.content {
         let (directory, name) = try parent(entry.relativePath)
-        _ = try directory.createPrivateDirectory(name)
+        _ = try directory.createPrivateDirectory(name, durable: durable)
       }
     }
     var files: [(PrivateTreeEntry, PrivateFileHandle)] = []
@@ -151,12 +151,13 @@ struct PrivateTree {
       default: continue
       }
       let (directory, name) = try parent(entry.relativePath)
-      files.append((entry, try directory.createPrivateFile(name, executable: executable)))
+      files.append(
+        (entry, try directory.createPrivateFile(name, executable: executable, durable: durable)))
     }
     for entry in entries {
       if case .symlink(let destination) = entry.content {
         let (directory, name) = try parent(entry.relativePath)
-        try directory.link(name, destination: destination)
+        try directory.link(name, destination: destination, syncParent: durable)
       }
     }
     guard let physicalRoot = PathSafety.realPath(root.url.path) else {
@@ -214,7 +215,9 @@ struct PrivateTree {
     } catch {
       throw CoreError.invalidState("private tree could not resolve or construct its content")
     }
-    let sealed = try FileSnapshot.read(name, from: container)!
-    try container.synchronize(name, as: sealed)
+    if durable {
+      let sealed = try FileSnapshot.read(name, from: container)!
+      try container.synchronize(name, as: sealed)
+    }
   }
 }

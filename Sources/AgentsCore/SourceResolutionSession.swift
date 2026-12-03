@@ -2,15 +2,10 @@ import Foundation
 
 /// Owns disposable exact snapshots for one scope-locked preparation.
 package final class SourceResolutionSession {
-  private struct Snapshot {
-    let identity: String
-    let source: LockedSource
-    let pin: SourceRevision
-    let root: URL
-  }
   package let sourcePolicy: EffectiveSourcePolicy
   package var sourceAccess: SourceAccessConfiguration { store.environment.sourceAccess }
   package let acquisitions: GitAcquisitionCaptures
+  private let capturesExactExports: Bool
   private let store: StateStore
   private let stagedLocalSources: [String: URL]
   private let cache: SourceCache
@@ -27,7 +22,8 @@ package final class SourceResolutionSession {
   private var expandedGit: [SourceSnapshotID: [GitTreeArchive.Selection: SourceSnapshot.Lookup]] =
     [:]
   private var expandedPaths: [SourceSnapshotID: GitTreeArchive.Coverage] = [:]
-  private var expandedSubtrees: [SourceSnapshotID: Set<String>] = [:]
+  private var expandedSubtrees: [SourceSnapshotID: Set<Data>] = [:]
+  private var gitInputs: [SourceSnapshotID: (source: SourceDeclaration, offline: Bool)] = [:]
   private var retainedPins: [RetentionReferences.Git: LedgerGitPin] = [:]
   private var verifiedRetainedPins = Set<RetentionReferences.Git>()
   private var advertisements: [String: GitAcquisition.Advertisement] = [:]
@@ -39,8 +35,8 @@ package final class SourceResolutionSession {
   private var evidence: [SourceSnapshotID: SourceSnapshotEvidence] = [:]
   package private(set) var bundlePackageNames: [SourceSnapshotID: String] = [:]
   package private(set) var bundleSources: [SourceSnapshotID: [PortableSourceEvidence]] = [:]
-  private let workspace: URL
-  private var snapshots: [Snapshot] = []
+  private let workspaceDirectory: DirectoryHandle
+  private var workspace: URL { workspaceDirectory.url }
 
   package init(
     store: StateStore, mode: ReadMode = .persistentCache,
@@ -48,6 +44,7 @@ package final class SourceResolutionSession {
     stagedLocalSources: [String: URL] = [:], acquisitions: GitAcquisitionCaptures? = nil
   ) throws {
     self.sourcePolicy = sourcePolicy
+    capturesExactExports = acquisitions != nil
     let acquisitions = acquisitions ?? GitAcquisitionCaptures()
     self.acquisitions = acquisitions
     self.stagedLocalSources = stagedLocalSources
@@ -56,19 +53,22 @@ package final class SourceResolutionSession {
     cache = SourceCache(
       store: store, sourcePolicy: sourcePolicy, requireRecordedTransport: requireRecordedTransport,
       acquisitions: acquisitions)
-    workspace = try PrivateSourceRecovery.makeWorkspace(prefix: "agents-resolution-").url
+    let directory = try PrivateSourceRecovery.makeWorkspace(prefix: "agents-resolution-")
+    workspaceDirectory = directory
     var environment = store.environment
-    environment.projectDirectory = workspace.appendingPathComponent("sources")
+    environment.projectDirectory = directory.url.appendingPathComponent("sources")
     temporaryCache = SourceCache(
       store: StateStore(scope: .project, environment: environment), sourcePolicy: sourcePolicy,
       requireRecordedTransport: requireRecordedTransport, acquisitions: acquisitions)
-    environment.projectDirectory = workspace.appendingPathComponent("objects")
+    environment.projectDirectory = directory.url.appendingPathComponent("objects")
     objectCache = SourceCache(
       store: StateStore(scope: .project, environment: environment), sourcePolicy: sourcePolicy,
       requireRecordedTransport: requireRecordedTransport, acquisitions: acquisitions)
   }
 
-  deinit { try? FileManager.default.removeItem(at: workspace) }
+  deinit {
+    if !closed { try? PrivateSourceRecovery.removeWorkspace(workspaceDirectory) }
+  }
 
   /// All borrowed views must be consumed inside this closure. Cleanup errors are observable.
   package static func withTemporaryRead<T>(
@@ -94,14 +94,14 @@ package final class SourceResolutionSession {
 
   package func close() throws {
     guard !closed else { return }
-    try FileManager.default.removeItem(at: workspace)
+    try PrivateSourceRecovery.removeWorkspace(workspaceDirectory)
     closed = true
-    snapshots.removeAll()
     exact.removeAll()
     expandedGit.removeAll()
     localRepositoryChecks.removeAll()
     expandedPaths.removeAll()
     expandedSubtrees.removeAll()
+    gitInputs.removeAll()
     retainedPins.removeAll()
     verifiedRetainedPins.removeAll()
     localCatalogs.removeAll()
@@ -256,7 +256,7 @@ package final class SourceResolutionSession {
     _ source: SourceDeclaration, route: SourceRoute, request: VCSArchiveRequest,
     profile: SourceArchiveMirror
   ) throws -> SourceRevision {
-    let key = source.gitURL + "\0" + request.url.absoluteString
+    let key = Data((source.gitURL + "\0" + request.url.absoluteString).utf8)
     if let prior = acquisitions.archiveSelections[key] { return prior }
     let bytes = try PrivateSourceRecovery.download(
       request, route: route, environment: store.environment)
@@ -303,7 +303,7 @@ package final class SourceResolutionSession {
       }
       try reference.archive.verify(verified)
       root = try verified.extract(
-        named: UUID().uuidString, in: DirectoryHandle(at: workspace), environment: environment)
+        named: UUID().uuidString, in: workspaceDirectory, environment: environment, durable: false)
       archiveTrees[reference] = root
     }
     let key = try SourceSnapshotID(
@@ -346,8 +346,7 @@ package final class SourceResolutionSession {
     if let existing = exact[key] {
       root = existing.root
     } else {
-      root = workspace.appendingPathComponent(UUID().uuidString, isDirectory: true)
-      try FileSystem.createDirectory(at: root)
+      root = try workspaceDirectory.makeDirectory(UUID().uuidString, syncParent: false).url
       let view = try SourceSnapshot(snapshot: key, pin: pin, root: root) {
         [weak self] path, recursive, followsLinks, optional in
         guard let self else { throw CoreError.invalidState("source session is closed") }
@@ -356,6 +355,7 @@ package final class SourceResolutionSession {
           key: key, source: source, in: root, offline: offline)
       }
       exact[key] = view
+      gitInputs[key] = (source, offline)
       register(
         view,
         source: LockedSource(
@@ -380,10 +380,67 @@ package final class SourceResolutionSession {
 
   package func borrowedGitTree(_ pin: LedgerGitPin) throws -> URL? {
     let key = SourceSnapshotID(source: pin.key.source, revision: pin.key.revision)
-    guard let view = exact[key] else { return nil }
-    for request in pin.selection {
+    guard let view = exact[key], let input = gitInputs[key] else { return nil }
+    let requests = pin.selection
+    let ordinaryFiles = Set(
+      pin.resources.values.compactMap { resource -> Data? in
+        guard resource.support.isEmpty,
+          resource.entries.count == 1, resource.entries[0].kind == .file
+        else { return nil }
+        return Data(resource.path.utf8)
+      })
+    let budget = GitTreeArchive.siblingArgumentBudget
+    func siblingParent(_ request: GitTreeArchive.Selection) -> Data? {
+      let path = Data(request.path.utf8)
+      guard path != Data(".".utf8), ordinaryFiles.contains(path) else { return nil }
+      return path.lastIndex(of: 47).map { Data(path.prefix(upTo: $0)) } ?? Data()
+    }
+    func validate(_ request: GitTreeArchive.Selection) throws {
       _ = try view.resource(
         request.path, recursive: request.recursive, followsLinks: request.followsLinks)
+    }
+    var index = requests.startIndex
+    while index < requests.endIndex {
+      let first = requests[index]
+      if try coveredGit(first, key: key, root: view.root) != nil {
+        try validate(first)
+        index += 1
+        continue
+      }
+      var end = index + 1
+      var pending = [first]
+      if let parent = siblingParent(first) {
+        var seen = Set([Data(first.path.utf8)])
+        var bytes = first.path.utf8.count + 1 + MemoryLayout<UnsafeRawPointer>.size
+        while end < requests.endIndex, siblingParent(requests[end]) == parent {
+          let request = requests[end]
+          guard seen.insert(Data(request.path.utf8)).inserted else { break }
+          let cost = request.path.utf8.count + 1 + MemoryLayout<UnsafeRawPointer>.size
+          guard cost <= budget - bytes else { break }
+          if (try? coveredGit(request, key: key, root: view.root)) == nil {
+            pending.append(request)
+            bytes += cost
+          }
+          end += 1
+        }
+      }
+      if pending.count > 1 {
+        var beganMerge = false
+        do {
+          try expandGit(
+            pending, key: key, source: input.source, in: view.root, offline: input.offline,
+            beforeMerge: { beganMerge = true })
+        } catch is GitTreeArchive.IncompatibleSelections {
+          // A ledger file can have different committed ancestry from the current request.
+        } catch {
+          try Task.checkCancellation()
+          if error is CancellationError || beganMerge { throw error }
+          for request in requests[index..<end] { try validate(request) }
+          throw error
+        }
+      }
+      for request in requests[index..<end] { try validate(request) }
+      index = end
     }
     return view.root
   }
@@ -442,10 +499,38 @@ package final class SourceResolutionSession {
     }
   }
 
+  private func coveredGit(
+    _ selection: GitTreeArchive.Selection, key: SourceSnapshotID, root: URL
+  ) throws -> SourceSnapshot.Lookup? {
+    if let lookup = expandedGit[key]?[selection] { return lookup }
+    guard
+      expandedSubtrees[key, default: []].contains(where: {
+        Self.subtree($0, contains: selection.path)
+      })
+    else { return nil }
+    return try Self.coveredAvailability(
+      selection, in: root, coverage: expandedPaths[key, default: .init()])
+  }
+
+  private static func subtree(_ subtree: Data, contains path: String) -> Bool {
+    let path = Data(path.utf8)
+    return subtree == Data(".".utf8) || path == subtree || path.starts(with: subtree + Data([47]))
+  }
+
   private func expandGit(
     _ selection: GitTreeArchive.Selection, key: SourceSnapshotID, source: SourceDeclaration,
     in root: URL, offline: Bool
   ) throws -> SourceSnapshot.Lookup {
+    try requireOpen()
+    if let lookup = try coveredGit(selection, key: key, root: root) { return lookup }
+    try expandGit([selection], key: key, source: source, in: root, offline: offline)
+    return expandedGit[key]![selection]!
+  }
+
+  private func expandGit(
+    _ selections: [GitTreeArchive.Selection], key: SourceSnapshotID, source: SourceDeclaration,
+    in root: URL, offline: Bool, beforeMerge: () -> Void = {}
+  ) throws {
     try requireOpen()
     let exactPin = RetentionReferences.Git(source: key.source, revision: key.revision)
     if let prior = retainedPins[exactPin], !verifiedRetainedPins.contains(exactPin) {
@@ -454,17 +539,66 @@ package final class SourceResolutionSession {
       }
       verifiedRetainedPins.insert(exactPin)
     }
-    if let lookup = expandedGit[key]?[selection] { return lookup }
-    if expandedSubtrees[key, default: []].contains(where: {
-      $0 == "." || selection.path.utf8.elementsEqual($0.utf8)
-        || selection.path.utf8.starts(with: ($0 + "/").utf8)
-    }),
-      let lookup = try Self.coveredAvailability(
-        selection, in: root, coverage: expandedPaths[key, default: .init()])
-    {
-      return lookup
+
+    func merge(
+      _ tree: URL, coverage: GitTreeArchive.Coverage,
+      lookups: [GitTreeArchive.Selection: SourceSnapshot.Lookup]
+    ) throws {
+      beforeMerge()
+      let source = try DirectoryHandle(at: tree)
+      let destination = try DirectoryHandle(at: root)
+      try Self.mergeGitTree(source, into: destination, adding: false)
+      try Self.mergeGitTree(source, into: destination, adding: true)
+      for selection in selections where selection.recursive {
+        // Only a plain directory path can stand as coverage for future requests.
+        if try Self.coveredAvailability(
+          selection, in: tree, coverage: coverage, directoryOnly: true)
+          == .available
+        {
+          expandedSubtrees[key, default: []].insert(Data(selection.path.utf8))
+        }
+      }
+      expandedPaths[key, default: .init()].entries.formUnion(coverage.entries)
+      expandedPaths[key, default: .init()].links.formUnion(coverage.links)
+      expandedPaths[key, default: .init()].gitlinks.formUnion(coverage.gitlinks)
+      expandedPaths[key, default: .init()].omittedDirectories.formUnion(coverage.omittedDirectories)
+      expandedGit[key, default: [:]].merge(lookups, uniquingKeysWith: { _, next in next })
     }
-    // The two disposable caches may already own the exact objects behind a frozen selection.
+
+    let exportKey = try capturesExactExports ? cache.exportKey(source, revision: key.revision) : nil
+    if let exportKey, selections.count == 1, let selection = selections.first {
+      for capture in acquisitions.exports(for: exportKey) {
+        let captured = capture.selections
+        let coverage = capture.coverage
+        let lookup: SourceSnapshot.Lookup?
+        if captured.contains(selection) {
+          lookup =
+            selection.optional
+            ? coverage.optionalSelections[selection] ?? .spellingMiss
+            : .available
+        } else if captured.contains(where: {
+          $0.recursive && Self.subtree(Data($0.path.utf8), contains: selection.path)
+        }) {
+          lookup = try Self.coveredAvailability(selection, in: capture.tree, coverage: coverage)
+        } else {
+          lookup = nil
+        }
+        if let lookup {
+          // The verified capture is private. Keep its complete coverage for later lookups.
+          try merge(capture.tree, coverage: coverage, lookups: [selection: lookup])
+          for request in captured where request.recursive {
+            if try Self.coveredAvailability(
+              request, in: capture.tree, coverage: coverage, directoryOnly: true) == .available
+            {
+              expandedSubtrees[key, default: []].insert(Data(request.path.utf8))
+            }
+          }
+          return
+        }
+      }
+    }
+
+    // The disposable caches can already own the objects behind a frozen selection.
     let available: SourceCache
     if try temporaryCache.catalogRevision(key.revision, source: source) == key.revision {
       available = temporaryCache
@@ -475,31 +609,26 @@ package final class SourceResolutionSession {
     }
     var coverage = GitTreeArchive.Coverage()
     try available.withGitSelection(
-      source, revision: key.revision, selections: [selection], offline: true,
+      source, revision: key.revision, selections: selections, offline: true,
+      ordinarySiblings: selections.count > 1,
       observingCoverage: { coverage = $0 },
       { tree in
-        let source = try DirectoryHandle(at: tree)
-        let destination = try DirectoryHandle(at: root)
-        try Self.mergeGitTree(source, into: destination, adding: false)
-        try Self.mergeGitTree(source, into: destination, adding: true)
-        // Recursive extraction checks nested links under either policy. Only a plain
-        // directory path can stand as coverage for future requests.
-        if selection.recursive,
-          try Self.coveredAvailability(selection, in: tree, coverage: coverage, directoryOnly: true)
-            == .available
-        {
-          expandedSubtrees[key, default: []].insert(selection.path)
+        let lookups = Dictionary(
+          uniqueKeysWithValues: selections.map { selection in
+            (
+              selection,
+              selection.optional
+                ? coverage.optionalSelections[selection] ?? .spellingMiss
+                : .available
+            )
+          })
+        try merge(tree, coverage: coverage, lookups: lookups)
+        if let exportKey {
+          try acquisitions.retainExport(
+            tree, for: exportKey, selections: selections, coverage: coverage)
         }
       }
     )
-    expandedPaths[key, default: .init()].entries.formUnion(coverage.entries)
-    expandedPaths[key, default: .init()].links.formUnion(coverage.links)
-    expandedPaths[key, default: .init()].gitlinks.formUnion(coverage.gitlinks)
-    expandedPaths[key, default: .init()].omittedDirectories.formUnion(coverage.omittedDirectories)
-    let lookup =
-      selection.optional ? coverage.optionalSelections[selection] ?? .spellingMiss : .available
-    expandedGit[key, default: [:]][selection] = lookup
-    return lookup
   }
 
   /// A nil result requires an exact tree walk.
@@ -694,8 +823,8 @@ package final class SourceResolutionSession {
         marker.sources, reference: bundleContainer!.lastPathComponent)
     }
     let origin = try DirectoryHandle(at: input)
-    let destination = try DirectoryHandle(at: workspace)
-    try destination.copy(root.lastPathComponent, from: origin, named: ".") { _ in
+    try workspaceDirectory.copy(root.lastPathComponent, from: origin, named: ".", durable: false) {
+      _ in
       try Task.checkCancellation()
     }
     try Self.validateLinks(root)
@@ -770,13 +899,12 @@ package final class SourceResolutionSession {
     try requireOpen()
     let id = SourceSnapshotID(source: source, revision: revision)
     if let existing = borrowed[id] { return existing }
-    let root = workspace.appendingPathComponent(UUID().uuidString)
-    try FileSystem.createDirectory(at: root)
+    let root = try workspaceDirectory.makeDirectory(UUID().uuidString, syncParent: false).url
     for path in files.keys.sorted() {
       try Task.checkCancellation()
       let file = try PathSafety.resolvedChild(base: root, subpath: path)
-      try FileSystem.createDirectory(at: file.deletingLastPathComponent())
-      try FileSystem.write(files[path]!, to: file)
+      try FileSystem.createDirectory(at: file.deletingLastPathComponent(), durable: false)
+      try FileSystem.write(files[path]!, to: file, durable: false)
       try FileManager.default.setAttributes(
         [.posixPermissions: executableFlags[path] == true ? 0o755 : 0o644], ofItemAtPath: file.path)
     }
@@ -869,33 +997,14 @@ package final class SourceResolutionSession {
     _ source: SourceDeclaration, _ body: (SourceRevision, URL) throws -> T
   ) throws -> T {
     try requireOpen()
-    try sourcePolicy.require(source, environment: store.environment)
-    let identity = try source.identity(environment: store.environment)
-    let effective = LockedSource(
-      kind: source.kind, url: source.kind == .git ? source.gitURL : nil,
-      requirement: source.requirement, path: source.path)
-    if let snapshot = snapshots.first(where: { $0.identity == identity && $0.source == effective })
-    {
-      return try body(snapshot.pin, snapshot.root)
+    if case .git = try cache.route(source), cache.anonymousAcquisition(source) == nil {
+      return try cache.withResolvedSnapshot(source, cacheSource: mode == .persistentCache, body)
     }
-    if source.kind == .local, try isGitSource(source) {
-      guard let first = try candidates(for: source, requirements: [source.requirement]).first else {
-        throw CoreError.notFound("Git source has no matching revision: " + source.location)
-      }
-      let view = try snapshot(source, at: first)
-      _ = try view.directory()
-      snapshots.append(.init(identity: identity, source: effective, pin: first, root: view.root))
-      return try body(first, view.root)
+    guard let pin = try candidates(for: source, requirements: [source.requirement]).first else {
+      throw CoreError.notFound("Git source has no matching revision: " + source.location)
     }
-    let snapshot = try cache.withResolvedSnapshot(source, cacheSource: mode == .persistentCache) {
-      pin, tree in
-      let root = workspace.appendingPathComponent(UUID().uuidString)
-      try FileSystem.withAccessErrors(at: root) {
-        try FileManager.default.copyItem(at: tree, to: root)
-      }
-      return Snapshot(identity: identity, source: effective, pin: pin, root: root)
-    }
-    snapshots.append(snapshot)
-    return try body(snapshot.pin, snapshot.root)
+    let view = try snapshot(source, at: pin)
+    _ = try view.directory()
+    return try body(pin, view.root)
   }
 }

@@ -960,6 +960,7 @@ final class TransactionLockContext {
   var existingProjectRoot: ExistingProjectRoot?
   var projectRootDirectory: DirectoryHandle?
   private var scopeDirectory: DirectoryHandle?
+  private var scopeDurablyAdmitted = false
   private var scopeDescriptor: Int32?
   private var scopeLockIdentity: FileObjectIdentity?
   private var codexCommandLocks: [Data: CodexHostCommandLock] = [:]
@@ -1030,7 +1031,9 @@ final class TransactionLockContext {
     }
   }
 
-  func bindScope(_ directory: DirectoryHandle, descriptor: Int32) throws {
+  func bindScope(_ directory: DirectoryHandle, descriptor: Int32, durablyAdmitted: Bool = false)
+    throws
+  {
     var info = stat()
     guard fstat(descriptor, &info) == 0,
       try directory.info(".agents.lock").map(FileObjectIdentity.init) == FileObjectIdentity(info)
@@ -1039,6 +1042,13 @@ final class TransactionLockContext {
     scopeDescriptor = descriptor
     scopeLockIdentity = FileObjectIdentity(info)
     try validateScope()
+    scopeDurablyAdmitted = writable && durablyAdmitted
+  }
+
+  func durablyAdmittedScope() throws -> DirectoryHandle? {
+    guard scopeDurablyAdmitted else { return nil }
+    try validateScope()
+    return scopeDirectory
   }
 
   func validateScope() throws {
