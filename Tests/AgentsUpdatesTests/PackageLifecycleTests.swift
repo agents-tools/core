@@ -3,6 +3,7 @@ import AgentsManifest
 import CPlatform
 import Foundation
 import StateTestSupport
+import Synchronization
 import Testing
 
 @testable import AgentsCore
@@ -124,7 +125,7 @@ struct PackageLifecycleTests {
   }
 
   @Test func confirmationClaimsOnceAndFreshReviewRunsAgain() async throws {
-    try await runHighPriorityLifecycleTest {
+    try await runSerializedLifecycleBarrierTest {
       try await Self.checkConfirmationClaimsOnce()
     }
   }
@@ -246,7 +247,7 @@ struct PackageLifecycleTests {
   }
 
   @Test func saveThenEnableDetectsInterveningGrantAndRevocation() async throws {
-    try await runHighPriorityLifecycleTest {
+    try await runSerializedLifecycleBarrierTest {
       try await Self.checkSaveThenEnable()
     }
   }
@@ -433,7 +434,7 @@ struct PackageLifecycleTests {
   }
 
   @Test func completedRevocationWaitsForHandoffAndWithholdsRemainingStarts() async throws {
-    try await runHighPriorityLifecycleTest {
+    try await runSerializedLifecycleBarrierTest {
       try await Self.checkCompletedRevocation()
     }
   }
@@ -629,8 +630,43 @@ struct PackageLifecycleTests {
   }
 
   @Test func cancelledCommandWaitsForTerminationGraceBeforeKill() async throws {
-    try await runHighPriorityLifecycleTest {
+    let operation = Task(priority: .high) {
       try await Self.checkCommandCancellation()
+    }
+    try await withCheckedThrowingContinuation {
+      (continuation: CheckedContinuation<Void, any Error>) in
+      let settled = Mutex<CheckedContinuation<Void, any Error>?>(continuation)
+      let watchdog = Task(priority: .high) {
+        try? await Task.sleep(for: .seconds(30))
+        guard !Task.isCancelled else { return }
+        operation.cancel()
+        if let pending = settled.withLock({ value in
+          let current = value
+          value = nil
+          return current
+        }) {
+          pending.resume(
+            throwing: CoreError.invalidState("Lifecycle command cancellation exceeded 30s watchdog")
+          )
+        }
+      }
+      Task(priority: .high) {
+        let outcome: Result<Void, any Error>
+        do {
+          try await operation.value
+          outcome = .success(())
+        } catch {
+          outcome = .failure(error)
+        }
+        watchdog.cancel()
+        if let pending = settled.withLock({ value in
+          let current = value
+          value = nil
+          return current
+        }) {
+          pending.resume(with: outcome)
+        }
+      }
     }
   }
 
@@ -693,6 +729,44 @@ struct PackageLifecycleTests {
       #expect(result.post.first?.withholding == .packageDidNotComplete)
       #expect(!fixture.exists(fixture.counter))
     }
+  }
+}
+
+/// Serializes tests whose synchronous checkpoint callback blocks on a semaphore,
+/// ensuring at most one cooperative worker is held at a time on small CI runners.
+private actor LifecycleBarrierGate {
+  static let shared = LifecycleBarrierGate()
+  private var busy = false
+  private var waiters: [CheckedContinuation<Void, Never>] = []
+
+  func acquire() async {
+    if busy {
+      await withCheckedContinuation { waiters.append($0) }
+    } else {
+      busy = true
+    }
+  }
+
+  func release() {
+    if !waiters.isEmpty {
+      let next = waiters.removeFirst()
+      next.resume()
+    } else {
+      busy = false
+    }
+  }
+}
+
+private func runSerializedLifecycleBarrierTest(
+  _ body: @escaping @Sendable () async throws -> Void
+) async throws {
+  await LifecycleBarrierGate.shared.acquire()
+  do {
+    try await runHighPriorityLifecycleTest(body)
+    await LifecycleBarrierGate.shared.release()
+  } catch {
+    await LifecycleBarrierGate.shared.release()
+    throw error
   }
 }
 

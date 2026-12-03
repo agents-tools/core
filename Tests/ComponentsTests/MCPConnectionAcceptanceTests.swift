@@ -56,7 +56,35 @@ private final class MCPAcceptanceBundle: NSObject {}
       }
       return (result, started.duration(to: .now))
     }
-    let (result, elapsed) = await runner.value
+    let (result, elapsed): (MCPConnectionOutcome, Duration) =
+      try await withCheckedThrowingContinuation { continuation in
+        let settled = Mutex<CheckedContinuation<(MCPConnectionOutcome, Duration), any Error>?>(
+          continuation)
+        let watchdog = Task(priority: .high) {
+          try? await Task.sleep(for: .seconds(30))
+          guard !Task.isCancelled else { return }
+          runner.cancel()
+          if let pending = settled.withLock({ value in
+            let current = value
+            value = nil
+            return current
+          }) {
+            pending.resume(
+              throwing: CoreError.invalidState("MCP blocked-write cleanup exceeded 30s watchdog"))
+          }
+        }
+        Task(priority: .high) {
+          let outcome = await runner.value
+          watchdog.cancel()
+          if let pending = settled.withLock({ value in
+            let current = value
+            value = nil
+            return current
+          }) {
+            pending.resume(returning: outcome)
+          }
+        }
+      }
     #expect(
       backpressure.withLock { $0 }, "The parent never observed backpressure with the child ready")
     #expect(FileManager.default.fileExists(atPath: ready.path))
