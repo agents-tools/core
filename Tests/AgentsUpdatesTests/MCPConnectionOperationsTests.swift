@@ -71,8 +71,7 @@ final class MCPFacadeFixture {
     return directory.appendingPathComponent("MCPTestProcess")
   }
   init() throws {
-    root = FileManager.default.temporaryDirectory.appendingPathComponent(
-      "mcp-facade-" + UUID().uuidString)
+    root = try FixtureDirectory.path(prefix: "mcp-facade-")
     observation = root.appendingPathComponent("observed")
     environment = RuntimeEnvironment(
       projectDirectory: root, homeDirectory: root.appendingPathComponent("home"),

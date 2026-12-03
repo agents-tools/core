@@ -1,6 +1,7 @@
 import AgentsCore
 import Components
 import Foundation
+import StateTestSupport
 import Testing
 
 struct ImportSourceTests {
@@ -348,8 +349,7 @@ struct ImportSourceTests {
 private final class ImportSourceFixture {
   let root: URL
   init() throws {
-    root = FileManager.default.temporaryDirectory.appendingPathComponent(
-      "import-tests-" + UUID().uuidString)
+    root = try FixtureDirectory.path(prefix: "import-tests-")
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
   }
   deinit {

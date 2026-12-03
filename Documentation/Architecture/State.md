@@ -378,8 +378,10 @@ metadata with `fsync`. The last parent of each group flushes before it closes.
 A group is bounded by the device and filesystem identities and by directory
 creation checkpoints. Each parent receives its own barrier when the storage
 topology cannot establish that guarantee. An anchored writer synchronizes the
-project directory before acquiring the scope lock and reuses the admitted scope
-descriptor while it verifies the scope and lock identity.
+project directory before acquiring the scope lock. Writers reuse the scope
+descriptor from durable admission and revalidate the scope pathname and lock
+identity. A shared resource captures ancestry access on the descriptors used
+for admission and checks private metadata relative to the validated parent.
 
 ### Publication and concurrent writers
 

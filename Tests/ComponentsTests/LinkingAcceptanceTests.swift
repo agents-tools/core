@@ -209,8 +209,7 @@ private struct LinkingFixture {
   let git = FakeGitSourceBackend()
 
   init() throws {
-    root = FileManager.default.temporaryDirectory.appendingPathComponent(
-      "linking-acceptance-\(UUID().uuidString)", isDirectory: true)
+    root = try FixtureDirectory.path(prefix: "linking-acceptance-")
     project = root.appendingPathComponent("project", isDirectory: true)
     home = root.appendingPathComponent("home", isDirectory: true)
     try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)

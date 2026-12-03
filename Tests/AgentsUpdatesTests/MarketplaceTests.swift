@@ -3,6 +3,7 @@ import AgentsManifest
 import AgentsSkills
 import AgentsUpdates
 import Foundation
+import StateTestSupport
 import Testing
 
 @Suite("Versioned team marketplace", .functionalFileSystem)
@@ -329,8 +330,7 @@ private final class MarketplaceFixture {
   let environment: RuntimeEnvironment
 
   init() throws {
-    root = FileManager.default.temporaryDirectory.appendingPathComponent(
-      "marketplace-tests-" + UUID().uuidString)
+    root = try FixtureDirectory.path(prefix: "marketplace-tests-")
     catalog = root.appendingPathComponent("catalog")
     environment = RuntimeEnvironment(
       projectDirectory: root.appendingPathComponent("producer"),

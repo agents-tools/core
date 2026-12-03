@@ -95,6 +95,16 @@ struct FileSnapshot: Codable, Equatable, Sendable {
     return try capture(url.lastPathComponent, from: parent, maximumFileBytes: maximumFileBytes)
   }
 
+  static func captureFile(
+    _ name: String, from parent: DirectoryHandle, maximumFileBytes: Int? = nil
+  ) throws -> Capture {
+    if let info = try parent.info(name), info.st_mode & S_IFMT != S_IFREG {
+      throw CoreError.unsafePath(
+        "expected regular file: \(parent.url.appendingPathComponent(name).path)")
+    }
+    return try capture(name, from: parent, maximumFileBytes: maximumFileBytes)
+  }
+
   /// The snapshot and content verification consume the same opened-file bytes.
   static func capture(
     _ name: String, from parent: DirectoryHandle, maximumFileBytes: Int? = nil

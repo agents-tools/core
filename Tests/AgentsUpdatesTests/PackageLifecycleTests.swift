@@ -843,8 +843,7 @@ final class LifecycleFixture: @unchecked Sendable {
 
   init() throws {
     let nonce = UUID().uuidString
-    root = FileManager.default.temporaryDirectory
-      .resolvingSymlinksInPath().appendingPathComponent("package-lifecycle-" + nonce)
+    root = try FixtureDirectory.path(prefix: "package-lifecycle-").resolvingSymlinksInPath()
     project = root.appendingPathComponent("project")
     secondProject = root.appendingPathComponent("project-two")
     home = root.appendingPathComponent("home")

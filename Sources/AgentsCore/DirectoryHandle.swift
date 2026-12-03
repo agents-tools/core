@@ -78,11 +78,16 @@ package final class DirectoryHandle {
     }
   }
 
+  struct AncestryAccess {
+    let beforeCreation: (Int32) throws -> Void
+    let openedChild: (Int32, Int32) throws -> Void
+  }
+
   /// With `create`, every component's parent is synced. Checkpoints mark only components
   /// this call creates, so their names and number do not depend on the host path.
   init(
     at url: URL, create: Bool = false, reportMissing: Bool = false, durable: Bool = true,
-    checkpoint: (AncestryStep) throws -> Void = { _ in }
+    access: AncestryAccess? = nil, checkpoint: (AncestryStep) throws -> Void = { _ in }
   ) throws {
     self.url = url.standardizedFileURL
     var current = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
@@ -119,6 +124,7 @@ package final class DirectoryHandle {
               pending = false
             }
           #endif
+          try access?.beforeCreation(current)
           try Self.ancestryBeforeCreate?(current, component)
           created = mkdirat(current, component, 0o700) == 0
           guard created || errno == EEXIST,
@@ -154,6 +160,7 @@ package final class DirectoryHandle {
             try FileSystem.requireAccess(
               R_OK | W_OK | X_OK, at: self.url, parent: next, name: ".")
           }
+          try access?.openedChild(current, next)
           if durable {
             // An existing entry may have been published by an interrupted creator.
             #if os(macOS)
@@ -224,8 +231,14 @@ package final class DirectoryHandle {
     }
   #endif
 
+  /// Takes ownership of a directory descriptor obtained by a checked ancestry walk.
+  init(owning descriptor: Int32, at url: URL) {
+    self.descriptor = descriptor
+    self.url = url
+  }
+
   private init(parent: DirectoryHandle, name: String) throws {
-    url = parent.url.appendingPathComponent(name)
+    url = parent.url.appendingPathComponent(name, isDirectory: true)
     descriptor = openat(parent.descriptor, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
     guard descriptor >= 0 else {
       throw FileSystem.posixError(
@@ -237,6 +250,19 @@ package final class DirectoryHandle {
 
   func child(_ name: String) throws -> DirectoryHandle {
     try DirectoryHandle(parent: self, name: name)
+  }
+
+  /// Reuses a namespace prefix that the caller has just validated.
+  func openDescendant(at target: URL) throws -> DirectoryHandle? {
+    let path = url.path.utf8
+    let requested = target.path.utf8
+    if requested.elementsEqual(path) { return self }
+    guard requested.starts(with: path) else { return nil }
+    let relative = requested.dropFirst(path.count)
+    guard relative.first == 47 else { return nil }
+    return try relative.split(separator: 47).reduce(self) {
+      try $0.child(String(decoding: $1, as: UTF8.self))
+    }
   }
 
   /// Opens a child directory only if it is still the generation `expected` described.

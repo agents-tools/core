@@ -21,8 +21,7 @@ final class LinkFixture {
 
   init(realGit: Bool = false) throws {
     fakeGit = realGit ? nil : FakeGitSourceBackend()
-    root = FileManager.default.temporaryDirectory.appendingPathComponent(
-      "component-tests-" + UUID().uuidString)
+    root = try FixtureDirectory.path(prefix: "component-tests-")
     project = root.appendingPathComponent("project")
     home = root.appendingPathComponent("home")
     try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)

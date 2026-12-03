@@ -1,5 +1,6 @@
 import AgentsCore
 import Foundation
+import StateTestSupport
 import Synchronization
 import Testing
 
@@ -30,8 +31,7 @@ private final class WatchdogContinuation<Value: Sendable>: Sendable {
 
 @Suite struct MCPConnectionAcceptanceTests {
   @Test func deadlineInterruptsBlockedInitializeWrite() async throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(
-      "mcp-blocked-write-" + UUID().uuidString)
+    let root = try FixtureDirectory.path(prefix: "mcp-blocked-write-")
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
 

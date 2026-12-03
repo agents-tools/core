@@ -14,8 +14,7 @@ final class InstructionFixture {
 
   init(realGit: Bool = false) throws {
     fakeGit = realGit ? nil : FakeGitSourceBackend()
-    root = FileManager.default.temporaryDirectory.appendingPathComponent(
-      "instruction-tests-" + UUID().uuidString)
+    root = try FixtureDirectory.path(prefix: "instruction-tests-")
     project = root.appendingPathComponent("project")
     home = root.appendingPathComponent("home")
     repo = root.appendingPathComponent("rules")

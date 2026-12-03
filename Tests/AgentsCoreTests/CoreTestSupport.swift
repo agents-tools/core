@@ -1,11 +1,11 @@
 import Foundation
+import StateTestSupport
 import Testing
 
 @testable import AgentsCore
 
 func temporaryDirectory() throws -> URL {
-  let url = FileManager.default.temporaryDirectory
-    .appendingPathComponent("agents-tests-" + UUID().uuidString)
+  let url = try FixtureDirectory.path(prefix: "agents-tests-")
   try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
   return url
 }

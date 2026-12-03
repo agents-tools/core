@@ -110,24 +110,38 @@ final class TransactionSession {
   }
 
   func requireScope() throws {
-    try TransactionLockContext.validateHeldScope(journal.scope)
     try SharedResource.validateAll(resources)
-    guard try DirectoryHandle(at: directory.url).identity == journal.scope else {
+    // Recheck the live scope after shared-resource validation and before journal writes.
+    let scopeValidated = try TransactionLockContext.validateHeldScope(
+      journal.scope, matching: directory)
+    guard try scopeValidated || DirectoryHandle(at: directory.url).identity == journal.scope else {
       throw CoreError.invalidState("transaction scope identity changed")
     }
   }
 
   func requireParent(_ index: Int) throws {
     try requireScope()
-    let root = String(journal.entries[index].path.split(separator: "/").first!)
+    let entry = journal.entries[index]
+    let root = String(entry.path.split(separator: "/").first!)
+    var validatedRoot = directory
     if let logical = nativeRoots[root] {
-      guard try DirectoryHandle(at: logical.physicalDirectory()).identity == journal.roots[root]
+      guard let current = try logical.openPhysicalDirectory().handle,
+        try current.identity == journal.roots[root]
       else { throw conflict(index, "registered root changed after preparation") }
+      validatedRoot = current
     }
-    try journal.entries[index].security.ancestry?.validate(at: parents[index].url)
-    guard
-      try DirectoryHandle(at: parents[index].url).identity == journal.entries[index].parentIdentity
-    else {
+    let url = parents[index].url
+    let current: DirectoryHandle
+    if let ancestry = entry.security.ancestry {
+      let observed = try ancestry.validateOpening(at: url)
+      guard let opened = observed.handle else {
+        throw conflict(index, "destination parent changed")
+      }
+      current = opened
+    } else {
+      current = try validatedRoot.openDescendant(at: url) ?? DirectoryHandle(at: url)
+    }
+    guard try current.identity == entry.parentIdentity else {
       throw conflict(index, "destination parent changed")
     }
   }

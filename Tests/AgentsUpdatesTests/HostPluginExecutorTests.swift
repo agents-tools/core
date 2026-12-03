@@ -276,8 +276,7 @@ final class HostPluginFixture: Sendable {
   var project: URL { environment.projectDirectory }
 
   init(variables: [String: String] = [:]) throws {
-    root = FileManager.default.temporaryDirectory.appendingPathComponent(
-      "host-plugin-tests-" + UUID().uuidString)
+    root = try FixtureDirectory.path(prefix: "host-plugin-tests-")
     environment = RuntimeEnvironment(
       projectDirectory: root.appendingPathComponent("project"),
       homeDirectory: root.appendingPathComponent("home"), environment: variables)

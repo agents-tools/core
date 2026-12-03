@@ -58,9 +58,10 @@ extension StateStore {
     for route in NativeTargetRoute.allCases {
       roots[route.root] = try? route.logicalDirectory(environment).resolvingSymlinksInPath()
     }
+    var namedRoutes: [String: NativeTargetRoute] = [:]
     for route in TransactionLockContext.current(self)?.requestedRoutes ?? []
     where route.isNamed && route.permits(scope) {
-      roots[route.root] = try? route.physicalDirectory(environment)
+      namedRoutes[route.root] = route
     }
     if let committed {
       for deployment in committed.deployments {
@@ -69,8 +70,11 @@ extension StateStore {
           route.permits(scope), deployment.target.path.utf8.elementsEqual(route.basename.utf8),
           Set(deployment.recipients).isSubset(of: route.knownReaders)
         else { continue }
-        roots[key] = try? route.physicalDirectory(environment)
+        namedRoutes[key] = route
       }
+    }
+    for (key, route) in namedRoutes {
+      roots[key] = try? route.physicalDirectory(environment)
     }
     return roots
   }

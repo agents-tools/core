@@ -464,7 +464,11 @@ package final class FileTransaction {
       guard evidence.snapshot?.digest == record.digest,
         evidence.snapshot?.identity == record.access.identity
       else { throw CoreError.invalidState("materialized preimage differs from its receipt") }
-      let parent = try DirectoryHandle(at: evidence.physicalURL.deletingLastPathComponent())
+      let opening = try DirectoryAccessEvidence.captureOpening(
+        at: evidence.physicalURL.deletingLastPathComponent())
+      guard let parent = opening.handle else {
+        throw CoreError.invalidState("materialized preimage parent disappeared")
+      }
       _ = try parent.requirePrivateAccess(destination.lastPathComponent, matching: record.access)
       security.preimage = .privateMaterialization
       security.preimageAccess = record.access
@@ -472,7 +476,7 @@ package final class FileTransaction {
       try TreeMemberAccess.verify(
         record.treeAccess, snapshot: evidence.snapshot!, named: destination.lastPathComponent,
         in: parent, requirePrivate: true)
-      security.ancestry = try DirectoryAccessEvidence.capture(at: parent.url)
+      security.ancestry = opening.ancestry
     }
     return (path, evidence, security)
   }
@@ -669,8 +673,8 @@ package final class FileTransaction {
       }
       var security = request.security
       if let ancestry = security.ancestry {
-        try ancestry.validate(at: parents[index].url, allowingCreation: true)
-        security.ancestry = try DirectoryAccessEvidence.capture(at: parents[index].url)
+        let current = try ancestry.validateOpening(at: parents[index].url, allowingCreation: true)
+        security.ancestry = current.ancestry
       }
       entries.append(
         .init(

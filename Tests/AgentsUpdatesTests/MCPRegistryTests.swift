@@ -677,8 +677,7 @@ private final class RegistryFixture {
   private var port: Int?
 
   private init() throws {
-    root = FileManager.default.temporaryDirectory.appendingPathComponent(
-      "mcp-registry-" + UUID().uuidString)
+    root = try FixtureDirectory.path(prefix: "mcp-registry-")
     let launcher = root.appendingPathComponent("launcher")
     launchMarker = launcher.appendingPathComponent("started")
     environment = RuntimeEnvironment(

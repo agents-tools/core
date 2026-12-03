@@ -1,6 +1,7 @@
 import AgentsCore
 import Components
 import Foundation
+import StateTestSupport
 import Testing
 
 struct ImportProfileTests {
@@ -705,8 +706,7 @@ struct ImportProfileTests {
 private final class ImportProfileFixture {
   let root: URL
   init() throws {
-    root = FileManager.default.temporaryDirectory.appendingPathComponent(
-      "import-profiles-" + UUID().uuidString)
+    root = try FixtureDirectory.path(prefix: "import-profiles-")
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
   }
   deinit { try? FileManager.default.removeItem(at: root) }

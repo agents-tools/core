@@ -155,7 +155,7 @@ final class TransactionFixture {
   let store: StateStore
   init(copying seed: URL? = nil) throws {
     let files = FileManager.default
-    root = files.temporaryDirectory.appendingPathComponent("agents-tests-" + UUID().uuidString)
+    root = try FixtureDirectory.path(prefix: "agents-tests-")
     store = StateStore(
       scope: .project,
       environment: RuntimeEnvironment(

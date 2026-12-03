@@ -1,6 +1,7 @@
 import AgentsCore
 import AgentsManifest
 import Foundation
+import StateTestSupport
 import Testing
 
 @testable import AgentsUpdates
@@ -476,8 +477,7 @@ private struct RegistryAcquisitionFixture {
   var cache: AcquisitionCache { AcquisitionCache(environment: environment) }
 
   init() throws {
-    root = FileManager.default.temporaryDirectory.appendingPathComponent(
-      "agents-registry-acquisition-" + UUID().uuidString)
+    root = try FixtureDirectory.path(prefix: "agents-registry-acquisition-")
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
     registry = try MCPRegistry(endpoint: URL(string: "https://registry.example.invalid")!)
     environment = RuntimeEnvironment(

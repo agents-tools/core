@@ -23,8 +23,7 @@ final class UpdateFixture {
     sharingSourcesWith peer: FakeGitSourceBackend? = nil
   ) throws {
     fakeGit = source == .realGit ? nil : FakeGitSourceBackend(sharingSourcesWith: peer)
-    root = FileManager.default.temporaryDirectory.appendingPathComponent(
-      "update-tests-" + UUID().uuidString)
+    root = try FixtureDirectory.path(prefix: "update-tests-")
     repo = root.appendingPathComponent("source")
     var environment = RuntimeEnvironment(
       projectDirectory: root, homeDirectory: root.appendingPathComponent("home"),
