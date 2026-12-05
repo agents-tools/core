@@ -125,7 +125,7 @@ struct GitTreeArchive {
 
   static var siblingArgumentBudget: Int {
     // The isolated Git environment and fixed arguments fit in the reserved space.
-    min(32 * 1024, max(0, sysconf(_SC_ARG_MAX) - 16 * 1024))
+    min(32 * 1024, max(0, sysconf(Int32(_SC_ARG_MAX)) - 16 * 1024))
   }
 
   private func git(_ args: [String], input: Data? = nil, in directory: URL? = nil) throws -> String
