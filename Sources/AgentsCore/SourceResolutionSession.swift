@@ -17,6 +17,10 @@ package final class SourceResolutionSession {
   private var archiveTrees: [PrivateSourceRecovery.Reference: URL] = [:]
   private var commits: [SourceSnapshotID: String] = [:]
   private var catalogs: [String: SourceCatalog] = [:]
+  private var fixtureCatalogs:
+    [String: (
+      catalog: SourceCatalog, resolve: @Sendable (String) -> String?
+    )] = [:]
   private var localRepositoryChecks: [URL: Bool] = [:]
   private var localCatalogs: [String: LocalGitCatalog] = [:]
   private var expandedGit: [SourceSnapshotID: [GitTreeArchive.Selection: SourceSnapshot.Lookup]] =
@@ -81,8 +85,14 @@ package final class SourceResolutionSession {
       store: store, mode: .temporary, sourcePolicy: sourcePolicy,
       requireRecordedTransport: requireRecordedTransport, stagedLocalSources: stagedLocalSources,
       acquisitions: acquisitions)
-    let result = try body(session)
-    try Task.checkCancellation()
+    let result: T
+    do {
+      result = try body(session)
+      try Task.checkCancellation()
+    } catch {
+      try? session.close()
+      throw error
+    }
     try session.close()
     return result
   }
@@ -101,6 +111,7 @@ package final class SourceResolutionSession {
     retainedPins.removeAll()
     verifiedRetainedPins.removeAll()
     localCatalogs.removeAll()
+    fixtureCatalogs.removeAll()
     localTrees.removeAll()
     borrowed.removeAll()
     evidence.removeAll()
@@ -156,7 +167,9 @@ package final class SourceResolutionSession {
       if case .revision(let object) = requirement, SourceCache.isObjectID(object) { return object }
       return nil
     }
-    if exactObjects.count == requirements.compactMap({ $0 }).count, !exactObjects.isEmpty {
+    if !exactObjects.isEmpty, exactObjects.count == requirements.compactMap({ $0 }).count,
+      fixtureCatalogs[id] == nil
+    {
       let selected = try exactObjects.map { object in
         try spending(1)
         return try commit(object, source: source)
@@ -165,42 +178,22 @@ package final class SourceResolutionSession {
     }
     if let backend = store.environment.gitSourceOverride {
       let fixtureSource = cache.fixtureSource(source)
-      var catalog: SourceCatalog
-      if let frozen = catalogs[id] {
-        catalog = frozen
+      var frozen: (catalog: SourceCatalog, resolve: @Sendable (String) -> String?)
+      if let existing = fixtureCatalogs[id] {
+        frozen = existing
       } else {
-        catalog = try backend.catalog(for: fixtureSource)
-        for _ in catalog.references { try spending(1) }
+        frozen = try backend.catalog(for: fixtureSource)
+        for _ in frozen.catalog.references { try spending(1) }
       }
       for requirement in requirements {
         guard case .revision(let expression) = requirement,
-          catalog.references[expression] == nil
+          frozen.catalog.references[expression] == nil
         else { continue }
         try spending(1)
-        let base = String(expression.prefix { $0 != "^" && $0 != "~" })
-        let suffix = expression.dropFirst(base.count)
-        if SourceCache.isObjectID(expression) {
-          catalog.references[expression] = try commit(expression, source: source)
-          continue
-        }
-        // A missing name belongs to this frozen advertisement, even if the producer adds it.
-        guard
-          let frozenRevision = GitAcquisition.reference(base, in: catalog)?.1
-            ?? catalog.references.values.first(where: { $0 == base })
-        else { continue }
-        if suffix.isEmpty {
-          catalog.references[expression] = frozenRevision
-          continue
-        }
-        do {
-          catalog.references[expression] = try backend.resolveCommit(
-            frozenRevision + suffix, of: fixtureSource, offline: false)
-        } catch CoreError.notFound {
-          continue
-        }
+        frozen.catalog.references[expression] = frozen.resolve(expression)
       }
-      catalogs[id] = catalog
-      let pins = try catalog.candidates(requirements: requirements, spending: spending)
+      fixtureCatalogs[id] = frozen
+      let pins = try frozen.catalog.candidates(requirements: requirements, spending: spending)
       for pin in pins {
         guard try commit(pin.revision, source: source) == pin.revision else {
           throw CoreError.invalidState("fixture catalog did not name an exact Git commit")

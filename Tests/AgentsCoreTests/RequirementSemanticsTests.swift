@@ -12,6 +12,8 @@ struct RequirementSemanticsTests {
     let backend = FakeGitSourceBackend()
     let first = try backend.commit(repo)
     let frozenHead = try backend.commit(repo)
+    let headPrefix = String(frozenHead.prefix(12))
+    let ancestorPrefix = String(first.prefix(12))
     var environment = RuntimeEnvironment(projectDirectory: repo, homeDirectory: repo)
     environment.gitSourceOverride = backend
     let store = StateStore(scope: .project, environment: environment)
@@ -24,6 +26,19 @@ struct RequirementSemanticsTests {
       try backend.createBranch("late", at: repo)
       #expect(try session.candidates(for: source, requirements: [.revision("late")]).isEmpty)
       #expect(try session.candidates(for: source, requirements: [.revision("late~1")]).isEmpty)
+      #expect(try session.candidates(for: source, requirements: [.revision(newHead)]).isEmpty)
+      #expect(
+        try session.candidates(for: source, requirements: [.revision(String(newHead.prefix(12)))])
+          .isEmpty)
+      #expect(
+        try session.candidates(for: source, requirements: [.revision(headPrefix)]).map(\.revision)
+          == [frozenHead])
+      #expect(
+        try session.candidates(for: source, requirements: [.revision(ancestorPrefix)])
+          .map(\.revision) == [first])
+      #expect(
+        try session.candidates(for: source, requirements: [.revision(headPrefix + "~1")])
+          .map(\.revision) == [first])
       #expect(
         try session.candidates(for: source, requirements: [.revision("main~1")]).map(\.revision)
           == [first])

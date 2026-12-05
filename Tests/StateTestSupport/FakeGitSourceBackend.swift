@@ -171,10 +171,14 @@ package final class FakeGitSourceBackend: GitSourceBackend {
       && graph.repositories.withLock { $0[path] != nil }
   }
 
-  package func catalog(for source: SourceDeclaration) throws -> SourceCatalog {
+  package func catalog(for source: SourceDeclaration) throws -> (
+    catalog: SourceCatalog, resolve: @Sendable (String) -> String?
+  ) {
     let key = try Self.key(source)
     try requireProducer(key)
-    return try repository(key) { $0.catalog }
+    return try repository(key) { repository in
+      (repository.catalog, { repository.resolve($0) })
+    }
   }
 
   package func resolveCommit(

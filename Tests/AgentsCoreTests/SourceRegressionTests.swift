@@ -7,7 +7,9 @@ import Testing
 
 @Suite("Source regressions", .functionalFileSystem)
 struct SourceRegressionTests {
-  enum CaptureExit: CaseIterable { case success, cleanupFailure, primaryFailure }
+  enum CaptureExit: CaseIterable {
+    case success, cleanupFailure, primaryFailure, primaryAndCleanupFailure
+  }
 
   @Test(arguments: CaptureExit.allCases)
   func operationOwnedCaptureCleanupIsObservable(_ exit: CaptureExit) throws {
@@ -17,9 +19,11 @@ struct SourceRegressionTests {
     let primary = CoreError.invalidState("operation failed before cleanup")
     var cleanupError: CoreError?
     var workspace: URL?
+    var retained: GitAcquisitionCaptures?
     func operation() throws {
       try GitAcquisitionCaptures.withCaptures { captures in
         let admission = captures.freshAdmission()
+        retained = admission
         let tree = root.appendingPathComponent("tree")
         try FileManager.default.createDirectory(at: tree, withIntermediateDirectories: false)
         let bytes = Data("exported source".utf8)
@@ -32,12 +36,12 @@ struct SourceRegressionTests {
         #expect(try Data(contentsOf: exported.appendingPathComponent("content")) == bytes)
         let directory = exported.deletingLastPathComponent()
         workspace = directory
-        if exit != .success {
+        if exit == .cleanupFailure || exit == .primaryAndCleanupFailure {
           try FileManager.default.moveItem(at: directory, to: displaced)
           cleanupError = .invalidState(
             "disposable workspace identity changed: " + directory.lastPathComponent)
         }
-        if exit == .primaryFailure { throw primary }
+        if exit == .primaryFailure || exit == .primaryAndCleanupFailure { throw primary }
       }
     }
 
@@ -48,10 +52,52 @@ struct SourceRegressionTests {
         guard let cleanupError else { return false }
         return (error as? CoreError) == cleanupError
       }
-    case .primaryFailure:
+    case .primaryFailure, .primaryAndCleanupFailure:
       #expect(throws: primary) { try operation() }
     }
-    #expect(!FileManager.default.fileExists(atPath: try #require(workspace).path))
+    let directory = try #require(workspace)
+    try withExtendedLifetime(#require(retained)) {
+      #expect(!FileManager.default.fileExists(atPath: directory.path))
+    }
+  }
+
+  @Test(arguments: [false, true])
+  func temporaryReadClosesAnEscapedSessionOnUnwind(_ cancelled: Bool) async throws {
+    try await Task {
+      let root = try temporaryDirectory()
+      defer { removeTemporaryDirectory(root) }
+      let source = SourceDeclaration(kind: .local, location: root.path)
+      let store = StateStore(
+        scope: .project, environment: RuntimeEnvironment(projectDirectory: root))
+      let primary = CoreError.invalidState("temporary read failed")
+      let bytes = Data("borrowed".utf8)
+      try bytes.write(to: root.appendingPathComponent("content"))
+      var retained: SourceResolutionSession?
+      var workspace: URL?
+
+      #expect {
+        try SourceResolutionSession.withTemporaryRead(store: store) { session in
+          retained = session
+          let snapshot = try session.localSnapshot(source)
+          workspace = snapshot.root.deletingLastPathComponent()
+          #expect(try Data(contentsOf: snapshot.resource("content")) == bytes)
+          if cancelled {
+            withUnsafeCurrentTask { $0?.cancel() }
+          } else {
+            throw primary
+          }
+        }
+      } throws: { error in
+        cancelled ? error is CancellationError : (error as? CoreError) == primary
+      }
+      let directory = try #require(workspace)
+      try withExtendedLifetime(#require(retained)) { session in
+        #expect(!FileManager.default.fileExists(atPath: directory.path))
+        #expect(throws: CoreError.invalidState("source session is closed")) {
+          _ = try session.localSnapshot(source)
+        }
+      }
+    }.value
   }
 
   @Test func localSnapshotsPreserveAliasedTreesMetadataAndMemoizedIdentity() throws {

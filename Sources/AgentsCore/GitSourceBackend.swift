@@ -3,7 +3,10 @@ import Foundation
 /// Provides exact Git evidence to package fixtures through the normal source and replay paths.
 package protocol GitSourceBackend: Sendable {
   func isRepository(at directory: URL) throws -> Bool
-  func catalog(for source: SourceDeclaration) throws -> SourceCatalog
+  /// The revision resolver observes the same immutable graph as the advertised catalog.
+  func catalog(for source: SourceDeclaration) throws -> (
+    catalog: SourceCatalog, resolve: @Sendable (String) -> String?
+  )
   func resolveCommit(_ expression: String, of source: SourceDeclaration, offline: Bool) throws
     -> String
   func export(

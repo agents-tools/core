@@ -48,7 +48,13 @@ package final class GitAcquisitionCaptures {
     throws -> Result
   {
     let captures = GitAcquisitionCaptures()
-    let result = try body(captures)
+    let result: Result
+    do {
+      result = try body(captures)
+    } catch {
+      try? captures.cleanup()
+      throw error
+    }
     try captures.cleanup()
     return result
   }
