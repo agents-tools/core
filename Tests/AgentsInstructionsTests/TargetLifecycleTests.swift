@@ -3,9 +3,10 @@ import AgentsInstructions
 import AgentsManifest
 import AgentsUpdates
 import Foundation
+import StateTestSupport
 import Testing
 
-@Suite("Own instructions and generated targets")
+@Suite("Own instructions and generated targets", .functionalFileSystem)
 struct TargetLifecycleTests {
   @Test func doctorReportsAnOwnFileReplacedByADirectory() throws {
     let fixture = try InstructionFixture()
@@ -132,7 +133,6 @@ struct TargetLifecycleTests {
   @Test func userTargetsScopeByTheLineAlone() throws {
     let fixture = try InstructionFixture()
     try fixture.section("swift", paths: ["**/*.swift"])
-    try fixture.commit()
     try fixture.add(scope: .user, agents: [.codex])
     #expect(
       try String(
@@ -157,7 +157,6 @@ struct TargetLifecycleTests {
     try fixture.own("outside", body: "Read [up](../home/x.md).")
     #expect(throws: InstructionError.self) { try fixture.addOwn(names: ["outside"]) }
     try fixture.section("linked", body: "See [guide](guide.md).")
-    try fixture.commit()
     #expect(throws: InstructionError.self) {
       try fixture.add(names: ["linked"], scope: .user, agents: [.codex])
     }
@@ -170,7 +169,6 @@ struct TargetLifecycleTests {
     try FileManager.default.createDirectory(
       at: fixture.project.appendingPathComponent("Sources"), withIntermediateDirectories: true)
     try fixture.section("shared")
-    try fixture.commit()
     try fixture.add(scope: .user, agents: [.codex])
     try fixture.own("guide")
     try fixture.own("sources", paths: ["Sources/**"])

@@ -7,7 +7,7 @@ import Testing
 
 // Each case launches multiple Git children. Serializing this suite leaves queue capacity
 // for the asynchronous registry fixture's readiness deadline.
-@Suite(.serialized, .enabled(if: GitHTTPSFixture.toolsAvailable))
+@Suite(.functionalFileSystem, .enabled(if: GitHTTPSFixture.toolsAvailable))
 struct GitAcquisitionTests {
   @Test func productionUpdateReusesExactObjectsAndRetainsOfflineLinks() throws {
     let fixture = try GitHTTPSFixture()

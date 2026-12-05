@@ -4,7 +4,7 @@ import Testing
 
 @testable import AgentsCore
 
-@Suite("Read-only watch inspection")
+@Suite("Read-only watch inspection", .functionalFileSystem)
 struct WatchInspectionTests {
   @Test(arguments: [
     TransactionCheckpoint.publication(0, .exchanged).name,

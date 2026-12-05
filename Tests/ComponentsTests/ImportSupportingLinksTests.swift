@@ -1,5 +1,6 @@
 import AgentsCore
 import Foundation
+import StateTestSupport
 import Testing
 
 @testable import Components
@@ -10,6 +11,7 @@ import Testing
   import Glibc
 #endif
 
+@Suite(.functionalFileSystem)
 struct ImportSupportingLinksTests {
   @Test(arguments: [
     SourceImportProfile.claudePluginV1, .cursorPluginV1, .geminiExtensionV1,

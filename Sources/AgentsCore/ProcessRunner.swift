@@ -132,22 +132,28 @@ package enum ProcessRunner {
     ]
   }
 
-  static let isolatedGitOptions = [
-    "-c", "core.hooksPath=/dev/null",
-    "-c", "credential.helper=",
-    "-c", "http.extraHeader=",
-    "-c", "http.proxy=",
-    "-c", "http.followRedirects=false",
-    "-c", "http.sslVerify=true",
-    "-c", "http.lowSpeedLimit=1",
-    "-c", "http.lowSpeedTime=30",
-    "-c", "fetch.fsckObjects=true",
-    "-c", "transfer.fsckObjects=true",
-    "-c", "gc.auto=0",
-    "-c", "maintenance.auto=false",
-    "-c", "core.fsync=objects,reference,pack-metadata",
-    "-c", "core.fsyncMethod=fsync",
-  ]
+  static var gitSynchronizationOptions: [String] {
+    DirectoryHandle.usesStrictSynchronization
+      ? ["-c", "core.fsync=objects,reference,pack-metadata", "-c", "core.fsyncMethod=fsync"]
+      : ["-c", "core.fsync=none"]
+  }
+
+  static var isolatedGitOptions: [String] {
+    [
+      "-c", "core.hooksPath=/dev/null",
+      "-c", "credential.helper=",
+      "-c", "http.extraHeader=",
+      "-c", "http.proxy=",
+      "-c", "http.followRedirects=false",
+      "-c", "http.sslVerify=true",
+      "-c", "http.lowSpeedLimit=1",
+      "-c", "http.lowSpeedTime=30",
+      "-c", "fetch.fsckObjects=true",
+      "-c", "transfer.fsckObjects=true",
+      "-c", "gc.auto=0",
+      "-c", "maintenance.auto=false",
+    ] + gitSynchronizationOptions
+  }
 
   static func unpackGitArchive(_ archive: URL, into directory: URL) throws {
     let output = try execute(

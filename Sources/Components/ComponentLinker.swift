@@ -16,6 +16,26 @@ package enum ComponentLinker {
     instructionsOnly: Bool = false,
     _ body: (LinkedComponents, SourceResolutionSession) throws -> T
   ) throws -> T {
+    try withLinkedComponents(
+      document: document, store: store, platform: platform, preserving: pins,
+      directPins: directPins, retaining: ledger, sourcePolicy: sourcePolicy,
+      organization: organization, admitOrganization: admitOrganization,
+      stagedLocalSources: stagedLocalSources, acquisitions: acquisitions,
+      instructionsOnly: instructionsOnly, budget: LinkBudget(), body)
+  }
+
+  static func withLinkedComponents<T>(
+    document: DeclarationDocument, store: StateStore, platform: DeclarationPlatform,
+    preserving pins: [String: SourceRevision] = [:],
+    directPins: [ComponentKey: SourceRevision] = [:],
+    retaining ledger: ResolvedLedger? = nil, sourcePolicy: EffectiveSourcePolicy = .init(),
+    organization: OrganizationPolicyEvaluator = .init(chains: []),
+    admitOrganization: @escaping @Sendable ([OrganizationPolicyFinding]) throws -> Void = { _ in },
+    stagedLocalSources: [String: URL] = [:], acquisitions: GitAcquisitionCaptures? = nil,
+    instructionsOnly: Bool = false,
+    budget: LinkBudget,
+    _ body: (LinkedComponents, SourceResolutionSession) throws -> T
+  ) throws -> T {
     if let ledger {
       try ResolvedLedgerCodec.checkModel(ledger, limits: .standard)
       try ledger.validate()
@@ -32,7 +52,7 @@ package enum ComponentLinker {
         document: document, store: store, platform: platform,
         session: session, directPins: directPins, retainedLedger: ledger,
         organization: organization, admitOrganization: admitOrganization,
-        instructionsOnly: instructionsOnly)
+        instructionsOnly: instructionsOnly, budget: budget)
       let graph = try linker.solve(preserving: pins)
       return try body(graph, session)
     }

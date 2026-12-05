@@ -536,11 +536,33 @@ struct GitTreeArchive {
     guard fields.count == files.count * 3 else {
       throw integrity(".", "invalid archive attributes")
     }
+    let substitutions = files.enumerated().compactMap { index, file in
+      fields[index * 3 + 2] == "set" ? file : nil
+    }
+    let objects = Set(substitutions.map(\.oid)).sorted()
+    var sizes: [String: Int] = [:]
+    if objects.count > 1 {
+      let output = try git(
+        ["cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)"],
+        input: Data((objects.joined(separator: "\n") + "\n").utf8))
+      let records = output.split(separator: "\n")
+      guard records.count == objects.count else { throw integrity(".", "invalid Git blob sizes") }
+      for (object, record) in zip(objects, records) {
+        let fields = record.split(separator: " ")
+        if fields.count == 3, fields[0] == object, fields[1] == "blob",
+          let size = Int(fields[2]), size >= 0
+        {
+          sizes[object] = size
+        }
+      }
+    }
     var stateful = false
-    for (index, file) in files.enumerated() where fields[index * 3 + 2] == "set" {
+    for file in substitutions {
       let path = String(decoding: file.path, as: UTF8.self)
-      let size = try git(["cat-file", "-s", file.oid]).trimmingCharacters(in: .newlines)
-      guard let bytes = Int(size), bytes >= 0, bytes <= LedgerLimits.standard.resourceBytes else {
+      let size =
+        try sizes[file.oid]
+        ?? Int(git(["cat-file", "-s", file.oid]).trimmingCharacters(in: .newlines))
+      guard let bytes = size, bytes >= 0, bytes <= LedgerLimits.standard.resourceBytes else {
         throw UnverifiableGitArchive(revision: revision, path: path)
       }
       let args = ["cat-file", "blob", file.oid]

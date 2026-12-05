@@ -13,7 +13,11 @@ final class UpdateFixture {
   let environment: RuntimeEnvironment
   let store: StateStore
 
-  init(scope: InstallScope = .project) throws {
+  enum Source {
+    case empty, local, git
+  }
+
+  init(scope: InstallScope = .project, source: Source = .git) throws {
     root = FileManager.default.temporaryDirectory.appendingPathComponent(
       "update-tests-" + UUID().uuidString)
     repo = root.appendingPathComponent("source")
@@ -25,13 +29,8 @@ final class UpdateFixture {
       for directory in [root, repo, environment.homeDirectory] {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
       }
-      try git(["init", "--initial-branch=main"])
-      try git(["config", "user.name", "Fixture"])
-      try git(["config", "user.email", "fixture@example.invalid"])
-      try git(["config", "maintenance.auto", "false"])
-      try git(["config", "gc.auto", "0"])
-      try writeSource("old")
-      try commit()
+      if source != .empty { try writeSource("old") }
+      if source == .git { try commit() }
     } catch {
       try? FileManager.default.removeItem(at: root)
       throw error
@@ -44,9 +43,8 @@ final class UpdateFixture {
 
   @discardableResult
   func git(_ args: [String]) throws -> String {
-    try ProcessRunner.run(
-      "/usr/bin/env", arguments: ["git", "-C", repo.path, "-c", "commit.gpgsign=false"] + args
-    ).stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+    try FixtureGit.initialize(repo)
+    return try FixtureGit.run(repo, ["-c", "commit.gpgsign=false"] + args)
   }
 
   func write(_ text: String, to url: URL) throws {

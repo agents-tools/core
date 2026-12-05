@@ -4,6 +4,7 @@ import Foundation
 import StateTestSupport
 import Testing
 
+@Suite(.functionalFileSystem)
 struct ContentAuditTests {
   @Test func discoversSixAgentProfilesWithoutALock() throws {
     let fixture = try Fixture()
@@ -295,7 +296,7 @@ struct ContentAuditTests {
 
   @Test(arguments: [InstallScope.project, .user])
   func antigravityRuleOwnershipUsesTheSelectedScope(_ scope: InstallScope) throws {
-    let f = try UpdateFixture(scope: scope)
+    let f = try UpdateFixture(scope: scope, source: .local)
     try f.install(agents: [.antigravity])
     let directory = scope == .project ? ".agents/rules" : ".gemini/config/rules"
     let root = scope == .project ? f.environment.projectDirectory : f.environment.homeDirectory
@@ -315,9 +316,8 @@ struct ContentAuditTests {
 
   @Test(arguments: [InstallMode.copy, .link, .edit])
   func managedSkillReadsActualPromptAndManagedFilesReportDrift(_ mode: InstallMode) throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .local)
     try fixture.writeSource("Fixture \u{200b}")
-    try fixture.commit()
     try fixture.install(mode: mode, agents: [.codex])
     let target = ".agents/skills/demo/SKILL.md"
     let report = ContentAuditOperations.scan(agents: [.codex], environment: fixture.environment)
@@ -343,7 +343,7 @@ struct ContentAuditTests {
   }
 
   @Test func regionalMarkdownOwnershipUsesPhysicalOffsetsWithBOMAndCRLF() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .local)
     let file = fixture.root.appendingPathComponent("CLAUDE.md")
     try fixture.write("Initial local context.\n", to: file)
     try fixture.install(mode: .copy, agents: [.claudeCode])
@@ -360,7 +360,7 @@ struct ContentAuditTests {
   }
 
   @Test func managedNativeRegionsUseLedgerEvidenceIndependentlyOfUntrackedSiblings() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .empty)
     let config = fixture.root.appendingPathComponent("opencode.jsonc")
     try fixture.write(
       #"{"commands":{"local":{"template":"Other\u200B"}},"unrelated":"\u202E",}"#, to: config)

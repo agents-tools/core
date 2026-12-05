@@ -1,9 +1,10 @@
 import AgentsCore
 import Components
 import Foundation
+import StateTestSupport
 import Testing
 
-@Suite("Frozen prompts and current append references", .serialized)
+@Suite("Frozen prompts and current append references", .functionalFileSystem)
 struct PromptReferenceTests {
   @Test func coldReplayDoesNotReadConsumerAppend() throws {
     let fixture = try LinkFixture()

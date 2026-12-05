@@ -3,6 +3,7 @@ import AgentsUpdates
 import Foundation
 import Testing
 
+@Suite(.functionalFileSystem)
 struct PortablePluginDeploymentTests {
   @Test func portablePluginSkillsDeployAndRestoreForCodexOnly() throws {
     let fixture = try HostPluginFixture()

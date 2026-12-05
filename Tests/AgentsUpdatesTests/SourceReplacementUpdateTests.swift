@@ -2,8 +2,10 @@ import AgentsCore
 import AgentsManifest
 import AgentsUpdates
 import Foundation
+import StateTestSupport
 import Testing
 
+@Suite(.functionalFileSystem)
 struct SourceReplacementUpdateTests {
   @Test func sourceReplacementPreviewApplyAndStaleReadUseCapturedDocument() throws {
     let f = try UpdateFixture()

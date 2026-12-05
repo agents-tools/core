@@ -7,7 +7,7 @@ import Testing
 
 @testable import AgentsInstructions
 
-@Suite("Instruction source diagnostics")
+@Suite("Instruction source diagnostics", .functionalFileSystem)
 struct InstructionSourceDiagnosticTests {
   @Test(arguments: [SourceKind.local, .git])
   func annotatedTagObjectRevisionsResolveToLockedCommits(_ kind: SourceKind) throws {

@@ -6,7 +6,7 @@ import Testing
 
 @testable import AgentsCore
 
-@Suite("State inspection concurrency")
+@Suite("State inspection concurrency", .functionalFileSystem)
 struct StateInspectionTests {
   @Test(arguments: [false, true])
   func firstWriterInvalidatesAnUnlockedRecoveryDiagnostic(_ callbackThrows: Bool) throws {
@@ -28,15 +28,19 @@ struct StateInspectionTests {
         let writer = Mutex<(recovery: Result<Void, any Error>, save: Result<Void, any Error>)?>(nil)
         Thread.detachNewThread {
           let recovery = Result {
-            try store.save(declaration: Declaration(agents: [.cursor]), resolved: ResolvedState())
+            try FunctionalFileSystem.run {
+              try store.save(declaration: Declaration(agents: [.cursor]), resolved: ResolvedState())
+            }
           }
           let save = Result {
-            try store.save(declaration: Declaration(agents: [.cursor]), resolved: ResolvedState())
+            try FunctionalFileSystem.run {
+              try store.save(declaration: Declaration(agents: [.cursor]), resolved: ResolvedState())
+            }
           }
           writer.withLock { $0 = (recovery, save) }
           finished.signal()
         }
-        finished.wait()
+        try #require(finished.wait(timeout: .now() + .seconds(10)) == .success)
         let outcome = try #require(writer.withLock { $0 })
         #expect(throws: CoreError.transactionRecovered(store.directory.path)) {
           try outcome.recovery.get()

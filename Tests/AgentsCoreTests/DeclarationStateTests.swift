@@ -5,7 +5,7 @@ import Testing
 
 @testable import AgentsCore
 
-@Suite("Declaration state")
+@Suite("Declaration state", .functionalFileSystem)
 struct DeclarationStateTests {
   @Test func failedFinalValidationAfterDraftBatchesPreservesStateAndTargets() throws {
     let fixture = try ScopeFixture()

@@ -1,9 +1,10 @@
 import AgentsCore
 import AgentsUpdates
 import Foundation
+import StateTestSupport
 import Testing
 
-@Suite("Author project packaging")
+@Suite("Author project packaging", .functionalFileSystem)
 struct AuthorPackageTests {
   private let package = BundlePackage(
     name: "workbench", version: "1.0.0", description: "Author fixture description",

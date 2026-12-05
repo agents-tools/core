@@ -1,3 +1,4 @@
+import AgentsCore
 import AgentsInstructions
 import Foundation
 import Testing
@@ -11,6 +12,28 @@ struct GenerationTests {
     #expect(text == generated(["## Two\nSecond.", "# One\nFirst."]))
     #expect(Instructions.isGenerated(Data(text.utf8)))
     #expect(Instructions.isGenerated(Data([0xEF, 0xBB, 0xBF]) + Data(text.utf8)))
+  }
+
+  @Test func recipientOrderLeavesThePreparedTargetUnchanged() throws {
+    let fixture = try InstructionFixture()
+    let section = try unit("---\ndescription: d\n---\n# Rules\nBody.\n", id: "rules")
+    let bytes = Data(generated(["# Rules\nBody."]).utf8)
+    try bytes.write(to: fixture.project.appendingPathComponent("AGENTS.md"))
+    let canonical: [AgentID] = [.codex, .cursor, .opencode]
+    let locked = LockedInstructions(
+      targets: [
+        "AGENTS.md": .init(
+          agents: canonical, headingOffset: 0, blockHash: Instructions.hash(bytes),
+          created: false)
+      ])
+    let plan = try InstructionTargets(store: fixture.store()).plan(
+      sections: [section], agents: [.opencode, .codex, .cursor], previous: locked)
+    let target = try #require(plan.changes.first)
+    #expect(plan.targets == locked.targets)
+    #expect(plan.changes.count == 1 && target.target == "AGENTS.md")
+    #expect(target.beforeAgents == canonical && target.afterAgents == canonical)
+    #expect(!target.agentsChanged && !target.changed)
+    #expect(try fixture.bytes() == bytes)
   }
 
   @Test func rejectsEqualHeadingsOnlyAtTheSameLevel() throws {

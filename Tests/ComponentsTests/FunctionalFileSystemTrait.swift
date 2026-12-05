@@ -1,0 +1,1 @@
+../TestTraits/FunctionalFileSystemTrait.swift

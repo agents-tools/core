@@ -3,9 +3,10 @@ import AgentsInstructions
 import AgentsManifest
 import AgentsUpdates
 import Foundation
+import StateTestSupport
 import Testing
 
-@Suite("Ownership, placement and restore safety")
+@Suite("Ownership, placement and restore safety", .functionalFileSystem)
 struct OwnershipAndPlacementTests {
   @Test func lockedTargetWithoutTheNoticeNeedsReplace() throws {
     let fixture = try InstructionFixture()

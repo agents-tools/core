@@ -1,11 +1,32 @@
 import AgentsCore
 import Foundation
+import StateTestSupport
 import Testing
 
 @testable import Components
 
-@Suite("Plugin occurrence linking", .serialized)
+@Suite("Plugin occurrence linking", .functionalFileSystem)
 struct PluginLinkingTests {
+  @Test func groupAndPluginShareTheActiveReferenceBound() throws {
+    let fixture = try LinkFixture()
+    try container(fixture, "one", at: fixture.project)
+    let expression = """
+      version: 1
+      groups:
+        nested:
+          components: [{kind: plugin, name: review, path: one, source: ".", select: []}]
+      uses: [{group: nested}]
+      """
+    let graph = try fixture.link(expression, limits: .init(activeReferences: 2))
+    #expect(graph.components.filter { $0.key.kind == .plugin }.map(\.key.name) == ["review"])
+    #expect {
+      try fixture.link(expression, limits: .init(activeReferences: 1))
+    } throws: { error in
+      guard case LinkError.budget(let limit) = error else { return false }
+      return limit == "active references"
+    }
+  }
+
   private func container(_ fixture: LinkFixture, _ path: String, at root: URL) throws {
     try fixture.write("{\"name\":\"review\"}", to: path + "/.claude-plugin/plugin.json", base: root)
     try fixture.write(

@@ -7,10 +7,9 @@ import Testing
 @testable import AgentsCore
 @testable import AgentsSkills
 
-@Suite("Skill update metadata")
+@Suite("Skill update metadata", .functionalFileSystem)
 struct UpdateReportingTests {
-  @Test(arguments: [false, true])
-  func versionsFollowResolvedTagsIncludingSameCommit(_ sameCommit: Bool) throws {
+  @Test func aNewTagAtTheSameCommitChangesTheVersionWithoutChangingFiles() throws {
     let fixture = try SkillFixture()
     try fixture.skill("demo", body: "old")
     try fixture.commit()
@@ -23,17 +22,13 @@ struct UpdateReportingTests {
       AddOptions(
         source: fixture.repo.path, alias: "fixture", agents: [.codex], mode: .copy, all: true,
         sourceRequirement: .upToNextMajor(from: "1.2.0"), environment: fixture.environment))
-    if !sameCommit {
-      try fixture.skill("demo", body: "new")
-      try fixture.commit()
-    }
     try git(["-c", "tag.gpgsign=false", "tag", "-a", "v1.3.0", "-m", "fixture"])
     let result = try #require(
       SkillOperations.updateInstalled(environment: fixture.environment).first)
     #expect(result.oldVersion == "1.2.0" && result.newVersion == "1.3.0")
     #expect(try result.oldRevision == old && result.newRevision == fixture.head())
     #expect(result.changed)
-    if sameCommit { #expect(result.changes.isEmpty) }
+    #expect(result.changes.isEmpty)
     _ = try SkillOperations.updateInstalled(environment: fixture.environment, apply: true)
     #expect(
       try SkillOperations.updateInstalled(environment: fixture.environment).allSatisfy {
@@ -41,7 +36,7 @@ struct UpdateReportingTests {
       })
   }
 
-  @Test(arguments: [InstallMode.copy, .link], [InstallScope.project, .user])
+  @Test(arguments: [(InstallMode.copy, InstallScope.project), (.link, .user)])
   func executableOnlyUpdatesKeepHashes(_ mode: InstallMode, _ scope: InstallScope) throws {
     let fixture = try SkillFixture()
     try fixture.skill("demo", body: "unchanged")

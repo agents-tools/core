@@ -4,6 +4,7 @@ import CPlatform
 import Foundation
 import Testing
 
+@Suite(.functionalFileSystem)
 struct AgentClientInspectionTests {
   private func fixture() throws -> URL {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

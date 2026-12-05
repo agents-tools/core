@@ -9,7 +9,7 @@ import Testing
 @testable import AgentsCore
 
 /// Skill and watch writes through the scope's `agents.yaml` declaration document.
-@Suite("Skill declaration documents")
+@Suite("Skill declaration documents", .functionalFileSystem)
 struct ManifestLifecycleTests {
   @Test func freshAddCreatesTheCanonicalDeclarationInTheLockJournal() throws {
     let fixture = try SkillFixture()

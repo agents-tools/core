@@ -3,12 +3,13 @@ import AgentsManifest
 import CPlatform
 import Foundation
 import StateTestSupport
+import Synchronization
 import Testing
 
 @testable import AgentsCore
 @testable import AgentsUpdates
 
-@Suite("Package-manager lifecycle", .serialized)
+@Suite("Package-manager lifecycle", .functionalFileSystem)
 struct PackageLifecycleTests {
   @Test func readOnlyPreviewAndCanonicalEdit() async throws {
     let fixture = try LifecycleFixture()
@@ -101,7 +102,7 @@ struct PackageLifecycleTests {
     try good.addAdmin(
       input: (
         Data(
-          #"{"version":1,"scripts":{"pre-compile":[{"type":"command","bash":"exit 7"},{"type":"command","bash":"exit 7"}]}}"#
+          #"{"version":1,"scripts":{"pre-compile":[{"type":"command","bash":"exit 7","timeout":120},{"type":"command","bash":"exit 7"}]}}"#
             .utf8),
         "fixture"
       ), source: admin)
@@ -111,8 +112,10 @@ struct PackageLifecycleTests {
     let opened = try DirectoryHandle.readDirectory(at: fixture.project)
     let launched = try LifecycleCommand.spawn(
       declared, in: opened, environment: fixture.environment)
-    let reported = await LifecycleCommand.finish(
-      launched, action: declared.summary(), payload: Data("{}".utf8))
+    let reported = await Task(priority: .high) {
+      await LifecycleCommand.finish(
+        launched, action: declared.summary(), payload: Data("{}".utf8))
+    }.value
     #expect(reported.disposition == .commandFailed)
     #expect(reported.exitStatus == 7)
     #expect(throws: (any Error).self) {
@@ -122,6 +125,12 @@ struct PackageLifecycleTests {
   }
 
   @Test func confirmationClaimsOnceAndFreshReviewRunsAgain() async throws {
+    try await runSerializedLifecycleBarrierTest {
+      try await Self.checkConfirmationClaimsOnce()
+    }
+  }
+
+  private static func checkConfirmationClaimsOnce() async throws {
     let fixture = try LifecycleFixture()
     try await fixture.withoutAdministratorFiles {
       try fixture.write(
@@ -140,7 +149,7 @@ struct PackageLifecycleTests {
         request, intent: .install, environment: fixture.environment)
       #expect(!fixture.exists(fixture.counter))
       let barrier = LifecycleBarrier()
-      let running = Task {
+      let running = Task(priority: .high) {
         await LifecycleOperations.$checkpoint.withValue(
           .init { step in
             if step == .confirmationClaimed { barrier.pause() }
@@ -175,29 +184,31 @@ struct PackageLifecycleTests {
   }
 
   @Test func eventPairsAndPreCompileAreExplicit() async throws {
-    let fixture = try LifecycleFixture()
-    try await fixture.withoutAdministratorFiles {
-      let authored = LifecycleEvent.allCases.map { event in
-        #"  \#(event.rawValue): [{type: command, run: 'printf "%s\n" \#(event.rawValue) >> count'}]"#
-      }.joined(separator: "\n")
-      try fixture.write("version: 1\nlifecycle:\n" + authored + "\n")
-      _ = try await fixture.enable()
-      let intents: [LifecycleOperationIntent] = [.install, .update, .uninstall]
-      for intent in intents {
-        let view = try fixture.review(intent)
-        let result = try fixture.completed(await UpdateOperations.perform(view))
+    try await runHighPriorityLifecycleTest {
+      let fixture = try LifecycleFixture()
+      try await fixture.withoutAdministratorFiles {
+        let authored = LifecycleEvent.allCases.map { event in
+          #"  \#(event.rawValue): [{type: command, run: 'printf "%s\n" \#(event.rawValue) >> count', timeout: 120}]"#
+        }.joined(separator: "\n")
+        try fixture.write("version: 1\nlifecycle:\n" + authored + "\n")
+        _ = try await fixture.enable()
+        let intents: [LifecycleOperationIntent] = [.install, .update, .uninstall]
+        for intent in intents {
+          let view = try fixture.review(intent)
+          let result = try fixture.completed(await UpdateOperations.perform(view))
+          _ = try result.package.result.get()
+          #expect(result.pre.map(\.action.event) == [intent.events.pre])
+          let post = try #require(intent.events.post)
+          #expect(result.post.map(\.action.event) == [post])
+        }
+        let compile = try InstructionOperations.previewCompilation(environment: fixture.environment)
+        let result = try fixture.completed(await UpdateOperations.perform(compile))
         _ = try result.package.result.get()
-        #expect(result.pre.map(\.action.event) == [intent.events.pre])
-        let post = try #require(intent.events.post)
-        #expect(result.post.map(\.action.event) == [post])
+        #expect(result.pre.map(\.action.event) == [.preCompile])
+        #expect(result.post.isEmpty)
+        let lines = try fixture.counterText().split(separator: "\n").map(String.init)
+        #expect(lines == LifecycleEvent.allCases.map(\.rawValue))
       }
-      let compile = try InstructionOperations.previewCompilation(environment: fixture.environment)
-      let result = try fixture.completed(await UpdateOperations.perform(compile))
-      _ = try result.package.result.get()
-      #expect(result.pre.map(\.action.event) == [.preCompile])
-      #expect(result.post.isEmpty)
-      let lines = try fixture.counterText().split(separator: "\n").map(String.init)
-      #expect(lines == LifecycleEvent.allCases.map(\.rawValue))
     }
   }
 
@@ -238,13 +249,19 @@ struct PackageLifecycleTests {
   }
 
   @Test func saveThenEnableDetectsInterveningGrantAndRevocation() async throws {
+    try await runSerializedLifecycleBarrierTest {
+      try await Self.checkSaveThenEnable()
+    }
+  }
+
+  private static func checkSaveThenEnable() async throws {
     let fixture = try LifecycleFixture()
     try await fixture.withoutAdministratorFiles {
       try fixture.write("version: 1\n# fixture\n")
       let staged = try LifecycleOperations.previewDeclaration(
         try LifecycleFixture.subtree(), environment: fixture.environment)
       let barrier = LifecycleBarrier()
-      let task = Task {
+      let task = Task(priority: .high) {
         await LifecycleOperations.$checkpoint.withValue(
           .init { step in
             if step == .declarationSaved { barrier.pause() }
@@ -351,13 +368,16 @@ struct PackageLifecycleTests {
       let valid = """
         version: 1
         lifecycle:
-          pre-install: [{type: command, run: 'printf "%s\\n" user >> count'}]
+          pre-install: [{type: command, run: 'printf "%s\\n" user >> count', timeout: 120}]
         """
       try Data(valid.utf8).write(to: user.declarationURL)
       let listed = LifecycleOperations.list(environment: fixture.environment)
       #expect(listed.actions.map(\.source.authority) == [.user, .project])
       let test = LifecycleOperations.simulate(.preInstall, environment: fixture.environment)
-      let result = try fixture.completed(await LifecycleOperations.executeTest(test))
+      let submission = await Task(priority: .high) {
+        await LifecycleOperations.executeTest(test)
+      }.value
+      let result = try fixture.completed(submission)
       #expect(result.allSatisfy { $0.disposition == .commandSucceeded })
       #expect(try fixture.counterText() == "user\nproject\n")
       let alias = fixture.root.appendingPathComponent("hardlink.yaml")
@@ -380,42 +400,50 @@ struct PackageLifecycleTests {
   }
 
   @Test func userScopeActionsSurviveOrdinaryDeclarationPublication() async throws {
-    let fixture = try LifecycleFixture()
-    try await fixture.withoutAdministratorFiles {
-      let store = StateStore(scope: .user, environment: fixture.environment)
-      try FileManager.default.createDirectory(
-        at: store.directory, withIntermediateDirectories: true)
-      let source = """
-        version: 1
-        lifecycle:
-          pre-install: [{type: command, run: 'printf "%s\\n" pre >> count'}]
-          post-install: [{type: command, run: 'printf "%s\\n" post >> count'}]
-        """
-      try Data(source.utf8).write(to: store.declarationURL)
-      let request = UpdateRequest(operation: .edit([.setDefaultAgents([.codex])]))
-      let review = try UpdateOperations.previewLifecycle(
-        request, intent: .install, scope: .user, environment: fixture.environment)
-      let result = try fixture.completed(await UpdateOperations.perform(review))
-      _ = try result.package.result.get()
-      #expect(result.pre.first?.action.source.authority == .user)
-      #expect(result.post.first?.disposition == .commandSucceeded)
-      let count = fixture.home.appendingPathComponent("count")
-      #expect(try String(contentsOf: count, encoding: .utf8) == "pre\npost\n")
+    try await runHighPriorityLifecycleTest {
+      let fixture = try LifecycleFixture()
+      try await fixture.withoutAdministratorFiles {
+        let store = StateStore(scope: .user, environment: fixture.environment)
+        try FileManager.default.createDirectory(
+          at: store.directory, withIntermediateDirectories: true)
+        let source = """
+          version: 1
+          lifecycle:
+            pre-install: [{type: command, run: 'printf "%s\\n" pre >> count', timeout: 120}]
+            post-install: [{type: command, run: 'printf "%s\\n" post >> count', timeout: 120}]
+          """
+        try Data(source.utf8).write(to: store.declarationURL)
+        let request = UpdateRequest(operation: .edit([.setDefaultAgents([.codex])]))
+        let review = try UpdateOperations.previewLifecycle(
+          request, intent: .install, scope: .user, environment: fixture.environment)
+        let result = try fixture.completed(await UpdateOperations.perform(review))
+        _ = try result.package.result.get()
+        #expect(result.pre.first?.action.source.authority == .user)
+        #expect(result.post.first?.disposition == .commandSucceeded)
+        let count = fixture.home.appendingPathComponent("count")
+        #expect(try String(contentsOf: count, encoding: .utf8) == "pre\npost\n")
 
-      #if os(macOS)
-        _ = try ProcessRunner.run(
-          "/bin/chmod", arguments: ["+a", "everyone allow write", store.declarationURL.path])
-      #else
-        try FileManager.default.setAttributes(
-          [.posixPermissions: 0o664], ofItemAtPath: store.declarationURL.path)
-      #endif
-      let refused = LifecycleOperations.list(scope: .user, environment: fixture.environment)
-      #expect(refused.actions.isEmpty)
-      #expect(refused.diagnostics.first?.source.authority == .user)
+        #if os(macOS)
+          _ = try ProcessRunner.run(
+            "/bin/chmod", arguments: ["+a", "everyone allow write", store.declarationURL.path])
+        #else
+          try FileManager.default.setAttributes(
+            [.posixPermissions: 0o664], ofItemAtPath: store.declarationURL.path)
+        #endif
+        let refused = LifecycleOperations.list(scope: .user, environment: fixture.environment)
+        #expect(refused.actions.isEmpty)
+        #expect(refused.diagnostics.first?.source.authority == .user)
+      }
     }
   }
 
   @Test func completedRevocationWaitsForHandoffAndWithholdsRemainingStarts() async throws {
+    try await runSerializedLifecycleBarrierTest {
+      try await Self.checkCompletedRevocation()
+    }
+  }
+
+  private static func checkCompletedRevocation() async throws {
     let fixture = try LifecycleFixture()
     try await fixture.withoutAdministratorFiles {
       try fixture.write(
@@ -429,7 +457,7 @@ struct PackageLifecycleTests {
       let grant = try await fixture.enable()
       let review = LifecycleOperations.simulate(.preInstall, environment: fixture.environment)
       let handoff = LifecycleBarrier()
-      let running = Task {
+      let running = Task(priority: .high) {
         await LifecycleOperations.$checkpoint.withValue(
           .init { point in
             if point == .handedOff { handoff.pause() }
@@ -442,7 +470,7 @@ struct PackageLifecycleTests {
       defer { handoff.release() }
       let published = DispatchSemaphore(value: 0)
       let returned = DispatchSemaphore(value: 0)
-      let revoking = Task {
+      let revoking = Task(priority: .high) {
         try LifecycleOperations.$checkpoint.withValue(
           .init { point in
             if point == .receiptPublished { published.signal() }
@@ -464,84 +492,91 @@ struct PackageLifecycleTests {
   }
 
   @Test func lockOnlyThenFrozenDeploymentUsesOneReviewedPhasePairEach() async throws {
-    let fixture = try LifecycleFixture()
-    try await fixture.withoutAdministratorFiles {
-      let catalog = try GraphCatalog()
-      try catalog.publish("shared", "1.0.0")
-      let package = try catalog.root("main", package: "shared", recipient: .codex)
-      try fixture.write(
-        """
-        version: 1
-        lifecycle:
-          pre-install: [{type: command, run: 'printf "%s\\n" pre >> count'}]
-          post-install: [{type: command, run: 'printf "%s\\n" post >> count'}]
-        """)
-      _ = try await fixture.enable()
-      let review = try MarketplaceOperations.previewLockOnlyLifecycle(
-        .install(package), intent: .install, environment: fixture.environment)
-      #expect(!fixture.exists(fixture.counter))
-      let lock = try fixture.completed(await UpdateOperations.perform(review))
-      let pending = try lock.package.result.get()
-      #expect(pending.pendingDeployment.graph != nil)
-      #expect(lock.post.first?.disposition == .commandSucceeded)
-      #expect(try fixture.counterText() == "pre\npost\n")
-      try FileManager.default.removeItem(at: catalog.catalog)
+    try await runHighPriorityLifecycleTest {
+      let fixture = try LifecycleFixture()
+      try await fixture.withoutAdministratorFiles {
+        let catalog = try GraphCatalog()
+        try catalog.publish("shared", "1.0.0")
+        let package = try catalog.root("main", package: "shared", recipient: .codex)
+        try fixture.write(
+          """
+          version: 1
+          lifecycle:
+            pre-install: [{type: command, run: 'printf "%s\\n" pre >> count', timeout: 120}]
+            post-install: [{type: command, run: 'printf "%s\\n" post >> count', timeout: 120}]
+          """)
+        _ = try await fixture.enable()
+        let review = try MarketplaceOperations.previewLockOnlyLifecycle(
+          .install(package), intent: .install, environment: fixture.environment)
+        #expect(!fixture.exists(fixture.counter))
+        let lock = try fixture.completed(await UpdateOperations.perform(review))
+        let pending = try lock.package.result.get()
+        #expect(pending.pendingDeployment.graph != nil)
+        #expect(lock.post.first?.disposition == .commandSucceeded)
+        #expect(try fixture.counterText() == "pre\npost\n")
+        try FileManager.default.removeItem(at: catalog.catalog)
 
-      let frozen = try MarketplaceOperations.previewFrozenLifecycle(
-        intent: .install, environment: fixture.environment)
-      let applied = try fixture.completed(await UpdateOperations.perform(frozen))
-      _ = try applied.package.result.get()
-      #expect(applied.post.first?.disposition == .commandSucceeded)
-      #expect(try fixture.counterText() == "pre\npost\npre\npost\n")
-      #expect(
-        try UpdateOperations.inspect(environment: fixture.environment).pendingMarketplaceDeployment
-          == nil)
+        let frozen = try MarketplaceOperations.previewFrozenLifecycle(
+          intent: .install, environment: fixture.environment)
+        let applied = try fixture.completed(await UpdateOperations.perform(frozen))
+        _ = try applied.package.result.get()
+        #expect(applied.post.first?.disposition == .commandSucceeded)
+        #expect(try fixture.counterText() == "pre\npost\npre\npost\n")
+        #expect(
+          try UpdateOperations.inspect(environment: fixture.environment)
+            .pendingMarketplaceDeployment == nil)
+      }
     }
   }
 
   @Test func crashRecoveryDoesNotReplayEffects() async throws {
-    let fixture = try LifecycleFixture()
-    try await fixture.withoutAdministratorFiles {
-      try fixture.write(
-        """
-        version: 1
-        lifecycle:
-          pre-install: [{type: command, run: 'printf "%s\\n" pre >> count'}]
-          post-install: [{type: command, run: 'printf "%s\\n" post >> count'}]
-        """)
-      _ = try await fixture.enable()
-      var location = Bundle(for: LifecycleProbeBundle.self).bundleURL
-      while !FileManager.default.isExecutableFile(
-        atPath: location.appendingPathComponent("StateTestProcess").path),
-        location.path != "/"
-      { location.deleteLastPathComponent() }
-      let probe = Process()
-      probe.executableURL = location.appendingPathComponent("StateTestProcess")
-      probe.arguments = [
-        fixture.project.path, "lifecycle-crash",
-        TransactionCheckpoint.persisted(.applying, .entry(0, .publishing), .renamed).name,
-        fixture.home.path, fixture.absentAdministratorDirectory.path,
-      ]
-      try probe.run()
-      defer {
-        if probe.isRunning { try? ProcessWait.terminate(probe, timeout: 3) }
+    try await runHighPriorityLifecycleTest {
+      let fixture = try LifecycleFixture()
+      try await fixture.withoutAdministratorFiles {
+        try fixture.write(
+          """
+          version: 1
+          lifecycle:
+            pre-install: [{type: command, run: 'printf "%s\\n" pre >> count', timeout: 120}]
+            post-install: [{type: command, run: 'printf "%s\\n" post >> count', timeout: 120}]
+          """)
+        _ = try await fixture.enable()
+        var location = Bundle(for: LifecycleProbeBundle.self).bundleURL
+        while !FileManager.default.isExecutableFile(
+          atPath: location.appendingPathComponent("StateTestProcess").path),
+          location.path != "/"
+        { location.deleteLastPathComponent() }
+        let probe = Process()
+        probe.executableURL = location.appendingPathComponent("StateTestProcess")
+        probe.arguments = [
+          fixture.project.path, "lifecycle-crash",
+          TransactionCheckpoint.persisted(.applying, .entry(0, .publishing), .renamed).name,
+          fixture.home.path, fixture.absentAdministratorDirectory.path,
+        ]
+        try probe.run()
+        defer {
+          if probe.isRunning { try? ProcessWait.terminate(probe, timeout: 3) }
+        }
+        try ProcessWait.exit(probe, root: fixture.project, timeout: 15)
+        try #require(
+          probe.terminationReason == .uncaughtSignal && probe.terminationStatus == SIGKILL)
+        #expect(try fixture.counterText() == "pre\n")
+
+        let pending = LifecycleOperations.simulate(.preInstall, environment: fixture.environment)
+        let result = try fixture.completed(await LifecycleOperations.executeTest(pending))
+        #expect(result.map(\.withholding) == [.recoveryPending])
+        let recovered = UpdateOperations.perform(environment: fixture.environment) {
+          try $0.apply()
+        }
+        #expect(recovered.recoveredBeforePreparation)
+        #expect(!recovered.recovery.pending)
+        #expect(try fixture.counterText() == "pre\n")
+
+        let review = try fixture.review(.install)
+        let retry = try fixture.completed(await UpdateOperations.perform(review))
+        _ = try retry.package.result.get()
+        #expect(try fixture.counterText() == "pre\npre\npost\n")
       }
-      try ProcessWait.exit(probe, root: fixture.project, timeout: 15)
-      try #require(probe.terminationReason == .uncaughtSignal && probe.terminationStatus == SIGKILL)
-      #expect(try fixture.counterText() == "pre\n")
-
-      let pending = LifecycleOperations.simulate(.preInstall, environment: fixture.environment)
-      let result = try fixture.completed(await LifecycleOperations.executeTest(pending))
-      #expect(result.map(\.withholding) == [.recoveryPending])
-      let recovered = UpdateOperations.perform(environment: fixture.environment) { try $0.apply() }
-      #expect(recovered.recoveredBeforePreparation)
-      #expect(!recovered.recovery.pending)
-      #expect(try fixture.counterText() == "pre\n")
-
-      let review = try fixture.review(.install)
-      let retry = try fixture.completed(await UpdateOperations.perform(review))
-      _ = try retry.package.result.get()
-      #expect(try fixture.counterText() == "pre\npre\npost\n")
     }
   }
 
@@ -552,7 +587,7 @@ struct PackageLifecycleTests {
         """
         version: 1
         lifecycle:
-          pre-install: [{type: command, run: 'cat > fixture-event.json'}]
+          pre-install: [{type: command, run: 'cat > fixture-event.json', timeout: 120}]
           post-install: [{type: command, run: 'touch count'}]
         """)
       _ = try await fixture.enable()
@@ -564,7 +599,7 @@ struct PackageLifecycleTests {
         step in
         if step == failAt { throw LifecycleFixtureAbort.rollback }
       }) {
-        await UpdateOperations.perform(review)
+        await Task(priority: .high) { await UpdateOperations.perform(review) }.value
       }
       let result = try fixture.completed(submission)
       #expect(result.package.disposition == .rolledBack)
@@ -580,32 +615,67 @@ struct PackageLifecycleTests {
   }
 
   @Test func childDeadlineCleanupAndOutputAreAdvisoryAndRedacted() async throws {
-    let fixture = try LifecycleFixture()
-    try await fixture.withoutAdministratorFiles {
-      try fixture.write(
-        """
-        version: 1
-        lifecycle:
-          pre-install:
-            - {type: command, run: 'sleep 10 & wait', timeout: 1}
-            - {type: command, run: 'printf "synthetic-private-value" >&2; exit 19'}
-            - {type: command, run: 'yes output'}
-          post-install: [{type: command, run: 'touch count'}]
-        """)
-      _ = try await fixture.enable()
-      let review = try fixture.review(.install)
-      let result = try fixture.completed(await UpdateOperations.perform(review))
-      _ = try result.package.result.get()
-      #expect(
-        result.pre.map(\.disposition) == [.commandTimedOut, .commandFailed, .commandOutputLimit])
-      #expect(result.pre.allSatisfy { $0.processGroupCleanedUp == true })
-      #expect(fixture.exists(fixture.counter))
-      let encoded = try JSONEncoder().encode(result.pre)
-      #expect(!String(decoding: encoded, as: UTF8.self).contains("synthetic-private-value"))
+    try await runHighPriorityLifecycleTest {
+      let fixture = try LifecycleFixture()
+      try await fixture.withoutAdministratorFiles {
+        try fixture.write(
+          """
+          version: 1
+          lifecycle:
+            pre-install:
+              - {type: command, run: 'sleep 10 & wait', timeout: 1}
+              - {type: command, run: 'printf "synthetic-private-value" >&2; exit 19', timeout: 120}
+              - {type: command, run: 'yes output', timeout: 120}
+            post-install: [{type: command, run: 'touch count', timeout: 120}]
+          """)
+        _ = try await fixture.enable()
+        let review = try fixture.review(.install)
+        let result = try fixture.completed(await UpdateOperations.perform(review))
+        _ = try result.package.result.get()
+        #expect(
+          result.pre.map(\.disposition) == [.commandTimedOut, .commandFailed, .commandOutputLimit])
+        #expect(result.pre.allSatisfy { $0.processGroupCleanedUp == true })
+        #expect(fixture.exists(fixture.counter))
+        let encoded = try JSONEncoder().encode(result.pre)
+        #expect(!String(decoding: encoded, as: UTF8.self).contains("synthetic-private-value"))
+      }
     }
   }
 
   @Test func cancelledCommandWaitsForTerminationGraceBeforeKill() async throws {
+    let operation = Task(priority: .high) {
+      try await Self.checkCommandCancellation()
+    }
+    try await withCheckedThrowingContinuation {
+      (continuation: CheckedContinuation<Void, any Error>) in
+      let settled = WatchdogContinuation(continuation)
+      let watchdog = Task(priority: .high) { @Sendable in
+        try? await Task.sleep(for: .seconds(30))
+        guard !Task.isCancelled else { return }
+        if let pending = settled.take() {
+          pending.resume(
+            throwing: CoreError.invalidState("Lifecycle command cancellation exceeded 30s watchdog")
+          )
+          operation.cancel()
+        }
+      }
+      Task(priority: .high) { @Sendable in
+        let outcome: Result<Void, any Error>
+        do {
+          try await operation.value
+          outcome = .success(())
+        } catch {
+          outcome = .failure(error)
+        }
+        watchdog.cancel()
+        if let pending = settled.take() {
+          pending.resume(with: outcome)
+        }
+      }
+    }
+  }
+
+  private static func checkCommandCancellation() async throws {
     let fixture = try LifecycleFixture()
     try await fixture.withoutAdministratorFiles {
       try fixture.write(
@@ -614,31 +684,32 @@ struct PackageLifecycleTests {
         lifecycle:
           pre-install:
             - type: command
-              timeout: 10
+              timeout: 120
               run: |
                 trap '' TERM
                 printf '%s' "$$" > count.tmp
                 /bin/mv count.tmp count
-                exec /bin/sleep 15
+                exec /bin/sleep 240
         """)
       _ = try await fixture.enable()
       let review = LifecycleOperations.simulate(.preInstall, environment: fixture.environment)
-      let task = Task { await LifecycleOperations.executeTest(review) }
+      let task = Task(priority: .high) { await LifecycleOperations.executeTest(review) }
       defer { task.cancel() }
-      let deadline = ContinuousClock.now + .seconds(5)
-      while !fixture.exists(fixture.counter), ContinuousClock.now < deadline {
-        try await Task.sleep(for: .milliseconds(5))
-      }
+      _ = await ProcessWait.readiness { fixture.exists(fixture.counter) }
+      let child = try? Int32(fixture.counterText())
+      let childWasRunning = child.map { kill($0, 0) == 0 } ?? false
       let cancelledAt = ContinuousClock.now
       task.cancel()
       let submission = await task.value
       let cleanupTime = cancelledAt.duration(to: .now)
       let results = try fixture.completed(submission)
-      let pid = try #require(Int32(fixture.counterText()))
+      let pid = try #require(child)
       let result = try #require(results.first)
+      #expect(childWasRunning)
       #expect(result.disposition == .commandCancelled)
       #expect(result.signal == SIGKILL)
       #expect(cleanupTime >= .milliseconds(100))
+      #expect(cleanupTime < .seconds(15))
       #expect(result.processGroupCleanedUp == true)
       #expect(kill(pid, 0) == -1 && errno == ESRCH)
     }
@@ -651,12 +722,13 @@ struct PackageLifecycleTests {
         """
         version: 1
         lifecycle:
-          pre-update: [{type: command, run: 'printf "%s\\n" "# modified during pre" >> .agent/agents.yaml'}]
+          pre-update: [{type: command, run: 'printf "%s\\n" "# modified during pre" >> .agent/agents.yaml', timeout: 120}]
           post-update: [{type: command, run: 'touch count'}]
         """)
       _ = try await fixture.enable()
       let review = try fixture.review(.update)
-      let result = try fixture.completed(await UpdateOperations.perform(review))
+      let submission = await Task(priority: .high) { await UpdateOperations.perform(review) }.value
+      let result = try fixture.completed(submission)
       #expect(throws: (any Error).self) { try result.package.result.get() }
       #expect(result.pre.first?.disposition == .commandSucceeded)
       #expect(result.post.first?.withholding == .packageDidNotComplete)
@@ -665,14 +737,81 @@ struct PackageLifecycleTests {
   }
 }
 
+private final class WatchdogContinuation<Value: Sendable>: Sendable {
+  private let storage: Mutex<CheckedContinuation<Value, any Error>?>
+
+  init(_ continuation: CheckedContinuation<Value, any Error>) {
+    self.storage = Mutex(continuation)
+  }
+
+  func take() -> CheckedContinuation<Value, any Error>? {
+    storage.withLock { value in
+      let current = value
+      value = nil
+      return current
+    }
+  }
+}
+
+/// Serializes tests whose synchronous checkpoint callback blocks on a semaphore,
+/// ensuring at most one cooperative worker is held at a time on small CI runners.
+private actor LifecycleBarrierGate {
+  static let shared = LifecycleBarrierGate()
+  private var busy = false
+  private var waiters: [CheckedContinuation<Void, Never>] = []
+
+  func acquire() async {
+    if busy {
+      await withCheckedContinuation { waiters.append($0) }
+    } else {
+      busy = true
+    }
+  }
+
+  func release() {
+    if !waiters.isEmpty {
+      let next = waiters.removeFirst()
+      next.resume()
+    } else {
+      busy = false
+    }
+  }
+}
+
+private func runSerializedLifecycleBarrierTest(
+  _ body: @escaping @Sendable () async throws -> Void
+) async throws {
+  await LifecycleBarrierGate.shared.acquire()
+  do {
+    try await runHighPriorityLifecycleTest(body)
+    await LifecycleBarrierGate.shared.release()
+  } catch {
+    await LifecycleBarrierGate.shared.release()
+    throw error
+  }
+}
+
+private func runHighPriorityLifecycleTest(
+  _ body: @escaping @Sendable () async throws -> Void
+) async throws {
+  let task = Task(priority: .high) { try await body() }
+  try await withTaskCancellationHandler {
+    try await task.value
+  } onCancel: {
+    task.cancel()
+  }
+}
+
 private func waitForLifecycleSignal(
   _ semaphore: DispatchSemaphore, for duration: DispatchTimeInterval
 ) async -> DispatchTimeoutResult {
-  await withCheckedContinuation { continuation in
-    DispatchQueue.global().async {
-      continuation.resume(returning: semaphore.wait(timeout: .now() + duration))
+  await Task(priority: .high) {
+    await withCheckedContinuation { continuation in
+      DispatchQueue.global(qos: .userInitiated).async {
+        continuation.resume(returning: semaphore.wait(timeout: .now() + duration))
+      }
     }
-  }
+  }.value
 }
 
 private enum LifecycleFixtureAbort: Error { case rollback }
@@ -777,7 +916,7 @@ final class LifecycleFixture: @unchecked Sendable {
   static let command = """
     version: 1
     lifecycle:
-      pre-install: [{type: command, run: 'printf "%s\\n" project >> count'}]
+      pre-install: [{type: command, run: 'printf "%s\\n" project >> count', timeout: 120}]
     """
 
   static func subtree() throws -> DeclarationValue {

@@ -6,7 +6,7 @@ import Testing
 
 /// Watch writes take their journal preimages and lock baseline before the Git acknowledgment,
 /// which can be slow; editors that ignore the scope lock may change state meanwhile.
-@Suite("Watch preparation evidence")
+@Suite("Watch preparation evidence", .functionalFileSystem)
 struct WatchPreparationTests {
   /// A comment-only edit changes no declared intent but still invalidates the preparation.
   @Test func declarationEditedDuringAcknowledgmentIsPreserved() throws {

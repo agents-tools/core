@@ -1,9 +1,10 @@
 import AgentsCore
 import Components
 import Foundation
+import StateTestSupport
 import Testing
 
-@Suite("Component linking review regressions")
+@Suite("Component linking review regressions", .functionalFileSystem)
 struct LinkingReviewRegressionTests {
   @Test("Coalescing checks every overlapping hook and permission payload")
   func coalescingRejectsOverlapInEitherOrder() throws {

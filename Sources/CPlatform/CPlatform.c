@@ -243,7 +243,7 @@ static int copy_xattrs(int source, int destination, const char *sourceLink,
 }
 #endif
 
-int platform_copy_metadata(int source, int destination, mode_t mode, bool durable) {
+int platform_copy_metadata(int source, int destination, mode_t mode) {
 #if defined(__APPLE__)
   if (fcopyfile(source, destination, NULL, COPYFILE_METADATA) < 0) return -1;
 #else
@@ -255,28 +255,12 @@ int platform_copy_metadata(int source, int destination, mode_t mode, bool durabl
   const struct timespec times[2] = {info.st_atim, info.st_mtim};
   if (futimens(destination, times) < 0) return -1;
 #endif
-  if (fchmod(destination, mode & 07777) < 0) return -1;
-  return durable ? platform_sync(destination) : 0;
+  return fchmod(destination, mode & 07777);
 }
 
+#if !defined(__APPLE__)
 int platform_copy_link_metadata(int sourceDirectory, const char *source,
-                                int destinationDirectory, const char *destination, bool durable) {
-#if defined(__APPLE__)
-  int origin = openat(sourceDirectory, source, O_RDONLY | O_SYMLINK | O_CLOEXEC);
-  if (origin < 0) return -1;
-  int target = openat(destinationDirectory, destination, O_RDONLY | O_SYMLINK | O_CLOEXEC);
-  int result = -1;
-  struct stat info;
-  if (target >= 0 && fstat(origin, &info) == 0) {
-    result = platform_copy_metadata(origin, target, info.st_mode, durable);
-  }
-  int error = errno;
-  close(origin);
-  if (target >= 0) close(target);
-  errno = error;
-  return result;
-#else
-  (void)durable;
+                                int destinationDirectory, const char *destination) {
   // /proc/self/fd keeps both parent paths anchored to the pinned descriptors;
   // l*xattr and AT_SYMLINK_NOFOLLOW operate on the links, never their targets.
   char origin[64 + NAME_MAX], target[64 + NAME_MAX];
@@ -292,8 +276,8 @@ int platform_copy_link_metadata(int sourceDirectory, const char *source,
   if (copy_xattrs(-1, -1, origin, target) < 0) return -1;
   const struct timespec times[2] = {info.st_atim, info.st_mtim};
   return utimensat(destinationDirectory, destination, times, AT_SYMLINK_NOFOLLOW);
-#endif
 }
+#endif
 
 void platform_dispose_file_access(struct platform_file_access *value) {
   free(value->acl);

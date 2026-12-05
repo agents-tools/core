@@ -6,7 +6,7 @@ import Foundation
 import StateTestSupport
 import Testing
 
-@Suite("Indexed artifact lifecycle", .serialized)
+@Suite("Indexed artifact lifecycle", .functionalFileSystem)
 struct IndexedArtifactLifecycleTests {
   @Test(arguments: [InstallMode.copy, .link], [false, true])
   func publicLifecycleUsesVerifiedIndexAndColdLockedResources(

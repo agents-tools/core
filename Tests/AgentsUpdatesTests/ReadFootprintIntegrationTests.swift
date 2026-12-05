@@ -3,8 +3,10 @@ import AgentsInstructions
 import AgentsManifest
 import AgentsUpdates
 import Foundation
+import StateTestSupport
 import Testing
 
+@Suite(.functionalFileSystem)
 struct ReadFootprintIntegrationTests {
   @Test func unsavedDeclarationAndAbsentExportInputsHaveDurableReadLocations() throws {
     let f = try UpdateFixture()

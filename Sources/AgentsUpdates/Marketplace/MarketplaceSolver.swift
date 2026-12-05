@@ -15,6 +15,15 @@ struct MarketplaceSolution {
 /// Deterministic backtracking over candidate-specific constraints. Catalog handles and verified
 /// archives are reused across branches, including branches failing before composition.
 final class MarketplaceSolver {
+  struct CatalogInput {
+    let commit: String?
+    let releases: [MarketplaceRelease]
+    let inspect:
+      (MarketplaceRelease) throws -> (
+        bundle: BundleInspection, hosted: VerifiedMarketplacePackage?
+      )
+  }
+
   private struct CatalogNeeded: Error {
     let id: MarketplaceCatalogID
     let origin: MarketplaceOrigin
@@ -61,6 +70,7 @@ final class MarketplaceSolver {
   private let declaration: Declaration
   private let previous: ResolvedLedger
   private let hostedAccess: HostedMarketplaceAccess?
+  private let catalogInput: ((MarketplaceOrigin) throws -> CatalogInput)?
   private var hostedTrust: (origins: Set<MarketplaceOrigin>, evidence: TargetPrecondition)?
   private var hostedPackages: [MarketplaceReleaseKey: VerifiedMarketplacePackage] = [:]
 
@@ -68,7 +78,7 @@ final class MarketplaceSolver {
     let node: MarketplaceNodeID
     let version: String
   }
-  private var observations: [MarketplaceCatalogID: ObservedMarketplaceCatalog] = [:]
+  private var observations: [MarketplaceCatalogID: CatalogInput] = [:]
   private var observedOrigins: [MarketplaceCatalogID: MarketplaceOrigin] = [:]
   private var bundles: [MarketplaceNodeID: [String: BundleInspection]] = [:]
   private var packageCandidates: [MarketplaceNodeID: [MarketplaceRelease]] = [:]
@@ -83,7 +93,8 @@ final class MarketplaceSolver {
   init(
     store: StateStore, policy: SourcePolicySnapshot, organizationPolicy: OrganizationPolicySnapshot,
     declaration: Declaration,
-    previous: ResolvedLedger, updatingRoot: String?, hostedAccess: HostedMarketplaceAccess?
+    previous: ResolvedLedger, updatingRoot: String?, hostedAccess: HostedMarketplaceAccess?,
+    catalogInput: ((MarketplaceOrigin) throws -> CatalogInput)? = nil
   ) throws {
     self.store = store
     self.policy = policy
@@ -91,6 +102,7 @@ final class MarketplaceSolver {
     self.declaration = declaration
     self.previous = previous
     self.hostedAccess = hostedAccess
+    self.catalogInput = catalogInput
     preferred = Dictionary(
       uniqueKeysWithValues: (previous.marketplaceGraph?.nodes ?? []).map {
         ($0.id, $0)
@@ -201,6 +213,9 @@ final class MarketplaceSolver {
       guard observations.count < Self.maximumCatalogs else {
         throw MarketplaceError.resolutionLimit("catalog count")
       }
+      if let catalogInput {
+        return try solve(observing: catalogInput(needed.origin), for: needed, body)
+      }
       return try MarketplaceOperations.withObservedCatalog(
         needed.origin, scope: store.scope, environment: catalogEnvironment,
         maximumReleases: Self.maximumMetadataReleases - releaseCount,
@@ -209,20 +224,31 @@ final class MarketplaceSolver {
         hostedAccess: hostedAccess, organizationPolicy: organizationPolicy,
         trustedRegistration: hostedTrust?.evidence
       ) { observation in
-        releaseCount += observation.releases.count
-        observations[needed.id] = observation
-        observedOrigins[needed.id] = needed.origin
-        for (package, releases) in Dictionary(
-          grouping: observation.releases,
-          by: {
-            $0.coordinate.package
-          })
-        {
-          packageCandidates[MarketplaceNodeID(catalog: needed.id, package: package)] = releases
+        let catalog = CatalogInput(
+          commit: observation.commit, releases: observation.releases
+        ) { release in
+          let verified = try observation.acquire(release)
+          return (try verified.inspectBundle(), verified.hostedEvidence == nil ? nil : verified)
         }
-        return try observing(body)
+        return try solve(observing: catalog, for: needed, body)
       }
     }
+  }
+
+  private func solve<T>(
+    observing catalog: CatalogInput, for needed: CatalogNeeded, _ body: () throws -> T
+  ) throws -> T {
+    guard catalog.releases.count <= Self.maximumMetadataReleases - releaseCount else {
+      throw MarketplaceError.resolutionLimit("release count")
+    }
+    releaseCount += catalog.releases.count
+    observations[needed.id] = catalog
+    observedOrigins[needed.id] = needed.origin
+    for (package, releases) in Dictionary(grouping: catalog.releases, by: { $0.coordinate.package })
+    {
+      packageCandidates[MarketplaceNodeID(catalog: needed.id, package: package)] = releases
+    }
+    return try observing(body)
   }
 
   private func search(
@@ -505,11 +531,9 @@ final class MarketplaceSolver {
     }
     archivedBytes += release.archiveByteCount
     try hostedTrust?.evidence.validate()
-    let verified = try observations[id.catalog]!.acquire(release)
-    let bundle = try verified.inspectBundle()
-    if verified.hostedEvidence != nil {
-      hostedPackages[MarketplaceReleaseKey(node: id, version: release.coordinate.version)] =
-        verified
+    let (bundle, hosted) = try observations[id.catalog]!.inspect(release)
+    if let hosted {
+      hostedPackages[MarketplaceReleaseKey(node: id, version: release.coordinate.version)] = hosted
     }
     bundles[id, default: [:]][release.coordinate.version] = bundle
     return bundle

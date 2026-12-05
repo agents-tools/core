@@ -1,9 +1,11 @@
 import Foundation
+import StateTestSupport
 import Testing
 
 @testable import AgentsCore
 @testable import AgentsUpdates
 
+@Suite(.functionalFileSystem)
 struct NativeAuthorityIntegrationTests {
   private struct Bindings: RuntimeBindingProvider {
     let value: String
@@ -18,7 +20,7 @@ struct NativeAuthorityIntegrationTests {
   }
 
   @Test func equalHooksKeepDistinctAuthorityAndRemoveOnlySelectedOccurrence() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .empty)
     let file = f.root.appendingPathComponent(".claude/settings.json")
     try f.write(
       #"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"same"}]}]}}"#, to: file)
@@ -53,7 +55,7 @@ struct NativeAuthorityIntegrationTests {
   }
 
   @Test func privateHookColdRestoreAndRemovalUseActualArrayEvidence() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .empty)
     try f.store.save(
       declaration: Declaration(components: [
         .hook(
@@ -95,7 +97,7 @@ struct NativeAuthorityIntegrationTests {
   }
 
   @Test func pruneRightsRetireWhenUnmanagedContainerContentRemains() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .empty)
     try f.store.save(
       declaration: Declaration(components: [
         .command(
@@ -127,7 +129,7 @@ struct NativeAuthorityIntegrationTests {
   }
 
   @Test func independentScopeSiblingEditRetainsPrivateArrayTokenAndFreshRemoval() throws {
-    let f = try UpdateFixture(scope: .user)
+    let f = try UpdateFixture(scope: .user, source: .empty)
     try f.store.save(
       declaration: Declaration(components: [
         .hook(
@@ -180,7 +182,7 @@ struct NativeAuthorityIntegrationTests {
   }
 
   @Test func staleArrayAuthorityDoesNotBlockAnIndependentSelectedSibling() throws {
-    let f = try UpdateFixture(scope: .user)
+    let f = try UpdateFixture(scope: .user, source: .empty)
     func declaration(_ allowed: String) -> Declaration {
       Declaration(components: [
         .hook(
@@ -233,7 +235,7 @@ struct NativeAuthorityIntegrationTests {
   }
 
   @Test func privateArrayRollbackRestoresTargetLedgerAndReceiptTogether() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .empty)
     func declaration(_ command: String) -> Declaration {
       Declaration(components: [
         .hook(
@@ -279,7 +281,7 @@ struct NativeAuthorityIntegrationTests {
   }
 
   @Test func deferredLedgerNoopPreservesCapturedEncodingDuringColdRestore() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .empty)
     try f.store.save(
       declaration: Declaration(components: [
         .command(
@@ -306,7 +308,7 @@ struct NativeAuthorityIntegrationTests {
   }
 
   @Test func generatedPrivatePluginUsesProductionBindingsAndRetainsFrozenTree() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .empty)
     let source = f.root.appendingPathComponent("bundle")
     // Replay stores this executable directly under its workspace despite the authored depth.
     let depth = FileManager.default.temporaryDirectory.pathComponents.count + 2
@@ -373,7 +375,7 @@ struct NativeAuthorityIntegrationTests {
   }
 
   @Test func generatedGeminiAuthoredVersionOverridesProducerAndSurvivesColdRestore() throws {
-    let f = try UpdateFixture(scope: .user)
+    let f = try UpdateFixture(scope: .user, source: .empty)
     let source = f.store.directory.appendingPathComponent("bundle")
     try f.write(
       #"{"name":"upstream","version":"1.2.3"}"#,
@@ -405,7 +407,7 @@ struct NativeAuthorityIntegrationTests {
   func generatedPluginPublishesOnlySelectedMembersAndColdRestores(
     _ agent: AgentID, _ supportingLink: Bool
   ) throws {
-    let f = try UpdateFixture(scope: .user)
+    let f = try UpdateFixture(scope: .user, source: .empty)
     let root = f.store.directory.appendingPathComponent("bundle")
     let manifest: String
     let command: String

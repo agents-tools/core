@@ -6,7 +6,7 @@ import Testing
 
 @testable import AgentsCore
 
-@Suite("Watch state")
+@Suite("Watch state", .functionalFileSystem)
 struct WatchStateTests {
   @Test func existingDeclarationWatchReorderingPreservesBytesAndInode() throws {
     let root = try temporaryDirectory()

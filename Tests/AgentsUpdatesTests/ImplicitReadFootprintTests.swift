@@ -1,10 +1,12 @@
 import AgentsCore
 import AgentsManifest
 import Foundation
+import StateTestSupport
 import Testing
 
 @testable import AgentsUpdates
 
+@Suite(.functionalFileSystem)
 struct ImplicitReadFootprintTests {
   @Test(arguments: [InstallScope.project, .user])
   func implicitResourcesKeepInputsAndTargetsWithoutWatchingOwnedMirrors(_ scope: InstallScope)

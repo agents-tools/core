@@ -2,9 +2,10 @@ import AgentsCore
 import AgentsInstructions
 import Components
 import Foundation
+import StateTestSupport
 import Testing
 
-@Suite("Ledger replay aggregate budget")
+@Suite("Ledger replay aggregate budget", .functionalFileSystem)
 struct LedgerReplayBudgetTests {
   private func fixture(bytes: Int, repeats: Int, format: String = "agents/instructions@1") throws
     -> (LinkFixture, ResolvedLedger)

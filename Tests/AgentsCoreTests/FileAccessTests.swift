@@ -4,7 +4,7 @@ import Testing
 
 @testable import AgentsCore
 
-@Suite("Descriptor access and private creation")
+@Suite("Descriptor access and private creation", .functionalFileSystem)
 struct FileAccessTests {
   @Test func verifiesEmptyPrivateObjectsBeforeFirstPayloadWrite() throws {
     let fixture = try AccessFixture()

@@ -5,7 +5,7 @@ import Foundation
 import StateTestSupport
 import Testing
 
-@Suite("Automatic add selection")
+@Suite("Automatic add selection", .functionalFileSystem)
 struct AutomaticSelectionTests {
   @Test(arguments: ["skill", "instruction"], ["rename", "source", "removed-source", "content"])
   func revalidatesSelectionDuringConcurrentChanges(_ kind: String, _ change: String) throws {

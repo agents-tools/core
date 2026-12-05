@@ -32,12 +32,13 @@ final class Expansion {
     let exclude: [String]
   }
   private var indexes: [IndexRequest: [SnapshotIndexSkill]] = [:]
-  var values = ManifestExpansionBudget()
+  var values: ManifestExpansionBudget
 
   init(linking: Linking, choices: [String: SourceRevision], emit: Bool) {
     self.linking = linking
     self.choices = choices
     self.emit = emit
+    values = linking.budget.expansionBudget()
   }
 
   func expandRoot(_ root: LinkingDocument) throws {
@@ -115,7 +116,7 @@ final class Expansion {
     var dependencies = reference.dependencies
     let parent = reference.parent
     try linking.budget.step(chain.count + 1)
-    guard active.count < 64 else { throw LinkError.budget("active references") }
+    try linking.budget.enterReference(active: active.count)
     let location = try linking.position(at: pointer, in: context)
     chain += (location.map { [$0.span] + $0.origins } ?? [])
     let address = try linking.address(use.source, in: context, chain: chain)

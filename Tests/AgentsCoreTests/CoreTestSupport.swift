@@ -35,29 +35,6 @@ func makeDirectoriesWritable(_ root: URL) {
 /// The inspection error while automatic recovery is pending.
 let pendingRecovery = CoreError.recoveryPending(TransactionRecoveryDiagnostic.pendingMessage)
 
-func initGitRepo(_ repo: URL) throws {
-  try ProcessRunner.run(
-    "/usr/bin/env", arguments: ["git", "init", "--initial-branch=master", repo.path])
-  try ProcessRunner.run(
-    "/usr/bin/env", arguments: ["git", "-C", repo.path, "config", "maintenance.auto", "false"])
-  try ProcessRunner.run(
-    "/usr/bin/env", arguments: ["git", "-C", repo.path, "config", "gc.auto", "0"])
-  try ProcessRunner.run(
-    "/usr/bin/env",
-    arguments: ["git", "-C", repo.path, "config", "user.email", "tests@example.com"])
-  try ProcessRunner.run(
-    "/usr/bin/env", arguments: ["git", "-C", repo.path, "config", "user.name", "Tests"])
-  try ProcessRunner.run("/usr/bin/env", arguments: ["git", "-C", repo.path, "add", "."])
-  try ProcessRunner.run(
-    "/usr/bin/env", arguments: ["git", "-C", repo.path, "commit", "-m", "initial"])
-}
-
-func gitHead(_ repo: URL) throws -> String {
-  try ProcessRunner.run("/usr/bin/env", arguments: ["git", "-C", repo.path, "rev-parse", "HEAD"])
-    .stdout
-    .trimmingCharacters(in: .whitespacesAndNewlines)
-}
-
 func stateTestProcess(
   root: URL, arguments: [String], environment: [String: String] = [:]
 ) throws -> Process {

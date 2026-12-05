@@ -8,7 +8,7 @@ import Testing
 
 @testable import AgentsUpdates
 
-@Suite("Semantic requirement updates")
+@Suite("Semantic requirement updates", .functionalFileSystem)
 struct RequirementUpdateTests {
   @Test func skillInstructionAndCombinedUpdatesKeepPinsAndOriginalLedgerBytes() throws {
     let fixture = try UpdateFixture()

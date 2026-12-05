@@ -7,8 +7,11 @@ package struct ManifestExpansionBudget {
 
   private var total = ValueCost()
   private var sourceMap = SourceMapBudget()
+  private let maximumStringBytes: Int
 
-  package init() {}
+  package init(maximumStringBytes: Int? = nil) {
+    self.maximumStringBytes = maximumStringBytes ?? ManifestLimits.Values.stringBytes
+  }
 
   package mutating func consume(
     _ record: DeclarationRecord, origins: [SourceSpan], locations: [SourceMapEntry],
@@ -19,7 +22,9 @@ package struct ManifestExpansionBudget {
     // Reference origins are inherited by every descendant value location.
     cost.origins = ValueCost.add(cost.origins, cost.nodes * origins.count)
     total.append(cost)
-    guard total.fits, total.nodes <= ManifestLimits.SourceMap.locations else {
+    guard total.fits, total.strings <= maximumStringBytes,
+      total.nodes <= ManifestLimits.SourceMap.locations
+    else {
       throw Failure.limit
     }
     for location in locations {

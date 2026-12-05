@@ -1,12 +1,13 @@
 import AgentsManifest
 import AgentsUpdates
 import Foundation
+import StateTestSupport
 import Testing
 
 @testable import AgentsCore
 @testable import AgentsSkills
 
-@Suite("Retained lifecycle behavior")
+@Suite("Retained lifecycle behavior", .functionalFileSystem)
 struct RetainedLifecycleTests {
   @Test(arguments: [
     (SourceRequirement.exact("1.0.0-beta.1"), "1.0.0-beta.1"),

@@ -6,7 +6,7 @@ import Testing
 
 @testable import AgentsCore
 
-@Suite("Private native array continuity receipts")
+@Suite("Private native array continuity receipts", .functionalFileSystem)
 struct NativeArrayReceiptTests {
   private let original = Data(#"{"hooks":["private-value"],"sibling":0}"#.utf8)
   private let sibling = Data(#"{"hooks":["private-value"],"sibling":1}"#.utf8)

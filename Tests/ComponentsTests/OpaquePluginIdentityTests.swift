@@ -1,11 +1,12 @@
 import AgentsManifest
 import Foundation
+import StateTestSupport
 import Testing
 
 @testable import AgentsCore
 @testable import Components
 
-@Suite("Opaque native plugin producer identity")
+@Suite("Opaque native plugin producer identity", .functionalFileSystem)
 struct OpaquePluginIdentityTests {
   private var platform: DeclarationPlatform {
     #if os(macOS)

@@ -5,7 +5,7 @@ import Testing
 
 @testable import AgentsCore
 
-@Suite("Independent ledger admission")
+@Suite("Independent ledger admission", .functionalFileSystem)
 struct IndependentLedgerAdmissionTests {
   private var limits: LedgerLimits {
     LedgerLimits(

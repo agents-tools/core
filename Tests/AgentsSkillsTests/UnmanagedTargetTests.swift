@@ -1,11 +1,12 @@
 import AgentsUpdates
 import Foundation
+import StateTestSupport
 import Testing
 
 @testable import AgentsCore
 @testable import AgentsSkills
 
-@Suite("Unmanaged targets")
+@Suite("Unmanaged targets", .functionalFileSystem)
 struct UnmanagedTargetTests {
   enum Entry: CaseIterable { case directory, file, linkToDirectory }
 

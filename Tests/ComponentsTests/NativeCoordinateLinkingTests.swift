@@ -1,8 +1,10 @@
 import AgentsCore
 import Components
 import Foundation
+import StateTestSupport
 import Testing
 
+@Suite(.functionalFileSystem)
 struct NativeCoordinateLinkingTests {
   @Test(arguments: [false, true])
   func generatedExecutableAndCwdRebaseOnceAndConsumeAliases(_ nested: Bool) throws {

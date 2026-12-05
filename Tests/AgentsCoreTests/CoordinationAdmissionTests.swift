@@ -5,7 +5,7 @@ import Testing
 
 @testable import AgentsCore
 
-@Suite struct CoordinationAdmissionTests {
+@Suite(.functionalFileSystem) struct CoordinationAdmissionTests {
   @Test(arguments: [false, true])
   func partialSharedAcquisitionRechecksAbsenceAndReleasesLocks(_ outerInspectionFails: Bool)
     throws

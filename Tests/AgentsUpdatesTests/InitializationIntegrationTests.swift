@@ -1,14 +1,15 @@
 import AgentsInstructions
 import AgentsSkills
 import Foundation
+import StateTestSupport
 import Testing
 
 @testable import AgentsCore
 @testable import AgentsUpdates
 
-@Suite struct InitializationIntegrationTests {
+@Suite(.functionalFileSystem) struct InitializationIntegrationTests {
   @Test func descriptionsArePureAndCreationUsesExactTemplates() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .empty)
     let before = try FileSnapshot.read(at: f.root)
     let instruction = try UpdateOperations.describeInstructionsInitialization(
       named: "own", environment: f.environment)
@@ -29,7 +30,7 @@ import Testing
   }
 
   @Test func absentStandaloneDirectoryUsesItsExistingParent() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .empty)
     let directory = f.root.appendingPathComponent("My Selected Skill")
     let description = try UpdateOperations.describeSkillInitialization(
       directory: directory, environment: f.environment)
@@ -40,7 +41,7 @@ import Testing
   }
 
   @Test func namedSkillUnderAbsentSelectedDirectoryCapturesBothLevels() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .empty)
     let directory = f.root.appendingPathComponent("Chosen Directory")
     let before = try FileSnapshot.read(at: f.root)
     let description = try UpdateOperations.describeSkillInitialization(
@@ -57,7 +58,7 @@ import Testing
 
   @Test(arguments: [false, true])
   func missingOrReplacedObservedProjectIsNeverRecreated(_ replace: Bool) throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .empty)
     let selected = f.root.appendingPathComponent("selected")
     let moved = f.root.appendingPathComponent("moved")
     try FileManager.default.createDirectory(at: selected, withIntermediateDirectories: false)
@@ -89,7 +90,7 @@ import Testing
 
   @Test(arguments: [false, true])
   func actualPublicationAndFailedRecoveryKeepDistinctOuterOutcomes(_ committed: Bool) throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .empty)
     let description = try UpdateOperations.describeInstructionsInitialization(
       named: "own", environment: f.environment)
     let parent = description.file.deletingLastPathComponent()
@@ -122,7 +123,7 @@ import Testing
   }
 
   @Test func rollbackTerminalSurvivesMovedScopeAndPendingDisposal() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .empty)
     let description = try UpdateOperations.describeInstructionsInitialization(
       named: "own", environment: f.environment)
     let moved = f.root.deletingLastPathComponent().appendingPathComponent(
@@ -144,7 +145,7 @@ import Testing
   }
 
   @Test func stagingFailureIsUnchangedWithoutACommittedFile() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .empty)
     let description = try UpdateOperations.describeSkillInitialization(
       named: "new", directory: f.root, environment: f.environment)
     let completion = UpdateOperations.initialize(description) { point in

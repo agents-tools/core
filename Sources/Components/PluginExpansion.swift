@@ -13,7 +13,7 @@ extension Expansion {
         let name, let path, let alias, let mode, let select, let exclude,
         let agents, let authoredCondition, let authoredNative) = declaration
     else { return }
-    guard active.count + pluginDepth < 64 else { throw LinkError.budget("active references") }
+    try linking.budget.enterReference(active: active.count + pluginDepth)
     let componentKey = key(name, kind: .plugin, context: context, group: group)
     let address = try linking.address(alias, in: context, chain: chain)
     let view: SourceSnapshot

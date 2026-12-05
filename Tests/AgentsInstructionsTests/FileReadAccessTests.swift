@@ -1,12 +1,13 @@
 import AgentsCore
 import AgentsUpdates
 import Foundation
+import StateTestSupport
 import Testing
 
 @testable import AgentsInstructions
 
 @Suite(
-  "Instruction file read access",
+  "Instruction file read access", .functionalFileSystem,
   .enabled(if: geteuid() != 0, "Permission-denial checks require an unprivileged user"),
   .timeLimit(.minutes(1)))
 struct InstructionFileReadAccessTests {

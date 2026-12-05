@@ -5,10 +5,11 @@ import Foundation
 import StateTestSupport
 import Testing
 
+@Suite(.functionalFileSystem)
 struct DeclarationYAMLUpdateTests {
   @Test(arguments: [InstallScope.project, .user])
   func createsFirstDeclarationWithExactBytes(_ scope: InstallScope) throws {
-    let fixture = try UpdateFixture(scope: scope)
+    let fixture = try UpdateFixture(scope: scope, source: .empty)
     let yaml = """
       \u{FEFF}# Déclaration
       version: 1  # keep spacing
@@ -40,7 +41,7 @@ struct DeclarationYAMLUpdateTests {
   }
 
   @Test func commentOnlyEditReportsChangesAndConfirmsExactBytes() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .empty)
     let url = fixture.store.declarationURL
     try fixture.store.save(declaration: Declaration(), ledger: ResolvedLedger())
     try fixture.write("version: 1\n# Before\n", to: url)
@@ -80,7 +81,7 @@ struct DeclarationYAMLUpdateTests {
   }
 
   @Test func invalidYAMLIsRejectedBeforePublication() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .empty)
     let url = fixture.store.declarationURL
     try fixture.write("version: 1\n", to: url)
     let baseline = try #require(try fixture.store.loadManifest())
@@ -106,7 +107,7 @@ struct DeclarationYAMLUpdateTests {
   }
 
   @Test func staleDigestRejectsCommentChangeAfterPreview() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .empty)
     let url = fixture.store.declarationURL
     try fixture.write("version: 1\n# Before\n", to: url)
     let baseline = try #require(try fixture.store.loadManifest())
@@ -126,7 +127,7 @@ struct DeclarationYAMLUpdateTests {
   }
 
   @Test func absentDigestDoesNotReplaceMissingDeclarationInEstablishedScope() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .empty)
     try fixture.store.save(declaration: Declaration(), ledger: ResolvedLedger())
     let previousLock = try fixture.bytes(fixture.store.resolvedURL)
     try FileManager.default.removeItem(at: fixture.store.declarationURL)
@@ -146,7 +147,7 @@ struct DeclarationYAMLUpdateTests {
   }
 
   @Test func editedSourcesMustPassSourcePolicy() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .local)
     let policy = SourcePolicyOperations.policyURL(scope: .project, environment: fixture.environment)
     try fixture.write("version: 1\ndeny: [local]\n", to: policy)
     let bytes = Data(

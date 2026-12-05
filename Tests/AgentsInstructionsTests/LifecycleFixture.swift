@@ -2,6 +2,7 @@ import AgentsCore
 import AgentsInstructions
 import AgentsUpdates
 import Foundation
+import StateTestSupport
 import Testing
 
 final class InstructionFixture {
@@ -20,9 +21,6 @@ final class InstructionFixture {
       for directory in [project, home, repo] {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
       }
-      try git(["init", "--initial-branch=main"])
-      try git(["config", "user.name", "Fixture"])
-      try git(["config", "user.email", "fixture@example.invalid"])
     } catch {
       removeTemporaryDirectory(root)
       throw error
@@ -77,12 +75,8 @@ final class InstructionFixture {
 
   @discardableResult
   func git(_ arguments: [String]) throws -> String {
-    try ProcessRunner.run(
-      "/usr/bin/env",
-      arguments: ["git", "-c", "maintenance.auto=false", "-c", "gc.auto=0", "-C", repo.path]
-        + arguments
-    ).stdout
-      .trimmingCharacters(in: .whitespacesAndNewlines)
+    try FixtureGit.initialize(repo)
+    return try FixtureGit.run(repo, arguments)
   }
 
   func commit() throws {

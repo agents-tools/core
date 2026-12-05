@@ -9,11 +9,11 @@ import Testing
 
 @testable import AgentsUpdates
 
-@Suite("Ledger lifecycle composition")
+@Suite("Ledger lifecycle composition", .functionalFileSystem)
 struct LifecycleCompositionTests {
   @Test(arguments: [InstallMode.copy, .link])
   func exactColdRestoreKeepsFrozenOwnInstructionsAndSkillResources(_ mode: InstallMode) throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .empty)
     let source = fixture.root.appendingPathComponent("local-skills")
     try fixture.write(
       "---\nname: frozen\ndescription: Frozen\n---\nOriginal skill\n",
@@ -59,7 +59,7 @@ struct LifecycleCompositionTests {
   }
 
   @Test func purePreviewAndStableFingerprintUseNoPersistentSourceWrites() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .local)
     try fixture.declare(agents: [.claudeCode])
     let before = try FileHash.folderHash(fixture.root)
     let first = try fixture.preview()
@@ -101,7 +101,7 @@ struct LifecycleCompositionTests {
   }
 
   @Test func nativeSiblingsStayPrivateAndEqualUnmanagedValuesAreNotAdopted() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .empty)
     let declaration = Declaration(components: [
       .mcpServer(
         name: "server", transport: .stdio(.init(executable: "fixture-server")),
@@ -133,7 +133,7 @@ struct LifecycleCompositionTests {
   }
 
   @Test func combinedFaultRollsBackSkillInstructionAndNativeOwnedKey() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .local)
     try fixture.declare(agents: [.claudeCode])
     var declaration = try fixture.store.loadDeclaration()
     declaration.components.append(
@@ -144,7 +144,7 @@ struct LifecycleCompositionTests {
     let native = fixture.root.appendingPathComponent(".mcp.json")
     let oldNative = try fixture.bytes(native)
     let before = try fixture.snapshot()
-    try fixture.advance()
+    try fixture.writeSource("new")
     declaration.components[declaration.components.count - 1] = .mcpServer(
       name: "server", transport: .stdio(.init(executable: "after")), agents: [.claudeCode])
     try fixture.store.save(declaration: declaration, ledger: fixture.store.loadLedger())
@@ -188,7 +188,7 @@ private final class FixtureBindings: RuntimeBindingProvider {
 
 extension LifecycleCompositionTests {
   @Test func literalBindingsStayInsidePrivateStagingAndDoNotChangeDisplayIdentity() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .empty)
     try fixture.store.save(
       declaration: Declaration(components: [
         .mcpServer(
@@ -291,7 +291,7 @@ extension LifecycleCompositionTests {
   }
 
   @Test func completeYAMLEditPreservesUnusedIntentAndChangesItsDisplayIdentity() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .empty)
     try fixture.write(
       """
       # retained preamble

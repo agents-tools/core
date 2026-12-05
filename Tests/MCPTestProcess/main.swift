@@ -20,7 +20,7 @@ if scenario == "managed" {
       contentsOfFile: FileManager.default.currentDirectoryPath + "/support", encoding: .utf8))
       == "fixed support"
   else { exit(4) }
-  let deadline = Date().addingTimeInterval(3)
+  let deadline = Date().addingTimeInterval(15)
   var paired = false
   while Date() < deadline {
     let ready =
@@ -70,7 +70,7 @@ try? String(getpid()).write(
   to: root.appendingPathComponent(scenario == "holder" ? "holder-pid" : "pid"), atomically: true,
   encoding: .utf8)
 if scenario == "holder" || scenario == "ignore-input" || scenario == "blocked-input" {
-  if scenario == "blocked-input" { alarm(10) }
+  if scenario == "blocked-input" { alarm(60) }
   _ = signal(SIGTERM, SIG_IGN)
   try? "ready".write(
     to: root.appendingPathComponent("holder-ready"), atomically: true, encoding: .utf8)
@@ -89,7 +89,7 @@ if scenario == "holder" || scenario == "ignore-input" || scenario == "blocked-in
 }
 #if os(Linux)
   if scenario == "thread-holder" {
-    alarm(10)
+    alarm(60)
     _ = signal(SIGTERM, SIG_IGN)
     var worker: pthread_t = 0
     let created = pthread_create(
@@ -160,10 +160,6 @@ while true {
     if scenario == "pending-initialize" { continue }
     if scenario == "stdout-flood" {
       output(Data(repeating: 120, count: 65536))
-      continue
-    }
-    if scenario == "stderr-flood" {
-      output(Data(repeating: 120, count: 65536), fd: 2)
       continue
     }
     let capabilities: [String: Any] = scenario == "no-tools" ? [:] : ["tools": [:]]

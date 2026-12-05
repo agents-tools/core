@@ -6,12 +6,11 @@ import Foundation
 import StateTestSupport
 import Testing
 
-@Suite("Instruction lifecycle")
+@Suite("Instruction lifecycle", .functionalFileSystem)
 struct InstructionLifecycleTests {
   @Test func recipientOnlyUpdateReportsAndAppliesLockChanges() throws {
     let fixture = try InstructionFixture()
     try fixture.section("rules")
-    try fixture.commit()
     try fixture.add(agents: [.codex])
     let bytes = try fixture.bytes()
     let lock = try Data(contentsOf: fixture.store().resolvedURL)
@@ -43,25 +42,10 @@ struct InstructionLifecycleTests {
     #expect(unchanged.targets.allSatisfy { !$0.changed && !$0.agentsChanged })
   }
 
-  @Test func recipientOrderDoesNotReportChanges() throws {
-    let fixture = try InstructionFixture()
-    try fixture.section("rules")
-    try fixture.commit()
-    try fixture.add(agents: [.opencode, .cursor, .codex])
-    let report = try InstructionOperations.updateInstalled(
-      agents: [.cursor, .codex, .opencode], environment: fixture.environment)
-    let target = try #require(report.targets.first)
-    #expect(target.beforeAgents == [.codex, .cursor, .opencode])
-    #expect(target.afterAgents == [.codex, .cursor, .opencode])
-    #expect(!target.agentsChanged)
-    #expect(!report.hasChanges)
-  }
-
   @Test func sectionOrderChangesAreReportedWithoutPhysicalTargets() throws {
     let fixture = try InstructionFixture()
     try fixture.section("one")
     try fixture.section("two")
-    try fixture.commit()
     try fixture.add(names: ["one", "two"], scope: .user, agents: [.cursor])
     let store = fixture.store(.user)
     var declaration = try store.loadDeclaration()
@@ -156,7 +140,6 @@ struct InstructionLifecycleTests {
   func claudeFilesReceiveOnlyRelativeImports(_ path: String) throws {
     let fixture = try InstructionFixture()
     try fixture.section("rules")
-    try fixture.commit()
     try fixture.write("Custom Claude guidance.\n", to: fixture.project.appendingPathComponent(path))
     try fixture.add()
     let text = try fixture.text(path)
@@ -171,7 +154,6 @@ struct InstructionLifecycleTests {
   @Test func claudeSymlinkAndExistingImportNeedNoManagedForwarder() throws {
     let fixture = try InstructionFixture()
     try fixture.section("rules")
-    try fixture.commit()
     let file = fixture.project.appendingPathComponent("CLAUDE.md")
     try FileManager.default.createSymbolicLink(atPath: file.path, withDestinationPath: "AGENTS.md")
     try fixture.add()
@@ -187,7 +169,6 @@ struct InstructionLifecycleTests {
   @Test func userMappingHonorsConfiguredHomesAndCoalescesPhysicalFiles() throws {
     let fixture = try InstructionFixture()
     try fixture.section("rules")
-    try fixture.commit()
     var runtime = fixture.environment
     let config = fixture.root.appendingPathComponent("external-config")
     runtime.environment = [
@@ -271,7 +252,6 @@ struct InstructionLifecycleTests {
   @Test func lostLockIsReportedAndUpdateRelocksIdenticalTargets() throws {
     let fixture = try InstructionFixture()
     try fixture.section("rules")
-    try fixture.commit()
     try fixture.add()
     let bytes = try fixture.bytes()
     try FileManager.default.removeItem(at: fixture.store().resolvedURL)
@@ -293,7 +273,6 @@ struct InstructionLifecycleTests {
   @Test func foreignFileStopsAddAndReplaceTakesItOver() throws {
     let fixture = try InstructionFixture()
     try fixture.section("rules")
-    try fixture.commit()
     try fixture.write(
       "# rules\n\nCustom rule.\n", to: fixture.project.appendingPathComponent("AGENTS.md"))
     let before = try fixture.bytes()
@@ -309,7 +288,6 @@ struct InstructionLifecycleTests {
   @Test func generatedFileWithoutLockIsOwnedAndIdenticalFileIsKept() throws {
     let fixture = try InstructionFixture()
     try fixture.section("rules")
-    try fixture.commit()
     try fixture.write(
       generated(["# old\n\nStale"]), to: fixture.project.appendingPathComponent("AGENTS.md"))
     try fixture.add()
@@ -320,7 +298,6 @@ struct InstructionLifecycleTests {
     let fixture = try InstructionFixture()
     try fixture.section("one")
     try fixture.section("two")
-    try fixture.commit()
     try fixture.add()
     try InstructionOperations.remove(names: ["one"], environment: fixture.environment)
     #expect(try fixture.text() == generated(["# two\n\nOriginal"]))

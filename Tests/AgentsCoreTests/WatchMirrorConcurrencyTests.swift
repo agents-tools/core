@@ -3,7 +3,7 @@ import CPlatform
 import Foundation
 import Testing
 
-@Suite("Watch mirror exclusion")
+@Suite("Watch mirror exclusion", .functionalFileSystem)
 struct WatchMirrorConcurrencyTests {
   @Test(arguments: [false, true])
   func parentDeathKeepsGitDeletionExclusive(_ packed: Bool) throws {

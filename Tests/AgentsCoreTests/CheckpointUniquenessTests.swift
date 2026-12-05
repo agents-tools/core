@@ -7,7 +7,7 @@ import Testing
 
 /// The recorder fails on a repeated name, so repeated work in one process must name each
 /// repetition. Every scenario completes under the recorder and can stop at a second repetition.
-@Suite("Recorded checkpoint uniqueness")
+@Suite("Recorded checkpoint uniqueness", .functionalFileSystem)
 struct CheckpointUniquenessTests {
   @Test func eachStaleWatchReferenceHasItsOwnPoint() throws {
     let fixture = try WatchGitFixture()

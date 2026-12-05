@@ -1,9 +1,10 @@
 import AgentsCore
 import AgentsUpdates
 import Foundation
+import StateTestSupport
 import Testing
 
-@Suite struct MarketplaceDirectoryTests {
+@Suite(.functionalFileSystem) struct MarketplaceDirectoryTests {
   @Test func scopedCatalogsResolveAtTheirOwnerAndRevealInheritedRegistrationOnRemoval() throws {
     let f = try UpdateFixture()
     let env = f.environment

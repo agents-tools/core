@@ -1,12 +1,13 @@
 import AgentsCore
 import CPlatform
 import Foundation
+import StateTestSupport
 import Testing
 
 @testable import AgentsSkills
 
 @Suite(
-  "Skill file read access",
+  "Skill file read access", .functionalFileSystem,
   .enabled(if: geteuid() != 0, "Permission-denial checks require an unprivileged user"),
   .timeLimit(.minutes(1)))
 struct SkillFileReadAccessTests {

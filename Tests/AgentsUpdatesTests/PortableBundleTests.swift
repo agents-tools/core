@@ -3,10 +3,11 @@ import AgentsInstructions
 import AgentsSkills
 import AgentsUpdates
 import Foundation
+import StateTestSupport
 import Synchronization
 import Testing
 
-@Suite("Portable bundles")
+@Suite("Portable bundles", .functionalFileSystem)
 struct PortableBundleTests {
   @Test func bundleOffersOnlyClientsThatCanRenderItsRemoteTransport() throws {
     let publisher = try UpdateFixture()
@@ -40,7 +41,7 @@ struct PortableBundleTests {
 
   @Test func freshClaudeUserInstallCreatesSharedInstructionAndSkillParents() throws {
     let bundle = try BundleOperations.inspect(BundleFixture().export())
-    let consumer = try UpdateFixture(scope: .user)
+    let consumer = try UpdateFixture(scope: .user, source: .empty)
     var environment = consumer.environment
     environment.environment.removeValue(forKey: "CLAUDE_CONFIG_DIR")
     let selections = bundle.components.filter { $0.kind != .mcpServer }.map {
@@ -61,7 +62,7 @@ struct PortableBundleTests {
   @Test func hostSyncRejectsTamperedStoredBundleExport() async throws {
     let bundle = try BundleOperations.inspect(BundleFixture().export())
     let member = try #require(bundle.components.first { $0.kind == .skills })
-    let consumer = try UpdateFixture()
+    let consumer = try UpdateFixture(source: .empty)
     let preview = try BundleOperations.previewImport(
       bundle, selections: [.init(componentID: member.id, targets: [.codex])],
       scope: .project, environment: consumer.environment)
@@ -114,7 +115,7 @@ struct PortableBundleTests {
     #expect(!wire.contains(publisher.base.root.path))
     #expect(!wire.contains(publisher.provider.valueToSupply))
 
-    let consumer = try UpdateFixture(scope: scope)
+    let consumer = try UpdateFixture(scope: scope, source: .empty)
     let provider = BundleBindings()
     let selections = bundle.components.map { component in
       BundleImportSelection(
@@ -212,7 +213,7 @@ struct PortableBundleTests {
   func antigravityBundleSelectionDeploysAllPortableKinds(_ scope: InstallScope) throws {
     let publisher = try BundleFixture()
     let bundle = try BundleOperations.inspect(publisher.export())
-    let consumer = try UpdateFixture(scope: scope)
+    let consumer = try UpdateFixture(scope: scope, source: .empty)
     let selections = bundle.components.map { component in
       #expect(component.supportedTargets(in: scope).contains(.antigravity))
       return BundleImportSelection(componentID: component.id, targets: [.antigravity])
@@ -317,7 +318,7 @@ struct PortableBundleTests {
     let bundle = try BundleOperations.inspect(publisher.export())
     let instruction = try #require(bundle.components.first { $0.kind == .instructions })
     let skill = try #require(bundle.components.first { $0.kind == .skills })
-    let consumer = try UpdateFixture()
+    let consumer = try UpdateFixture(source: .empty)
     try consumer.write("Handwritten instructions.\n", to: consumer.instruction())
     try consumer.write(
       "Unmanaged skill.\n", to: consumer.target().appendingPathComponent("SKILL.md"))
@@ -364,7 +365,7 @@ struct PortableBundleTests {
   @Test func bindingFailureLeavesBundleSourceAndDeploymentsUnpublished() throws {
     let publisher = try BundleFixture()
     let bundle = try BundleOperations.inspect(publisher.export())
-    let consumer = try UpdateFixture()
+    let consumer = try UpdateFixture(source: .empty)
     let server = try #require(bundle.components.first { $0.kind == .mcpServer })
     let preview = try BundleOperations.previewImport(
       bundle, selections: [.init(componentID: server.id, targets: [.geminiCLI])],
@@ -388,8 +389,8 @@ struct PortableBundleTests {
   }
 
   @Test func alteredObjectsAndSealedTraversalFailBeforeImport() throws {
-    let publisher = try BundleFixture()
-    let bytes = try publisher.export()
+    let bytes = try PortableSkillArchive.bytes(.init(name: "demo", version: "1.2.0"))
+    #expect(try BundleOperations.inspect(bytes).components.map(\.name) == ["demo"])
     var json = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
     var objects = try #require(json["contentObjects"] as? [String: String])
     let canary = Data([0, 38, 128, 255]).base64EncodedString()

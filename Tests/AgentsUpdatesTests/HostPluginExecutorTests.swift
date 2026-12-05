@@ -7,7 +7,7 @@ import Testing
 @testable import AgentsCore
 @testable import AgentsUpdates
 
-@Suite("Host plugin execution")
+@Suite("Host plugin execution", .functionalFileSystem)
 struct HostPluginExecutorTests {
   @Test func dryRunAndOrdinaryUpdateDoNotInvokeOrWriteHostState() async throws {
     let fixture = try HostPluginFixture()
@@ -655,6 +655,12 @@ extension HostPluginExecutorTests {
   }
 
   @Test func cancellationRetainsCompletedResultsAndReconcilesTheInFlightCommand() async throws {
+    try await runHighPriorityHostTest {
+      try await Self.checkCancellationRetainsCompletedResults()
+    }
+  }
+
+  private static func checkCancellationRetainsCompletedResults() async throws {
     let fixture = try HostPluginFixture()
     try fixture.declare(
       """
@@ -670,7 +676,7 @@ extension HostPluginExecutorTests {
       #"{"plugins":{"existing@work":[{"scope":"user","installPath":"\#(first.path)"}]}}"#,
       at: fixture.home.appendingPathComponent(".claude/plugins/installed_plugins.json"))
     let runner = CancellationHostRunner(fixture: fixture)
-    let task = Task {
+    let task = Task(priority: .high) {
       try await HostPluginExecutor.sync(
         scope: .user, apply: true, environment: fixture.environment, runner: runner)
     }
@@ -688,6 +694,12 @@ extension HostPluginExecutorTests {
   @Test(arguments: [false, true])
   func codexSyncHoldsCommandLocksThroughReadbackAndCancelsWaiters(_ cancelHolder: Bool) async throws
   {
+    try await runHighPriorityHostTest {
+      try await Self.checkCodexSyncHoldsCommandLocks(cancelHolder)
+    }
+  }
+
+  private static func checkCodexSyncHoldsCommandLocks(_ cancelHolder: Bool) async throws {
     let fixture = try HostPluginFixture()
     try fixture.declare(
       """
@@ -720,7 +732,7 @@ extension HostPluginExecutorTests {
       }
     }
     let gate = HostReadbackGate()
-    let holder = Task {
+    let holder = Task(priority: .high) {
       try await HostPluginExecutor.$beforeCommandReadbackForTesting.withValue({ await gate.pause() }
       ) {
         try await HostPluginExecutor.sync(
@@ -729,14 +741,14 @@ extension HostPluginExecutorTests {
     }
     defer {
       holder.cancel()
-      Task { await gate.resume() }
+      Task(priority: .high) { await gate.resume() }
     }
     try await waitForHostSync { await gate.isPaused }
     if cancelHolder { holder.cancel() }
 
     let contended = Mutex(false)
     let cancelled = Mutex(false)
-    let interrupted = Task {
+    let interrupted = Task(priority: .high) {
       defer { cancelled.withLock { $0 = true } }
       return try await CodexHostCommandLock.$contentionObserverForTesting.withValue({
         contended.withLock { $0 = true }
@@ -755,7 +767,7 @@ extension HostPluginExecutorTests {
     #expect(cancelledResult.first?.commandsRun.isEmpty == true)
 
     let nextContended = Mutex(false)
-    let next = Task {
+    let next = Task(priority: .high) {
       try await CodexHostCommandLock.$contentionObserverForTesting.withValue({
         nextContended.withLock { $0 = true }
       }) {
@@ -777,15 +789,34 @@ extension HostPluginExecutorTests {
   }
 }
 
-private func waitForHostSync(
-  timeout: Duration = .seconds(10), until ready: () async -> Bool
+private func runHighPriorityHostTest(
+  _ body: @escaping @Sendable () async throws -> Void
 ) async throws {
-  let deadline = ContinuousClock.now + timeout
-  while ContinuousClock.now < deadline {
-    if await ready() { return }
-    try await Task.sleep(for: .milliseconds(10))
+  let task = Task(priority: .high) { try await body() }
+  try await withTaskCancellationHandler {
+    try await task.value
+  } onCancel: {
+    task.cancel()
   }
-  try #require(await ready())
+}
+
+private func waitForHostSync(
+  timeout: Duration = .seconds(10), until ready: @escaping @Sendable () async -> Bool
+) async throws {
+  let waiter = Task(priority: .high) {
+    let deadline = ContinuousClock.now + timeout
+    while ContinuousClock.now < deadline {
+      if await ready() { return true }
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    return await ready()
+  }
+  let satisfied = try await withTaskCancellationHandler {
+    try await waiter.value
+  } onCancel: {
+    waiter.cancel()
+  }
+  try #require(satisfied)
 }
 
 private actor HostReadbackGate {

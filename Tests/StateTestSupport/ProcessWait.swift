@@ -3,6 +3,25 @@ import Foundation
 /// Every wait on a test child is bounded. Marker, stop and exit waits share one deadline and a
 /// diagnostic naming the child's last checkpoint; termination has its own shorter deadline.
 package enum ProcessWait {
+  /// Keep readiness polling runnable while synchronous tests occupy the cooperative pool.
+  package static func readiness(
+    timeout: Duration = .seconds(60), _ ready: @escaping @Sendable () -> Bool
+  ) async -> Bool {
+    let task = Task(priority: .high) {
+      let deadline = ContinuousClock.now + timeout
+      while !ready() {
+        guard ContinuousClock.now < deadline, !Task.isCancelled else { return false }
+        try? await Task.sleep(for: .milliseconds(10))
+      }
+      return true
+    }
+    return await withTaskCancellationHandler {
+      await task.value
+    } onCancel: {
+      task.cancel()
+    }
+  }
+
   package static func marker(_ file: URL, child: Process, root: URL, timeout: TimeInterval = 120)
     throws
   {

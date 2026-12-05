@@ -7,7 +7,7 @@ import Testing
 @testable import AgentsCore
 @testable import AgentsSkills
 
-@Suite("Lifecycle regressions")
+@Suite("Lifecycle regressions", .functionalFileSystem)
 struct LifecycleRegressionTests {
   @Test(arguments: [false, true])
   func updatesPersistedFilesystemIdentity(_ named: Bool) throws {

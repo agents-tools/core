@@ -2,9 +2,10 @@ import AgentsCore
 import AgentsManifest
 import Components
 import Foundation
+import StateTestSupport
 import Testing
 
-@Suite("Component source linking", .serialized)
+@Suite("Component source linking", .functionalFileSystem)
 struct LinkingTests {
   @Test func pinnedLocalProducerAliasesUseTheirOriginalDiscoveryEnvironment() throws {
     let fixture = try LinkFixture()

@@ -2,6 +2,7 @@ import AgentsCore
 import Foundation
 import Testing
 
+@Suite(.functionalFileSystem)
 struct ReadDependencyTests {
   @Test func codableRetainsEntryAndSubtreeAtTheSameURL() throws {
     let url = URL(fileURLWithPath: "/scope/absent")

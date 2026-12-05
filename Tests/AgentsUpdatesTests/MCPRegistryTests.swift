@@ -5,7 +5,7 @@ import Testing
 
 @testable import AgentsUpdates
 
-@Suite struct MCPRegistryTests {
+@Suite(.functionalFileSystem) struct MCPRegistryTests {
   @Test func configuredRegistryKeepsTheOperatorPrefixAndRejectsInvalidSettings() throws {
     var environment = RuntimeEnvironment(environment: [:])
     #expect(
@@ -111,22 +111,29 @@ import Testing
   }
 
   @Test func rejectsOversizeAndCancelsAnInFlightRequest() async throws {
-    let fixture = try await RegistryFixture.start()
-    let oversize = try fixture.registry("/large")
-    await #expect(throws: MCPRegistryError.responseTooLarge) {
-      try await oversize.search()
+    let task = Task(priority: .high) {
+      let fixture = try await RegistryFixture.start()
+      let oversize = try fixture.registry("/large")
+      await #expect(throws: MCPRegistryError.responseTooLarge) {
+        try await oversize.search()
+      }
+      let slow = try fixture.registry("/slow")
+      let request = Task(priority: .high) { try await slow.search() }
+      defer { request.cancel() }
+      let clock = ContinuousClock()
+      let deadline = clock.now + .seconds(3)
+      while try !fixture.requests().contains(where: { $0.target.hasPrefix("/slow/") }) {
+        try #require(clock.now < deadline)
+        try await Task.sleep(for: .milliseconds(10))
+      }
+      request.cancel()
+      await #expect(throws: CancellationError.self) { try await request.value }
     }
-    let slow = try fixture.registry("/slow")
-    let request = Task { try await slow.search() }
-    defer { request.cancel() }
-    let clock = ContinuousClock()
-    let deadline = clock.now + .seconds(3)
-    while try !fixture.requests().contains(where: { $0.target.hasPrefix("/slow/") }) {
-      try #require(clock.now < deadline)
-      try await Task.sleep(for: .milliseconds(10))
+    try await withTaskCancellationHandler {
+      try await task.value
+    } onCancel: {
+      task.cancel()
     }
-    request.cancel()
-    await #expect(throws: CancellationError.self) { try await request.value }
   }
 
   @Test func selectedRemoteBecomesAProjectMCPDeclarationWithAReference() async throws {

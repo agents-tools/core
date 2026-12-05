@@ -1,9 +1,10 @@
 import AgentsCore
 import AgentsUpdates
 import Foundation
+import StateTestSupport
 import Testing
 
-@Suite("Author locked dependencies")
+@Suite("Author locked dependencies", .functionalFileSystem)
 struct AuthorLockedPackageTests {
   @Test func packsMixedEmbeddedAndGitResourcesWithTheCatalogUnavailable() throws {
     let fixture = try UpdateFixture()
@@ -52,7 +53,7 @@ struct AuthorLockedPackageTests {
     let skill = try #require(artifact.inspection.components.first { $0.kind == .skills })
     #expect(Set(skill.sources.compactMap(\.packageName)) == ["starter", "leaf"])
     #expect(!String(decoding: artifact.archive, as: UTF8.self).contains(fixture.root.path))
-    let consumer = try UpdateFixture()
+    let consumer = try UpdateFixture(source: .empty)
     let assignment = BundleImportSelection(componentID: skill.id, targets: [.codex])
     let preview = try BundleOperations.previewImport(
       artifact.inspection, selections: [assignment], scope: .project,
@@ -95,11 +96,11 @@ struct AuthorLockedPackageTests {
       try AuthorPackageOperations.preview(spec, environment: fixture.environment)
     }
 
-    let embedded = try UpdateFixture()
+    let embedded = try UpdateFixture(source: .local)
     let publisher = try AuthorPackageOperations.preview(
       .init(package: .init(name: "fixture", version: "1.0.0"), skills: ["source/skills/demo"]),
       environment: embedded.environment)
-    let consumer = try UpdateFixture()
+    let consumer = try UpdateFixture(source: .empty)
     let selection = try #require(publisher.inspection.components.first)
     let preview = try BundleOperations.previewImport(
       publisher.inspection, selections: [.init(componentID: selection.id, targets: [.codex])],

@@ -3,10 +3,11 @@ import AgentsInstructions
 import AgentsManifest
 import AgentsUpdates
 import Foundation
+import StateTestSupport
 import Testing
 
 /// Instruction writes through the scope's `agents.yaml` declaration document.
-@Suite("Instruction declaration documents")
+@Suite("Instruction declaration documents", .functionalFileSystem)
 struct DeclarationDocumentTests {
   @Test func instructionEditsKeepCommentsAndUntouchedBytes() throws {
     let fixture = try InstructionFixture()

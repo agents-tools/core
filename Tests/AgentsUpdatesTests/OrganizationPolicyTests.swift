@@ -1,13 +1,15 @@
 import AgentsCore
 import AgentsInstructions
 import Foundation
+import StateTestSupport
 import Testing
 
 @testable import AgentsUpdates
 
+@Suite(.functionalFileSystem)
 struct OrganizationPolicyTests {
   @Test func hostEnvironmentSelectsRequiredPoliciesByScope() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .empty)
     let user = fixture.root.appendingPathComponent("team.yaml")
     try fixture.write("enforcement: warn", to: user)
     let environment = RuntimeEnvironment(
@@ -32,7 +34,7 @@ struct OrganizationPolicyTests {
   }
 
   @Test func hardSourceDenialStillRefusesWithOrganizationOff() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .empty)
     var environment = try configured(fixture, "enforcement: off")
     let user = SourcePolicyOperations.policyURL(scope: .user, environment: environment)
     try fixture.write("version: 1\ndeny: [local]\n", to: user)
@@ -50,7 +52,7 @@ struct OrganizationPolicyTests {
   }
 
   @Test func parentAndIndependentUserAuthorityKeepTheirRestrictions() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .empty)
     let parent = fixture.root.appendingPathComponent("parent.yaml")
     try fixture.write(
       "enforcement: block\nsources: {allow: [], deny: []}", to: parent)
@@ -81,7 +83,7 @@ struct OrganizationPolicyTests {
   }
 
   @Test func warningInstallsAndReadOnlyAuditKeepsAttribution() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .local)
     let environment = try configured(fixture, "enforcement: warn\nsources: {deny: [local]}")
     let report = try UpdateOperations.preview(request(fixture), environment: environment)
     let advisory = try #require(report.organizationPolicy)
@@ -140,7 +142,7 @@ struct OrganizationPolicyTests {
   }
 
   @Test func policyChangeDuringConfirmationRefusesBeforePublication() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .local)
     let environment = try configured(fixture, "enforcement: warn\nsources: {deny: [local]}")
     let selection = try #require(environment.userOrganizationPolicy)
     guard case .local(let url) = selection.source else { return }
@@ -158,7 +160,7 @@ struct OrganizationPolicyTests {
   }
 
   @Test func requiredMCPDistinguishesIntentFromDeploymentAndCIStartsNoProgram() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .empty)
     let marker = fixture.root.appendingPathComponent("execution-marker")
     let transport = MCPTransportDeclaration.stdio(
       .init(executable: "touch", arguments: [marker.path]))
@@ -217,7 +219,7 @@ struct OrganizationPolicyTests {
   }
 
   @Test func instructionPreviewEnforcesContentPolicyOnCopyProducts() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .local)
     let environment = try configured(
       fixture, "enforcement: block\nmanifest: {content_types: {allow: [skills]}}")
     try fixture.write(
@@ -239,7 +241,7 @@ struct OrganizationPolicyTests {
   }
 
   @Test func unmanagedAndDriftUsePassiveWorkspaceEvidence() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .local)
     _ = try UpdateOperations.withPreparedUpdate(request(fixture), environment: fixture.environment)
     {
       try $0.apply()
@@ -269,7 +271,7 @@ struct OrganizationPolicyTests {
   }
 
   @Test func boundedHTTPSCacheRequiresAnEligibleCompleteChain() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .empty)
     let leaf = try #require(URL(string: "https://policy.example/leaf"))
     let parent = try #require(URL(string: "https://policy.example/parent"))
     let foreign = try #require(URL(string: "https://other.example/parent"))
@@ -374,7 +376,7 @@ struct OrganizationPolicyTests {
   }
 
   @Test func stableManifestRulesInspectPresentFieldsAndSelection() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .local)
     let environment = try configured(
       fixture,
       """
@@ -399,7 +401,7 @@ struct OrganizationPolicyTests {
   }
 
   @Test func invalidParentAndCyclesNeverApplyAPartialPolicy() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .empty)
     let environment = try configured(fixture, "enforcement: warn\nextends: parent.yaml")
     let parent = fixture.root.appendingPathComponent("parent.yaml")
     for yaml in ["enforcement: [block]", "extends: org.yaml"] {

@@ -4,6 +4,7 @@ import AgentsManifest
 import AgentsSkills
 import AgentsUpdates
 import Foundation
+import StateTestSupport
 import Testing
 
 #if canImport(Darwin)
@@ -12,6 +13,7 @@ import Testing
   import Glibc
 #endif
 
+@Suite(.functionalFileSystem)
 struct ConsumerLifecycleRegressionTests {
   @Test(arguments: ["valid", "missing", "escape"])
   func frozenRestoreValidatesReceivingCheckoutLinks(mode: String) throws {
@@ -180,7 +182,7 @@ struct ConsumerLifecycleRegressionTests {
   }
 
   @Test func survivorRetargetDoesNotAuthorizeChangedOwnContent() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .local)
     let own = f.root.appendingPathComponent(".agent/instructions/guide.md")
     try f.write("---\ndescription: Own.\n---\n# Own\n\nLocked\n", to: own)
     try f.declare(agents: [.codex])
@@ -201,7 +203,7 @@ struct ConsumerLifecycleRegressionTests {
   }
 
   @Test func instructionMutationRefusesUnappliedSkillRecipientChange() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .local)
     try f.install(agents: [.codex])
     var declaration = try f.store.loadDeclaration()
     declaration.components = declaration.components.map {
@@ -223,7 +225,7 @@ struct ConsumerLifecycleRegressionTests {
   }
 
   @Test func retainedEditedOutputReportsNoManagedRecipients() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .local)
     try f.install(agents: [.codex])
     try f.write("edited generated output", to: f.instruction())
     let report = try InstructionOperations.remove(names: ["rules"], environment: f.environment)
@@ -234,7 +236,7 @@ struct ConsumerLifecycleRegressionTests {
   }
 
   @Test func foreignTakeoverRefusesBeforeCallbackButPreviewRemainsAvailable() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .local)
     try f.declare(agents: [.codex])
     try f.write("handwritten", to: f.instruction())
     let before = try f.snapshot()
@@ -251,7 +253,7 @@ struct ConsumerLifecycleRegressionTests {
   }
 
   @Test func installedSkillsAndUnchangedUpdateKeepRecordedNamedTarget() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .local)
     try f.declare(agents: [.codex, .claudeCode])
     var declaration = try f.store.loadDeclaration()
     declaration.components.append(
@@ -285,7 +287,7 @@ struct ConsumerLifecycleRegressionTests {
   }
 
   @Test func missingLiveSkillReconciliationReplaysOnlyPreviousNativeResources() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .local)
     try f.declare(mode: .edit, agents: [.codex])
     var declaration = try f.store.loadDeclaration()
     declaration.components.append(
@@ -388,8 +390,8 @@ extension ConsumerLifecycleRegressionTests {
   }
 
   @Test func capturedAdditionRejectsForeignDestinationAndMutatedRequest() throws {
-    let f = try UpdateFixture()
-    let other = try UpdateFixture()
+    let f = try UpdateFixture(source: .empty)
+    let other = try UpdateFixture(source: .empty)
     try writeFiniteRules(f)
     for fixture in [f, other] {
       try fixture.store.save(declaration: Declaration(agents: [.codex]), ledger: ResolvedLedger())
@@ -544,7 +546,7 @@ extension ConsumerLifecycleRegressionTests {
 
 extension ConsumerLifecycleRegressionTests {
   @Test func finiteAdditionRefusesNewForeignTargetBeforeCallback() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .empty)
     try writeFiniteRules(f)
     let discovery = try #require(
       try UpdateOperations.captureAddition(
@@ -567,7 +569,7 @@ extension ConsumerLifecycleRegressionTests {
 
 extension ConsumerLifecycleRegressionTests {
   @Test func finiteNamedCommandAdmitsItsNewClosedRoute() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .empty)
     let scope = try UpdateOperations.inspect(environment: f.environment)
     let discovery = try #require(
       try UpdateOperations.captureAddition(

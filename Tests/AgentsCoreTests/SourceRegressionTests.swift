@@ -1,10 +1,11 @@
 import CPlatform
 import Foundation
+import StateTestSupport
 import Testing
 
 @testable import AgentsCore
 
-@Suite("Source regressions")
+@Suite("Source regressions", .functionalFileSystem)
 struct SourceRegressionTests {
   @Test func localSnapshotsPreserveAliasedTreesMetadataAndMemoizedIdentity() throws {
     let root = try temporaryDirectory()

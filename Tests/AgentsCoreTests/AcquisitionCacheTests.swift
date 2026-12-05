@@ -4,7 +4,7 @@ import Testing
 
 @testable import AgentsCore
 
-@Suite struct AcquisitionCacheTests {
+@Suite(.functionalFileSystem) struct AcquisitionCacheTests {
   @Test func inspectionIsReadOnlyAndRootSelectionUsesTheSuppliedHome() throws {
     let root = try temporaryDirectory()
     defer { removeTemporaryDirectory(root) }

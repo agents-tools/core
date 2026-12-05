@@ -27,29 +27,6 @@ func terminateProcess(_ process: Process) {
   do { try ProcessWait.terminate(process) } catch { Issue.record(error) }
 }
 
-func initGitRepo(_ repo: URL) throws {
-  try ProcessRunner.run(
-    "/usr/bin/env", arguments: ["git", "init", "--initial-branch=master", repo.path])
-  try ProcessRunner.run(
-    "/usr/bin/env", arguments: ["git", "-C", repo.path, "config", "maintenance.auto", "false"])
-  try ProcessRunner.run(
-    "/usr/bin/env", arguments: ["git", "-C", repo.path, "config", "gc.auto", "0"])
-  try ProcessRunner.run(
-    "/usr/bin/env",
-    arguments: ["git", "-C", repo.path, "config", "user.email", "tests@example.com"])
-  try ProcessRunner.run(
-    "/usr/bin/env", arguments: ["git", "-C", repo.path, "config", "user.name", "Tests"])
-  try ProcessRunner.run("/usr/bin/env", arguments: ["git", "-C", repo.path, "add", "."])
-  try ProcessRunner.run(
-    "/usr/bin/env", arguments: ["git", "-C", repo.path, "commit", "-m", "initial"])
-}
-
-func gitHead(_ repo: URL) throws -> String {
-  try ProcessRunner.run("/usr/bin/env", arguments: ["git", "-C", repo.path, "rev-parse", "HEAD"])
-    .stdout
-    .trimmingCharacters(in: .whitespacesAndNewlines)
-}
-
 extension StateStore {
   /// Writes the document that a first write of `declaration` creates, without a lock, watch
   /// state or scope lock.

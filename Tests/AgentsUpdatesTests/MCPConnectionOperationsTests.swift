@@ -1,24 +1,49 @@
 import AgentsCore
 import AgentsUpdates
 import Foundation
+import StateTestSupport
 import Testing
 
 private final class MCPFacadeBundle: NSObject {}
+
+func runMCPFixture(
+  _ snapshot: MCPConnectionSnapshot, environment: RuntimeEnvironment,
+  bindings: any RuntimeBindingProvider, options: MCPConnectionTestOptions = .fixture
+) async -> MCPConnectionTestResult {
+  let task = Task(priority: .high) {
+    await MCPConnectionOperations.test(
+      snapshot, options: options, environment: environment, bindings: bindings)
+  }
+  return await withTaskCancellationHandler {
+    await task.value
+  } onCancel: {
+    task.cancel()
+  }
+}
+
+extension MCPConnectionTestOptions {
+  fileprivate static var fixture: Self {
+    var options = Self()
+    options.totalTimeout = 30
+    options.requestTimeout = 12
+    return options
+  }
+}
 
 /// Only the call list mutates, under lock; values are immutable fixture input.
 final class MCPBindingSpy: RuntimeBindingProvider, @unchecked Sendable {
   private let lock = NSLock()
   private var names: [String] = []
   let values: [String: Data]
-  let delay: TimeInterval
-  init(_ values: [String: Data] = [:], delay: TimeInterval = 0) {
+  let onRequest: @Sendable () -> Void
+  init(_ values: [String: Data] = [:], onRequest: @escaping @Sendable () -> Void = {}) {
     self.values = values
-    self.delay = delay
+    self.onRequest = onRequest
   }
   var calls: [String] { lock.withLock { names } }
   func value(for binding: String, environment: RuntimeEnvironment) throws -> Data {
     lock.withLock { names.append(binding) }
-    if delay > 0 { Thread.sleep(forTimeInterval: delay) }
+    onRequest()
     guard let value = values[binding] else { throw MCPConnectionPreparationError.invalidSelection }
     return value
   }
@@ -77,13 +102,11 @@ final class MCPFacadeFixture {
   func text(_ path: String) -> String? {
     try? String(contentsOf: observation.appendingPathComponent(path), encoding: .utf8)
   }
-  func waitFor(_ predicate: () -> Bool) async -> Bool {
-    let deadline = ContinuousClock.now + .seconds(3)
-    while !predicate() {
-      if ContinuousClock.now >= deadline { return false }
-      try? await Task.sleep(for: .milliseconds(2))
+  func waitFor(_ marker: String) async -> Bool {
+    let url = observation.appendingPathComponent(marker)
+    return await ProcessWait.readiness {
+      (try? String(contentsOf: url, encoding: .utf8)) != nil
     }
-    return true
   }
   func unchanged() throws {
     #expect(
@@ -96,7 +119,7 @@ final class MCPFacadeFixture {
   deinit { try? FileManager.default.removeItem(at: root) }
 }
 
-@Suite(.serialized) struct MCPConnectionOperationsTests {
+@Suite(.functionalFileSystem) struct MCPConnectionOperationsTests {
   @Test func describeIsPureAndExactSelectionUsesOnlyNecessaryBindings() async throws {
     let fixture = try MCPFacadeFixture()
     let spy = MCPBindingSpy([
@@ -122,7 +145,7 @@ final class MCPFacadeFixture {
       try FileManager.default.contentsOfDirectory(atPath: fixture.root.path).sorted() == before)
     #expect(Mirror(reflecting: selected).children.isEmpty)
     #expect(!String(reflecting: selected).contains("literal-canary"))
-    let result = await MCPConnectionOperations.test(
+    let result = await runMCPFixture(
       selected, environment: fixture.environment, bindings: spy)
     #expect(result.snapshotID == selected.id)
     #expect(result.outcome == .discovered && result.issue == nil)
@@ -137,12 +160,12 @@ final class MCPFacadeFixture {
     ] {
       #expect(!encoded.contains(secret))
     }
-    #expect(result.tools.allSatisfy { $0.description?.contains("[redacted]") == true })
-    #expect(
-      result.tools.allSatisfy {
-        $0.description?.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
-          == false
-      })
+    let controls = CharacterSet.controlCharacters
+    for tool in result.tools {
+      let text = try #require(tool.description)
+      #expect(text.contains("[redacted]"))
+      #expect(!text.unicodeScalars.contains { controls.contains($0) })
+    }
     let pid = try #require(Int32(fixture.text("pid") ?? ""))
     #expect(kill(pid, 0) == -1 && errno == ESRCH)
     try fixture.unchanged()
@@ -263,28 +286,46 @@ final class MCPFacadeFixture {
     let snapshot = try fixture.snapshot(values: ["TOKEN": .secret("unused")])
     var options = MCPConnectionTestOptions()
     options.totalTimeout = .infinity
-    let invalid = await MCPConnectionOperations.test(
-      snapshot, options: options, environment: fixture.environment, bindings: spy)
+    let invalid = await runMCPFixture(
+      snapshot, environment: fixture.environment, bindings: spy, options: options)
     #expect(invalid.issue == .invalidInput && invalid.cleanupComplete)
     let missing = try fixture.snapshot(values: [
       "TOKEN": .secret("unused"), "MISSING": .environment("MISSING"),
     ])
-    let unavailable = await MCPConnectionOperations.test(
-      missing, environment: fixture.environment, bindings: spy)
+    let unavailable = await runMCPFixture(
+      missing, environment: fixture.environment, bindings: spy, options: .init())
     #expect(unavailable.issue == .bindingUnavailable && unavailable.cleanupComplete)
     #expect(spy.calls.isEmpty && fixture.text("pid") == nil)
-    let cancelled = Task { [environment = fixture.environment] in
+    let cancelled = Task(priority: .high) { [environment = fixture.environment] in
       withUnsafeCurrentTask { $0?.cancel() }
       return await MCPConnectionOperations.test(
         snapshot, environment: environment, bindings: spy)
     }
     #expect(await cancelled.value.issue == .cancelled)
     #expect(spy.calls.isEmpty)
-    // This bounded synchronous provider deliberately consumes the total budget.
-    let slow = MCPBindingSpy(["unused": Data("deadline-canary".utf8)], delay: 0.03)
-    options.totalTimeout = 0.001
-    let expired = await MCPConnectionOperations.test(
-      snapshot, options: options, environment: fixture.environment, bindings: slow)
+    let entered = DispatchSemaphore(value: 0)
+    let release = DispatchSemaphore(value: 0)
+    let slow = MCPBindingSpy(["unused": Data("deadline-canary".utf8)]) {
+      entered.signal()
+      _ = release.wait(timeout: .now() + .seconds(3))
+    }
+    options.totalTimeout = 0.3
+    let runner = Task(priority: .high) { [options, environment = fixture.environment] in
+      await MCPConnectionOperations.test(
+        snapshot, options: options, environment: environment, bindings: slow)
+    }
+    let acknowledged = await Task(priority: .high) {
+      let acknowledged = await withCheckedContinuation { continuation in
+        DispatchQueue.global(qos: .userInitiated).async {
+          continuation.resume(returning: entered.wait(timeout: .now() + .seconds(2)) == .success)
+        }
+      }
+      if acknowledged { try? await Task.sleep(for: .milliseconds(350)) }
+      release.signal()
+      return acknowledged
+    }.value
+    let expired = await runner.value
+    #expect(acknowledged, "The provider never reached the pending call")
     #expect(expired.issue == .timeout && expired.cleanupComplete)
     #expect(slow.calls == ["unused"] && fixture.text("pid") == nil)
     try fixture.unchanged()
@@ -297,8 +338,8 @@ final class MCPFacadeFixture {
       transport: .streamableHTTP(
         url: "http://127.0.0.1:1/mcp", headers: ["Authorization": .secret("token")]))
     let spy = MCPBindingSpy(["token": Data("credential-canary\r\nInjected: value".utf8)])
-    let result = await MCPConnectionOperations.test(
-      snapshot, environment: fixture.environment, bindings: spy)
+    let result = await runMCPFixture(
+      snapshot, environment: fixture.environment, bindings: spy, options: .init())
     #expect(result.issue == .invalidBinding && result.cleanupComplete)
     #expect(spy.calls == ["token"])
     #expect(
@@ -323,6 +364,12 @@ final class MCPFacadeFixture {
   }
 
   @Test func capturedBorrowedResourcesSurviveCancellationUntilOwnedCleanup() async throws {
+    try await Task(priority: .high) {
+      try await Self.checkBorrowedResourcesDuringCancellation()
+    }.value
+  }
+
+  private static func checkBorrowedResourcesDuringCancellation() async throws {
     let fixture = try MCPFacadeFixture()
     let borrowed = fixture.root.appendingPathComponent("borrowed")
     try FileManager.default.createDirectory(at: borrowed, withIntermediateDirectories: false)
@@ -350,10 +397,10 @@ final class MCPFacadeFixture {
       workingDirectory: cwd, executable: executable)
     try FileManager.default.removeItem(at: borrowed)
     let spy = MCPBindingSpy()
-    let task = Task { [environment = fixture.environment] in
-      await MCPConnectionOperations.test(snapshot, environment: environment, bindings: spy)
+    let task = Task(priority: .high) { [environment = fixture.environment] in
+      await runMCPFixture(snapshot, environment: environment, bindings: spy)
     }
-    let ready = await fixture.waitFor { fixture.text("stubborn-ready") != nil }
+    let ready = await fixture.waitFor("stubborn-ready")
     #expect(ready)
     let records = (fixture.text("wire.jsonl") ?? "").split(separator: "\n").compactMap {
       (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: Any]
@@ -398,7 +445,7 @@ final class MCPFacadeFixture {
     #expect(snapshot.readDependencies.allSatisfy { if case .entry = $0 { true } else { false } })
     try Data("after".utf8).write(to: marker)
     let spy = MCPBindingSpy(["wanted": Data("value".utf8)])
-    let live = await MCPConnectionOperations.test(
+    let live = await runMCPFixture(
       snapshot, environment: fixture.environment, bindings: spy)
     #expect(live.outcome == .discovered && live.cleanupComplete && spy.calls == ["wanted"])
     let wire = try String(
@@ -410,8 +457,8 @@ final class MCPFacadeFixture {
     try FileManager.default.removeItem(at: logical)
     try FileManager.default.createSymbolicLink(at: logical, withDestinationURL: second)
     let forbidden = MCPBindingSpy(["wanted": Data("unused".utf8)])
-    let stale = await MCPConnectionOperations.test(
-      snapshot, environment: fixture.environment, bindings: forbidden)
+    let stale = await runMCPFixture(
+      snapshot, environment: fixture.environment, bindings: forbidden, options: .init())
     #expect(stale.issue == .resourceChanged && stale.cleanupComplete && forbidden.calls.isEmpty)
     try fixture.unchanged()
   }
@@ -429,8 +476,8 @@ final class MCPFacadeFixture {
     try FileManager.default.moveItem(at: live, to: fixture.root.appendingPathComponent("old-live"))
     try FileManager.default.createDirectory(at: live, withIntermediateDirectories: false)
     let spy = MCPBindingSpy()
-    let result = await MCPConnectionOperations.test(
-      snapshot, environment: fixture.environment, bindings: spy)
+    let result = await runMCPFixture(
+      snapshot, environment: fixture.environment, bindings: spy, options: .init())
     #expect(result.issue == .resourceChanged && result.cleanupComplete)
     #expect(spy.calls.isEmpty && fixture.text("pid") == nil)
     let selected = try MCPConnectionOperations.snapshot(
@@ -438,9 +485,9 @@ final class MCPFacadeFixture {
       transport: .stdio(
         .init(executable: "MCPTestProcess", environment: ["TOKEN": .secret("remove-directory")])),
       workingDirectory: .live(live))
-    let removedDuringBinding = await MCPConnectionOperations.test(
+    let removedDuringBinding = await runMCPFixture(
       selected, environment: fixture.environment,
-      bindings: MCPRemovingDirectoryProvider(directory: live))
+      bindings: MCPRemovingDirectoryProvider(directory: live), options: .init())
     #expect(removedDuringBinding.issue == .resourceChanged && removedDuringBinding.cleanupComplete)
     #expect(!FileManager.default.fileExists(atPath: live.path) && fixture.text("pid") == nil)
     try fixture.unchanged()

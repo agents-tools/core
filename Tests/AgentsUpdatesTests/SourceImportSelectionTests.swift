@@ -5,6 +5,7 @@ import Testing
 @testable import AgentsUpdates
 @testable import Components
 
+@Suite(.functionalFileSystem)
 struct SourceImportSelectionTests {
   @Test func oneProducerKeyShowsEveryFamilyAndFixedContributions() throws {
     let f = try ImportSelectionFixture()

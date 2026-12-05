@@ -7,10 +7,10 @@ import Foundation
 import StateTestSupport
 import Testing
 
-@Suite("Public rich lifecycle consumers")
+@Suite("Public rich lifecycle consumers", .functionalFileSystem)
 struct PublicInspectionTests {
   @Test func coherentInspectionCarriesDocumentGraphAndActualLocationsWithoutWrites() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .local)
     try f.declare(agents: [.claudeCode])
     var declaration = try f.store.loadDeclaration()
     declaration.components.append(
@@ -83,7 +83,7 @@ struct PublicInspectionTests {
   }
 
   @Test func preciseSelectionRemovesOneOfEqualNamesAndRejectsStaleOccurrence() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .empty)
     let a = f.root.appendingPathComponent("a")
     let b = f.root.appendingPathComponent("b")
     for root in [a, b] {
@@ -124,7 +124,7 @@ struct PublicInspectionTests {
   }
 
   @Test func preciseInstructionSelectionPreservesAnEqualNameFromAnotherSource() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .empty)
     let a = f.root.appendingPathComponent("instructions-a")
     let b = f.root.appendingPathComponent("instructions-b")
     for root in [a, b] {
@@ -159,7 +159,7 @@ struct PublicInspectionTests {
   func registeredMCPRouteAppliesAndColdRestoresWithoutRunningClient(
     _ agent: AgentID, _ scope: InstallScope
   ) throws {
-    let f = try UpdateFixture(scope: scope)
+    let f = try UpdateFixture(scope: scope, source: .empty)
     try f.store.save(
       declaration: Declaration(components: [
         .mcpServer(
@@ -186,7 +186,7 @@ struct PublicInspectionTests {
         Data("private-canary".utf8)
       }
     }
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .empty)
     try f.store.save(
       declaration: Declaration(components: [
         .mcpServer(
@@ -284,7 +284,7 @@ struct PublicInspectionTests {
 
 extension PublicInspectionTests {
   @Test func importedAuthoringContentUsesProductionFreezeAndInputFreshness() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .empty)
     let input = f.root.appendingPathComponent("producer")
     let document = input.appendingPathComponent("apm.yml")
     let skill = input.appendingPathComponent(".apm/skills/review/SKILL.md")
@@ -328,7 +328,7 @@ extension PublicInspectionTests {
   }
 
   @Test func importInputChangesDuringCallbackPreventPublication() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .empty)
     let input = f.root.appendingPathComponent("producer")
     let document = input.appendingPathComponent("apm.yml")
     try f.write("name: example\nversion: '1.0.0'\n", to: document)
@@ -348,7 +348,7 @@ extension PublicInspectionTests {
     #expect(!FileManager.default.fileExists(atPath: f.store.resolvedURL.path))
   }
   @Test func importPreservesUnconvertedAndBindingDiagnostics() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .empty)
     let input = f.root.appendingPathComponent("producer")
     try f.write(
       "name: example\nversion: '1.0.0'\nscripts: {start: never-run}\n",
@@ -368,7 +368,7 @@ extension PublicInspectionTests {
         Data("shared-canary".utf8)
       }
     }
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .empty)
     try FileManager.default.createDirectory(
       at: f.root.appendingPathComponent("configured-claude"), withIntermediateDirectories: true)
     try f.store.save(

@@ -4,7 +4,7 @@ import Testing
 
 @testable import AgentsUpdates
 
-@Suite("Distributable locked inventory")
+@Suite("Distributable locked inventory", .functionalFileSystem)
 struct ComponentInventoryTests {
   private let date = Date(timeIntervalSince1970: 1_704_067_200)
   private let commit = String(repeating: "a", count: 40)

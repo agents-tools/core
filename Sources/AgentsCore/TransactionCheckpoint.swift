@@ -90,3 +90,9 @@ enum TransactionCheckpoint {
     name.hasPrefix("journal.") && name.hasSuffix("." + PersistenceStep.renamed.rawValue)
   }
 }
+
+package func isScopeJournalPublicationCheckpoint(_ name: String) -> Bool {
+  let checkpoint =
+    name.hasPrefix("recovery.") ? String(name.dropFirst("recovery.".count)) : name
+  return TransactionCheckpoint.isJournalPublished(checkpoint)
+}

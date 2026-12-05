@@ -297,7 +297,7 @@ final class PrivateFileHandle {
         offset += count
       }
     }
-    guard platform_sync(descriptor) == 0 else {
+    guard DirectoryHandle.descriptorBarrier(descriptor) == 0 else {
       throw CoreError.invalidState("cannot synchronize private file")
     }
     try parent.sync()

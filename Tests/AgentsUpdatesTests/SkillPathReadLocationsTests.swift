@@ -1,9 +1,11 @@
 import AgentsCore
 import Foundation
+import StateTestSupport
 import Testing
 
 @testable import AgentsUpdates
 
+@Suite(.functionalFileSystem)
 struct SkillPathReadLocationsTests {
   @Test func ownSkillPathsKeepNarrowRootAndUnusedGroupDiscovery() throws {
     let f = try UpdateFixture()
