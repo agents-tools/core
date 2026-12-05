@@ -8,8 +8,57 @@ import Testing
 
 @Suite("Exact component snapshots", .functionalFileSystem)
 struct SnapshotTests {
-  @Test func failedGitComponentKeepsTypedFailureAndDeclarationLocation() throws {
+  @Test func fixtureSnapshotsKeepExactEvidenceAndScopeLocalRetention() throws {
     let fixture = try LinkFixture()
+    let backend = try #require(fixture.fakeGit)
+    let producer = fixture.root.appendingPathComponent("producer")
+    try fixture.skill("review", at: producer)
+    let first = try fixture.commit(producer)
+    let source = SourceDeclaration(kind: .git, location: "file://localhost" + producer.path)
+    let cache = SourceCache(store: fixture.store)
+    let identity = try source.identity(environment: fixture.environment)
+    let locked = LockedSource(kind: .git, url: source.gitURL, requirement: .revision(first))
+
+    let workspace = try cache.withResolvedSnapshot(source) { pin, tree in
+      #expect(pin.revision == first)
+      #expect(
+        FileManager.default.fileExists(
+          atPath: tree.appendingPathComponent("skills/review/SKILL.md").path))
+      return tree
+    }
+    #expect(!FileManager.default.fileExists(atPath: workspace.path))
+
+    try SourceResolutionSession.withTemporaryRead(store: fixture.store) { session in
+      #expect(try session.candidates(for: source, requirements: [nil]).first?.revision == first)
+      let second = try fixture.commit(producer)
+      #expect(second != first)
+      #expect(try cache.resolve(source).revision == second)
+      #expect(try session.candidates(for: source, requirements: [nil]).first?.revision == first)
+    }
+
+    try backend.retain(
+      sourceID: identity, location: source.location, commits: [first], offline: false)
+    try FileManager.default.removeItem(at: producer)
+    try cache.withOfflineSnapshot(sourceID: identity, source: locked, revision: first) {
+      tree, materialized in
+      #expect(!materialized)
+      #expect(
+        FileManager.default.fileExists(
+          atPath: tree.appendingPathComponent("skills/review/SKILL.md").path))
+    }
+
+    var peer = fixture.environment
+    peer.gitSourceOverride = FakeGitSourceBackend(sharingSourcesWith: backend)
+    let peerCache = SourceCache(store: StateStore(scope: .user, environment: peer))
+    #expect(throws: CoreError.self) {
+      try peerCache.withOfflineSnapshot(sourceID: identity, source: locked, revision: first) {
+        _, _ in
+      }
+    }
+  }
+
+  @Test func failedGitComponentKeepsTypedFailureAndDeclarationLocation() throws {
+    let fixture = try LinkFixture(realGit: true)
     let missing = fixture.root.appendingPathComponent("missing.git")
     let source = "file://localhost" + missing.path
     let expression = """
@@ -46,7 +95,7 @@ struct SnapshotTests {
   }
 
   @Test func localDirectoryBeneathRepositoryKeepsItsOwnContent() throws {
-    let fixture = try LinkFixture()
+    let fixture = try LinkFixture(realGit: true)
     try fixture.initialize(fixture.project)
     try fixture.write("Parent repository", to: "README.md", base: fixture.project)
     try fixture.commit(fixture.project)
@@ -73,7 +122,7 @@ struct SnapshotTests {
 
   @Test(arguments: ["repository", "worktree", "bare"])
   func localRepositoryKindsPreserveExplicitDiscoveryRoot(_ kind: String) throws {
-    let fixture = try LinkFixture()
+    let fixture = try LinkFixture(realGit: true)
     let repository = fixture.root.appendingPathComponent("repository")
     try fixture.initialize(repository)
     try fixture.skill("selected", at: repository.appendingPathComponent("packages/content"))
@@ -114,7 +163,7 @@ struct SnapshotTests {
   }
 
   @Test func frozenCatalogAndScopedLifetime() throws {
-    let fixture = try LinkFixture()
+    let fixture = try LinkFixture(realGit: true)
     let repository = fixture.root.appendingPathComponent("repository")
     try fixture.initialize(repository)
     try fixture.skill("one", at: repository)
@@ -143,7 +192,7 @@ struct SnapshotTests {
   }
 
   @Test func cachedExactPinAndErrorCleanup() throws {
-    let fixture = try LinkFixture()
+    let fixture = try LinkFixture(realGit: true)
     let repository = fixture.root.appendingPathComponent("repository")
     try fixture.initialize(repository)
     try fixture.skill("one", at: repository)
@@ -250,7 +299,7 @@ struct SnapshotTests {
 
 extension SnapshotTests {
   @Test func cancellationCleansOwnedSnapshots() async throws {
-    let fixture = try LinkFixture()
+    let fixture = try LinkFixture(realGit: true)
     let repository = fixture.root.appendingPathComponent("repository")
     try fixture.skill("one", at: repository)
     let store = fixture.store
@@ -314,8 +363,8 @@ extension SnapshotTests {
     try fixture.initialize(repository)
     try fixture.write("one", to: "file", base: repository)
     let first = try fixture.commit(repository)
-    try fixture.git(repository, ["tag", "-a", "1.0.0+first", "-m", "tag"])
-    try fixture.git(repository, ["tag", "1.0.0+second"])
+    try fixture.tag("1.0.0+first", at: repository)
+    try fixture.tag("1.0.0+second", at: repository)
     let source = SourceDeclaration(kind: .local, location: repository.path)
     try SourceResolutionSession.withTemporaryRead(store: fixture.store) { session in
       let mixed: [SourceRequirement?] = [
@@ -345,7 +394,7 @@ extension SnapshotTests {
 
 extension SnapshotTests {
   @Test func missingPersistentMirrorLockIsNotRecreated() throws {
-    let fixture = try LinkFixture()
+    let fixture = try LinkFixture(realGit: true)
     let repository = fixture.root.appendingPathComponent("repository")
     try fixture.initialize(repository)
     try fixture.skill("one", at: repository)
@@ -407,7 +456,7 @@ extension SnapshotTests {
 
 extension SnapshotTests {
   @Test func ownPackageSkillsUseCommittedContentAndLiveEdit() throws {
-    let fixture = try LinkFixture()
+    let fixture = try LinkFixture(realGit: true)
     try fixture.initialize(fixture.project)
     try fixture.skill("one", at: fixture.project)
     let pin = try fixture.commit(fixture.project)

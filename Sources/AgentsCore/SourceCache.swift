@@ -46,6 +46,24 @@ package struct SourceCache {
     try route(source).requireGitObjects()
   }
 
+  func exportKey(_ source: SourceDeclaration, revision: String) throws
+    -> GitAcquisitionCaptures.ExportKey?
+  {
+    let origin: String
+    switch try route(source) {
+    case .local:
+      origin = source.localURL(environment: store.environment).path
+    case .git where anonymousAcquisition(source) != nil:
+      origin = source.gitURL
+    default:
+      // Other transports lack an operation-owned proof of equivalent credential eligibility.
+      return nil
+    }
+    return .init(
+      origin: Data(origin.utf8), kind: source.kind, revision: revision,
+      requiresRecordedTransport: requireRecordedTransport)
+  }
+
   package func mirrorURL(sourceID: String) -> URL {
     store.cacheDirectory.appendingPathComponent("mirrors/\(key(sourceID)).git")
   }
@@ -152,6 +170,9 @@ package struct SourceCache {
 
   /// Fetching only changes the bare mirror. No installed or materialized tree moves.
   package func resolve(_ source: SourceDeclaration) throws -> SourceRevision {
+    if store.environment.gitSourceOverride != nil {
+      return try resolveFixtureRevision(source)
+    }
     let id = try source.identity(environment: store.environment)
     let mirror = try fetch(source, id: id)
     let tags = try git(
@@ -162,6 +183,15 @@ package struct SourceCache {
       mirror, ["rev-parse", "--verify", ref.name + "^{commit}"],
       operation: .resolveRevision(revision: ref.name), source: source.location)
     return SourceRevision(revision: revision, version: ref.version)
+  }
+
+  func resolveFixtureRevision(_ source: SourceDeclaration) throws -> SourceRevision {
+    try requireGit(source)
+    return try SourceResolutionSession.withTemporaryRead(
+      store: store, sourcePolicy: sourcePolicy, requireRecordedTransport: requireRecordedTransport
+    ) { session in
+      try session.inspectLocalRevision(source)
+    }
   }
 
   /// Captures all advertised refs in an owned mirror. The caller uses a disposable cache.
@@ -237,6 +267,15 @@ package struct SourceCache {
 
   /// Subscriptions follow branches even when installations select a tag or version range.
   func watchRevision(_ source: SourceDeclaration, revision: String? = nil) throws -> String {
+    if let backend = store.environment.gitSourceOverride {
+      try requireGit(source)
+      if let revision {
+        guard !revision.isEmpty, !revision.hasPrefix("-"), !revision.contains("\0") else {
+          throw CoreError.invalidSource("invalid watch revision")
+        }
+      }
+      return try backend.watchRevision(of: fixtureSource(source), expression: revision)
+    }
     let id = try source.identity(environment: store.environment)
     let mirror = try fetch(source, id: id)
     let ref: String
@@ -258,6 +297,10 @@ package struct SourceCache {
   func watchCommitCount(sourceID: String, source: String, seen: String, current: String) throws
     -> Int
   {
+    if let backend = store.environment.gitSourceOverride {
+      try requireRetainedFixtureSource(sourceID: sourceID, location: source)
+      return try backend.commitCount(sourceID: sourceID, location: source, from: seen, to: current)
+    }
     let count = try git(
       mirrorURL(sourceID: sourceID), ["rev-list", "--count", seen + ".." + current],
       operation: .countCommits, source: source)
@@ -267,6 +310,11 @@ package struct SourceCache {
 
   /// Publish objects and their retention ref durably before the scope journal can name them.
   func retainWatchRevision(sourceID: String, source: String, revision: String) throws {
+    if let backend = store.environment.gitSourceOverride {
+      try requireRetainedFixtureSource(sourceID: sourceID, location: source)
+      return try backend.retain(
+        sourceID: sourceID, location: source, commits: [revision], offline: false)
+    }
     let url = mirrorURL(sourceID: sourceID)
     try withMirrorLock(at: url) { descriptor in
       try retainWatchRevisions([revision], at: url, source: source, descriptor: descriptor)
@@ -291,7 +339,7 @@ package struct SourceCache {
         if try (directory.info(name)?.st_mode ?? 0) & 0o170000 == 0o040000 {
           try syncObjects(directory.child(name))
         } else {
-          try directory.syncFile(name)
+          try directory.syncFile(name, includingParent: false)
         }
       }
       try directory.sync()
@@ -492,6 +540,13 @@ package struct SourceCache {
       }
     }
     try requireGit(source)
+    if store.environment.gitSourceOverride != nil {
+      let pin = try resolveFixtureRevision(source)
+      return try withGitSelection(
+        source, revision: pin.revision, selections: [.init(path: ".")],
+        offline: false
+      ) { try body(pin, $0) }
+    }
     if let acquisition = anonymousAcquisition(source) {
       let exact: String?
       if case .revision(let object) = source.requirement, Self.isObjectID(object) {
@@ -558,7 +613,8 @@ package struct SourceCache {
   private func withAnonymousTree<T>(
     _ acquisition: GitAcquisition, pack: GitAcquisition.Pack,
     selections: [GitTreeArchive.Selection] = [.init(path: ".")], historical: Bool = false,
-    uncoveredSupport: Set<Data> = [], observingCoverage: ((GitTreeArchive.Coverage) -> Void)? = nil,
+    uncoveredSupport: Set<Data> = [], ordinarySiblings: Bool = false,
+    observingCoverage: ((GitTreeArchive.Coverage) -> Void)? = nil,
     _ body: (URL) throws -> T
   ) throws -> T {
     try acquisition.withVerifiedRepository(pack) { repository, _ in
@@ -568,6 +624,7 @@ package struct SourceCache {
         extract(
           revision: pack.revision, mirror: repository, source: acquisition.url, root: root,
           selections: selections, historical: historical, uncoveredSupport: uncoveredSupport,
+          ordinarySiblings: ordinarySiblings,
           observingCoverage: observingCoverage))
     }
   }
@@ -576,9 +633,10 @@ package struct SourceCache {
     _ source: SourceDeclaration, cacheSource: Bool, _ body: (SourceRevision, URL) throws -> T
   ) throws -> T {
     if !cacheSource {
-      let root = FileManager.default.temporaryDirectory.appendingPathComponent(
-        "agents-discovery-" + UUID().uuidString)
-      try FileSystem.createDirectory(at: root)
+      let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+        .appendingPathComponent(
+          "agents-discovery-" + UUID().uuidString)
+      try FileSystem.createDirectory(at: root, durable: false)
       defer { try? FileManager.default.removeItem(at: root) }
       if case .revision(let object) = source.requirement, Self.isObjectID(object),
         let cached = try withExistingMirror(
@@ -646,6 +704,10 @@ package struct SourceCache {
   ) throws -> T {
     let declared = try declaration(sourceID: sourceID, source: source)
     try requireGit(declared)
+    if store.environment.gitSourceOverride != nil {
+      return try withGitSelection(
+        declared, revision: revision, selections: [.init(path: ".")], offline: false, body)
+    }
     let root = try Self.privateWorkspace(prefix: "agents-snapshot-")
     defer { try? FileManager.default.removeItem(at: root) }
     let tree = try withMirrorLock(at: mirrorURL(sourceID: sourceID)) { lock in
@@ -768,7 +830,8 @@ package struct SourceCache {
   private func extract(
     revision: String, mirror: URL, source: String, root: URL, lock: Int32? = nil,
     selections: [GitTreeArchive.Selection] = [.init(path: ".")], historical: Bool = false,
-    uncoveredSupport: Set<Data> = [], observingCoverage: ((GitTreeArchive.Coverage) -> Void)? = nil
+    uncoveredSupport: Set<Data> = [], ordinarySiblings: Bool = false,
+    observingCoverage: ((GitTreeArchive.Coverage) -> Void)? = nil
   ) throws -> URL {
     let objects = try GitObjectDirectory(repository: mirror, source: source, lock: lock)
     let archive = try objects.borrow(in: root, named: "archive")
@@ -790,6 +853,7 @@ package struct SourceCache {
       historical: historical, committedAttributesOnly: true
     ).extract(
       selections, into: tree, uncoveredSupport: uncoveredSupport,
+      ordinarySiblings: ordinarySiblings,
       observingCoverage: observingCoverage)
     return tree
   }
@@ -821,10 +885,28 @@ package struct SourceCache {
   func withGitSelection<T>(
     _ source: SourceDeclaration, revision: String, selections: [GitTreeArchive.Selection],
     offline: Bool, historical: Bool = false, uncoveredSupport: Set<Data> = [],
+    ordinarySiblings: Bool = false,
     observingCoverage: ((GitTreeArchive.Coverage) -> Void)? = nil,
     _ body: (URL) throws -> T
   ) throws -> T {
     try requireGit(source)
+    if let backend = store.environment.gitSourceOverride {
+      try Task.checkCancellation()
+      let declared = fixtureSource(source)
+      guard Self.isObjectID(revision),
+        try backend.resolveCommit(revision, of: declared, offline: offline) == revision
+      else { throw CoreError.invalidState("expected exact Git commit") }
+      return try FileSystem.withDisposableWorkspace(prefix: "agents-fixture-export-") { workspace in
+        let tree = workspace.appendingPathComponent("tree", isDirectory: true)
+        try FileSystem.createDirectory(at: tree, durable: false)
+        let coverage = try backend.export(
+          declared, commit: revision, selections: selections, offline: offline,
+          historical: historical, uncoveredSupport: uncoveredSupport, into: tree)
+        observingCoverage?(coverage)
+        try Task.checkCancellation()
+        return try body(tree)
+      }
+    }
     let id = try source.identity(environment: store.environment)
     let root = try Self.privateWorkspace(prefix: "agents-snapshot-")
     defer { try? FileManager.default.removeItem(at: root) }
@@ -834,6 +916,7 @@ package struct SourceCache {
         tree = try extract(
           revision: revision, mirror: repository, source: source.location, root: root, lock: lock,
           selections: selections, historical: historical, uncoveredSupport: uncoveredSupport,
+          ordinarySiblings: ordinarySiblings,
           observingCoverage: observingCoverage)
       } catch is GitTreeArchive.MissingCommit {
         return nil
@@ -858,7 +941,8 @@ package struct SourceCache {
       acquisition.remember(pack)
       return try withAnonymousTree(
         acquisition, pack: pack, selections: selections, historical: historical,
-        uncoveredSupport: uncoveredSupport, observingCoverage: observingCoverage, body)
+        uncoveredSupport: uncoveredSupport, ordinarySiblings: ordinarySiblings,
+        observingCoverage: observingCoverage, body)
     }
     guard !offline else { throw CoreError.notFound("cached Git commit \(revision) for \(id)") }
     return try withMirrorLock(at: mirrorURL(sourceID: id)) { lock in
@@ -916,6 +1000,11 @@ package struct SourceCache {
       }
       let kind: SourceKind = identity.hasPrefix("local:") ? .local : .git
       let pins = groups[identity]!.map(\.revision).sorted()
+      if let backend = store.environment.gitSourceOverride {
+        try requireRetainedFixtureSource(sourceID: identity, location: location)
+        try backend.retain(sourceID: identity, location: location, commits: pins, offline: offline)
+        continue
+      }
       let mirror = mirrorURL(sourceID: identity)
       try withMirrorLock(at: mirror) { descriptor in
         for revision in pins {
@@ -1033,6 +1122,23 @@ package struct SourceCache {
       kind: source.kind, location: location, requirement: source.requirement, path: source.path)
   }
 
+  func fixtureSource(_ source: SourceDeclaration) -> SourceDeclaration {
+    var source = source
+    if source.kind == .local {
+      source.location = source.localURL(environment: store.environment).path
+    }
+    return source
+  }
+
+  private func requireRetainedFixtureSource(sourceID: String, location: String) throws {
+    let source = SourceDeclaration(
+      kind: sourceID.hasPrefix("local:") ? .local : .git, location: location)
+    try requireGit(source)
+    guard try source.identity(environment: store.environment) == sourceID else {
+      throw CoreError.invalidState("conflicting Git retention coordinates")
+    }
+  }
+
   private func fetch(_ source: SourceDeclaration, id: String) throws -> URL {
     try requireGit(source)
     return try withMirrorLock(at: mirrorURL(sourceID: id)) { descriptor in
@@ -1086,6 +1192,14 @@ package struct SourceCache {
     if let line = head.split(separator: "\n").first(where: { $0.hasPrefix("ref: refs/heads/") }),
       let reference = line.split(separator: "\t").first
     {
+      let expected = Data(reference.utf8) + Data([10])
+      let directory = try DirectoryHandle(at: mirror)
+      if case .regular(_, _, let existing) = try? directory.observeRegularFile(
+        "HEAD", maximumBytes: 4096, requireUnshared: true),
+        existing == expected
+      {
+        return mirror
+      }
       _ = try git(
         mirror, ["symbolic-ref", "HEAD", String(reference.dropFirst(5))],
         operation: .updateDefaultBranch, source: source.location, lock: lock)

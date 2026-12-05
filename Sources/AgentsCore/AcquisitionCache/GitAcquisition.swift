@@ -1,36 +1,107 @@
 import Foundation
 
-/// Exact packs borrowed by one synchronous operation and retained independently of the shared
-/// cache. The update owns this workspace through apply, including a reviewed pause.
+/// Exact packs, archives and exports borrowed by one synchronous operation. Captures for
+/// individual admissions share this workspace through apply, including a reviewed pause.
 package final class GitAcquisitionCaptures {
-  private var directory: DirectoryHandle?
-  private var packs = Set<String>()
-  private var archives: [String: String] = [:]
-  var archiveSelections: [String: SourceRevision] = [:]
+  struct ExportKey: Hashable {
+    let origin: Data
+    let kind: SourceKind
+    let revision: String
+    let requiresRecordedTransport: Bool
+  }
 
-  package init() {}
+  struct Export {
+    let tree: URL
+    let selections: [GitTreeArchive.Selection]
+    let coverage: GitTreeArchive.Coverage
+  }
 
-  deinit {
-    if let directory { try? FileManager.default.removeItem(at: directory.url) }
+  private final class ExactContent {
+    var directory: DirectoryHandle?
+    var packs = Set<String>()
+    var archives: [String: String] = [:]
+    var exports: [ExportKey: [Export]] = [:]
+    var closed = false
+
+    deinit {
+      if let directory { try? PrivateSourceRecovery.removeWorkspace(directory) }
+    }
+
+    func workspace() throws -> DirectoryHandle {
+      guard !closed else { throw CoreError.invalidState("acquisition captures are closed") }
+      if let directory { return directory }
+      let directory = try PrivateSourceRecovery.makeWorkspace(
+        prefix: "agents-acquisition-captures-")
+      self.directory = directory
+      return directory
+    }
+  }
+
+  private let exact: ExactContent
+  var archiveSelections: [Data: SourceRevision] = [:]
+
+  package convenience init() { self.init(ExactContent()) }
+
+  private init(_ exact: ExactContent) { self.exact = exact }
+
+  package static func withCaptures<Result>(_ body: (GitAcquisitionCaptures) throws -> Result)
+    throws -> Result
+  {
+    let captures = GitAcquisitionCaptures()
+    let result: Result
+    do {
+      result = try body(captures)
+    } catch {
+      try? captures.cleanup()
+      throw error
+    }
+    try captures.cleanup()
+    return result
+  }
+
+  package func cleanup() throws {
+    guard !exact.closed else { return }
+    if let directory = exact.directory { try PrivateSourceRecovery.removeWorkspace(directory) }
+    exact.directory = nil
+    exact.closed = true
+    exact.packs.removeAll()
+    exact.archives.removeAll()
+    exact.exports.removeAll()
+    archiveSelections.removeAll()
+  }
+
+  package func freshAdmission() -> GitAcquisitionCaptures {
+    GitAcquisitionCaptures(exact)
+  }
+
+  func exports(for key: ExportKey) -> [Export] { exact.exports[key] ?? [] }
+
+  func retainExport(
+    _ tree: URL, for key: ExportKey, selections: [GitTreeArchive.Selection],
+    coverage: GitTreeArchive.Coverage
+  ) throws {
+    let destination = try exact.workspace().url.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.moveItem(at: tree, to: destination)
+    exact.exports[key, default: []].append(
+      Export(tree: destination, selections: selections, coverage: coverage))
   }
 
   fileprivate func read(_ key: String) throws -> Data? {
-    guard packs.contains(key), let directory else { return nil }
+    guard exact.packs.contains(key), let directory = exact.directory else { return nil }
     return try directory.read(key, maximumBytes: GitAcquisition.packLimit)
   }
 
   fileprivate func retain(_ data: Data, key: String) throws {
-    guard !packs.contains(key) else { return }
-    if directory == nil {
-      directory = try PrivateSourceRecovery.makeWorkspace(prefix: "agents-acquisition-captures-")
-    }
-    guard let directory else { throw AcquisitionCacheError.invalidEntry }
-    try directory.write(key, data: data)
-    packs.insert(key)
+    guard !exact.packs.contains(key) else { return }
+    let directory = try exact.workspace()
+    try directory.createPrivateFile(key, durable: false).write(data)
+    exact.packs.insert(key)
   }
 
   func readArchive(_ reference: PrivateSourceRecovery.Reference) throws -> Data? {
-    guard let directory, let digest = archives[reference.key] else { return nil }
+    guard let directory = exact.directory, let digest = exact.archives[reference.key] else {
+      return nil
+    }
     let data = try directory.read(
       "archive-" + reference.key, maximumBytes: VerifiedVCSArchive.compressedLimit)
     guard "sha256:" + FileHash.sha256Hex(data: data) == digest else {
@@ -42,14 +113,11 @@ package final class GitAcquisitionCaptures {
   func captureArchive(
     _ data: Data, verified: VerifiedVCSArchive, reference: PrivateSourceRecovery.Reference
   ) throws {
-    guard archives[reference.key] == nil else { return }
-    if directory == nil {
-      directory = try PrivateSourceRecovery.makeWorkspace(prefix: "agents-acquisition-captures-")
-    }
-    guard let directory else { throw SourceAccessError.recoveryUnavailable }
-    let file = try directory.createPrivateFile("archive-" + reference.key)
+    guard exact.archives[reference.key] == nil else { return }
+    let directory = try exact.workspace()
+    let file = try directory.createPrivateFile("archive-" + reference.key, durable: false)
     try file.write(data)
-    archives[reference.key] = verified.byteDigest
+    exact.archives[reference.key] = verified.byteDigest
   }
 
   package func containsAnonymousCommit(
@@ -57,7 +125,7 @@ package final class GitAcquisitionCaptures {
     environment: RuntimeEnvironment
   ) -> Bool {
     guard let acquisition = GitAcquisition(source, environment: environment) else { return false }
-    return packs.contains(acquisition.key(revision))
+    return exact.packs.contains(acquisition.key(revision))
   }
 }
 
@@ -251,7 +319,8 @@ struct GitAcquisition {
     try workspace { root in
       let repository = try initialize(in: root, object: pack.revision)
       let temp = root.appendingPathComponent("incoming.pack")
-      try DirectoryHandle(at: root).write("incoming.pack", data: pack.bytes)
+      try DirectoryHandle(at: root).createPrivateFile("incoming.pack", durable: false).write(
+        pack.bytes)
       let digest = try git(
         ["-C", repository.path, "index-pack", "--strict", temp.path], in: root, .extractRevision)
       guard SourceCache.isObjectID(digest), digest.utf8.count == pack.revision.utf8.count
@@ -305,12 +374,7 @@ struct GitAcquisition {
   }
 
   private func workspace<T>(_ body: (URL) throws -> T) throws -> T {
-    let parent = try DirectoryHandle(at: FileManager.default.temporaryDirectory)
-    let directory = try parent.makeDirectory("agents-acquisition-git-" + UUID().uuidString)
-    defer {
-      try? parent.remove(directory.url.lastPathComponent, identity: directory.objectIdentity)
-    }
-    return try body(directory.url)
+    try FileSystem.withDisposableWorkspace(prefix: "agents-acquisition-git-", body)
   }
 
   private func git(

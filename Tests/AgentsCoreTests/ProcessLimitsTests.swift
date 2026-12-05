@@ -4,7 +4,7 @@ import Testing
 
 @testable import AgentsCore
 
-@Suite struct ProcessLimitsTests {
+@Suite(.functionalFileSystem) struct ProcessLimitsTests {
   private struct Probe {
     let soft: UInt64
     let hard: UInt64
@@ -30,7 +30,7 @@ import Testing
 
   private func runProbe(_ mode: String, at root: URL) throws -> Probe {
     let child = try stateTestProcess(
-      root: root, arguments: ["open-file-limit", mode, "--scope", "user"])
+      root: root, arguments: ["open-file-limit", mode, "--scope", "user"], functionalSync: true)
     defer { terminateProcess(child) }
     try ProcessWait.exit(child, root: root, timeout: 30)
     try #require(child.terminationReason == .exit)

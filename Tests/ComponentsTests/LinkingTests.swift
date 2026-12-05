@@ -24,7 +24,7 @@ struct LinkingTests {
         """, at: repository)
       try fixture.commit(repository, tag: "1.0.0")
     }
-    let older = try fixture.git(dependency, ["rev-parse", "HEAD"])
+    let older = try fixture.head(dependency)
     try fixture.write("new version", to: "version.txt", base: dependency)
     try fixture.commit(dependency, tag: "2.0.0")
     let producer = fixture.root.appendingPathComponent("producer")

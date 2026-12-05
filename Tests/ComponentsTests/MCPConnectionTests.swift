@@ -21,8 +21,7 @@ private final class MCPFixture {
     return directory.appendingPathComponent("MCPTestProcess")
   }
   init() throws {
-    root = FileManager.default.temporaryDirectory.appendingPathComponent(
-      "mcp-io-" + UUID().uuidString)
+    root = try FixtureDirectory.path(prefix: "mcp-io-")
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
   }
   var environment: [String: String] {

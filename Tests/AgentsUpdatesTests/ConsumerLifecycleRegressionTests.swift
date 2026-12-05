@@ -29,8 +29,7 @@ struct ConsumerLifecycleRegressionTests {
     try f.write(
       "mutable author must not be read", to: f.repo.appendingPathComponent("instructions/rules.md"))
     try f.write(String(decoding: locked, as: UTF8.self) + "\nEdited\n", to: f.instruction())
-    let outside = FileManager.default.temporaryDirectory.appendingPathComponent(
-      "restore-link-" + UUID().uuidString)
+    let outside = try FixtureDirectory.path(prefix: "restore-link-")
     defer { try? FileManager.default.removeItem(at: outside) }
     if mode != "valid" { try FileManager.default.removeItem(at: guide) }
     if mode == "escape" {

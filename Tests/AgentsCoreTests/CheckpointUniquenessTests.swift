@@ -9,7 +9,7 @@ import Testing
 /// repetition. Every scenario completes under the recorder and can stop at a second repetition.
 @Suite("Recorded checkpoint uniqueness", .functionalFileSystem)
 struct CheckpointUniquenessTests {
-  @Test func eachStaleWatchReferenceHasItsOwnPoint() throws {
+  @Test(.functionalFileSystem) func eachStaleWatchReferenceHasItsOwnPoint() throws {
     let fixture = try WatchGitFixture()
     try fixture.watch.add("source", environment: fixture.environment)
     var stale = [try fixture.head()]
@@ -31,12 +31,13 @@ struct CheckpointUniquenessTests {
     try restoreStaleReferences()
     let second = "watch.references.0.1.deleted"
     try fixture.kill(
-      try stateTestProcess(root: fixture.root, arguments: ["watch-recover", second]), at: second)
+      try stateTestProcess(
+        root: fixture.root, arguments: ["watch-recover", second], functionalSync: true), at: second)
     #expect(try fixture.recoveredWatch().sources[fixture.id]?.seen == .revision(current))
     #expect(try fixture.watchRefs() == [current])
   }
 
-  @Test func eachAbandonedGitLockHasItsOwnPoint() throws {
+  @Test(.functionalFileSystem) func eachAbandonedGitLockHasItsOwnPoint() throws {
     let fixture = try WatchGitFixture()
     try fixture.watch.add("source", environment: fixture.environment)
     let locks = ["config.lock", "objects/pack/abandoned.lock"].map {
@@ -50,7 +51,8 @@ struct CheckpointUniquenessTests {
     try abandonLocks()
     let second = "watch.git-lock.0.1.unlinked"
     try fixture.kill(
-      try stateTestProcess(root: fixture.root, arguments: ["watch-recover", second]), at: second)
+      try stateTestProcess(
+        root: fixture.root, arguments: ["watch-recover", second], functionalSync: true), at: second)
     for lock in locks { #expect(!FileManager.default.fileExists(atPath: lock.path)) }
     _ = try fixture.recoveredWatch()
     #expect(
@@ -60,7 +62,7 @@ struct CheckpointUniquenessTests {
 
   /// Payload, content and watch transactions write the same transaction names; the two nested
   /// cache transactions are scoped by artifact and role.
-  @Test func nestedArtifactTransactionsHaveScopedPoints() throws {
+  @Test(.functionalFileSystem) func nestedArtifactTransactionsHaveScopedPoints() throws {
     let ready = TransactionCheckpoint.progress(0, .ready).name
     let complete = try ArtifactWatchFixture()
     let trace = try complete.record("never")
@@ -74,7 +76,7 @@ struct CheckpointUniquenessTests {
     let interrupted = try ArtifactWatchFixture()
     let content = "watch.artifact.0.content." + ready
     let child = try stateTestProcess(
-      root: interrupted.root, arguments: ["watch-add-artifact", content])
+      root: interrupted.root, arguments: ["watch-add-artifact", content], functionalSync: true)
     defer { terminateProcess(child) }
     try ProcessWait.marker(
       interrupted.root.appendingPathComponent("ready"), child: child, root: interrupted.root)
@@ -111,7 +113,8 @@ private final class ArtifactWatchFixture {
   deinit { removeTemporaryDirectory(root) }
 
   func record(_ point: String) throws -> [String] {
-    let child = try stateTestProcess(root: root, arguments: ["watch-add-artifact", point])
+    let child = try stateTestProcess(
+      root: root, arguments: ["watch-add-artifact", point], functionalSync: true)
     defer { terminateProcess(child) }
     try ProcessWait.exit(child, root: root)
     #expect(child.terminationStatus == 0)
@@ -125,7 +128,8 @@ private final class ArtifactWatchFixture {
 extension WatchGitFixture {
   /// Runs `command` to completion under the recorder, which fails on any repeated name.
   fileprivate func recordCompletely(_ command: String) throws {
-    let child = try stateTestProcess(root: root, arguments: [command, "never"])
+    let child = try stateTestProcess(
+      root: root, arguments: [command, "never"], functionalSync: true)
     defer { terminateProcess(child) }
     try ProcessWait.exit(child, root: root)
     #expect(child.terminationStatus == 0)

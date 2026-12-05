@@ -62,6 +62,7 @@ public enum InstallMode: String, Codable, Sendable {
 }
 
 public struct RuntimeEnvironment: Sendable {
+  package var gitSourceOverride: (any GitSourceBackend)? = nil
   public var projectDirectory: URL
   public var homeDirectory: URL {
     didSet { if sourceAccess.usesUserSettings { reloadSourceAccessSettings() } }

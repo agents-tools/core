@@ -159,7 +159,8 @@ struct TransactionMetadataTests {
   }
 
   private func interrupt(_ fixture: TransactionFixture, command: String, at point: String) throws {
-    let child = try stateTestProcess(root: fixture.root, arguments: [command, point])
+    let child = try stateTestProcess(
+      root: fixture.root, arguments: [command, point], functionalSync: true)
     defer { terminateProcess(child) }
     let marker = fixture.root.appendingPathComponent(
       command == "recover" ? "recovery-ready" : "ready")

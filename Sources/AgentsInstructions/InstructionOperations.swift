@@ -65,12 +65,14 @@ extension InstructionOperations {
 }
 
 extension InstructionOperations {
-  package static func inspectSource(_ source: SourceDeclaration, store: StateStore) throws
+  package static func inspectSource(
+    _ source: SourceDeclaration, store: StateStore, acquisitions: GitAcquisitionCaptures? = nil
+  ) throws
     -> [InstructionUnit]
   {
     let policy = try SourcePolicySnapshot(store: store)
     return try SourceResolutionSession.withTemporaryRead(
-      store: store, sourcePolicy: policy.effective
+      store: store, sourcePolicy: policy.effective, acquisitions: acquisitions
     ) { session in
       guard source.kind != .wellKnown else {
         throw CoreError.unsupported("instructions require source files")

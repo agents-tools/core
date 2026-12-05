@@ -12,7 +12,7 @@ struct ImplicitReadFootprintTests {
   func implicitResourcesKeepInputsAndTargetsWithoutWatchingOwnedMirrors(_ scope: InstallScope)
     throws
   {
-    let f = try UpdateFixture(scope: scope)
+    let f = try UpdateFixture(scope: scope, source: .realGit)
     let root = scope == .user ? f.store.directory : f.root
     let tool = root.appendingPathComponent("bin/tool")
     let body = root.appendingPathComponent("prompts/body.md")
@@ -59,7 +59,7 @@ struct ImplicitReadFootprintTests {
   }
 
   @Test func absentDeclarationsAndGroupResourcesRemainInputs() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .realGit)
     let absent = f.root.appendingPathComponent("absent-source")
     let declaration = Declaration(
       sources: ["unused": .init(kind: .local, location: absent.path, path: "nested")],
@@ -79,7 +79,7 @@ struct ImplicitReadFootprintTests {
   }
 
   @Test func emptyOwnSkillAndPluginSelectionsKeepDiscoveryRoots() throws {
-    let f = try UpdateFixture(scope: .user)
+    let f = try UpdateFixture(scope: .user, source: .realGit)
     let plugin = f.store.directory.appendingPathComponent("plugins/empty")
     try f.write(
       "{\"name\":\"empty\",\"version\":\"1.0.0\"}",
@@ -100,7 +100,7 @@ struct ImplicitReadFootprintTests {
   }
 
   @Test func explicitRootsRetainWholeTreeSemanticsAndLiveIsNotEnoughToSuppressThem() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .realGit)
     let sameRoot = Declaration(sources: [
       "own": .init(kind: .local, location: f.root.path, path: "skills")
     ])
@@ -124,7 +124,7 @@ struct ImplicitReadFootprintTests {
   }
 
   @Test func supportingFilesAndLinkReplacementRemainInputs() throws {
-    let f = try UpdateFixture(scope: .user)
+    let f = try UpdateFixture(scope: .user, source: .realGit)
     let root = f.store.directory
     let selected = root.appendingPathComponent("bin/tool")
     let support = root.appendingPathComponent("shared/actual")

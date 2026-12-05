@@ -121,6 +121,7 @@ enum InstructionSourceDiagnostics {
             message: "Cannot resolve instruction source \(identity): \(error)", path: root))
       }
     }
+    guard store.environment.gitSourceOverride == nil else { return diagnostics }
     for (root, paths) in dirtyPaths.sorted(by: { $0.key.path < $1.key.path }) where !paths.isEmpty {
       do {
         func git(_ args: [String]) throws -> String {

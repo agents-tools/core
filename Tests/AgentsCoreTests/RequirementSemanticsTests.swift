@@ -6,6 +6,50 @@ import Testing
 
 @Suite("Requirement semantics", .functionalFileSystem)
 struct RequirementSemanticsTests {
+  @Test func fixtureRevisionLookupUsesTheFrozenCatalogAfterBranchCreation() throws {
+    let repo = try temporaryDirectory()
+    defer { removeTemporaryDirectory(repo) }
+    let backend = FakeGitSourceBackend()
+    let first = try backend.commit(repo)
+    let frozenHead = try backend.commit(repo)
+    let headPrefix = String(frozenHead.prefix(12))
+    let ancestorPrefix = String(first.prefix(12))
+    var environment = RuntimeEnvironment(projectDirectory: repo, homeDirectory: repo)
+    environment.gitSourceOverride = backend
+    let store = StateStore(scope: .project, environment: environment)
+    let source = SourceDeclaration(kind: .local, location: repo.path)
+
+    let newHead = try SourceResolutionSession.withTemporaryRead(store: store) { session in
+      #expect(
+        try session.candidates(for: source, requirements: [nil]).map(\.revision) == [frozenHead])
+      let newHead = try backend.commit(repo)
+      try backend.createBranch("late", at: repo)
+      #expect(try session.candidates(for: source, requirements: [.revision("late")]).isEmpty)
+      #expect(try session.candidates(for: source, requirements: [.revision("late~1")]).isEmpty)
+      #expect(try session.candidates(for: source, requirements: [.revision(newHead)]).isEmpty)
+      #expect(
+        try session.candidates(for: source, requirements: [.revision(String(newHead.prefix(12)))])
+          .isEmpty)
+      #expect(
+        try session.candidates(for: source, requirements: [.revision(headPrefix)]).map(\.revision)
+          == [frozenHead])
+      #expect(
+        try session.candidates(for: source, requirements: [.revision(ancestorPrefix)])
+          .map(\.revision) == [first])
+      #expect(
+        try session.candidates(for: source, requirements: [.revision(headPrefix + "~1")])
+          .map(\.revision) == [first])
+      #expect(
+        try session.candidates(for: source, requirements: [.revision("main~1")]).map(\.revision)
+          == [first])
+      return newHead
+    }
+    try SourceResolutionSession.withTemporaryRead(store: store) { session in
+      let candidates = try session.candidates(for: source, requirements: [.revision("late")])
+      #expect(candidates.map(\.revision) == [newHead])
+    }
+  }
+
   @Test(arguments: [
     (
       SourceRequirement.range(from: "v1.2.0+lower", to: "2.0.0+upper"),

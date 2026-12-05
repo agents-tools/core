@@ -22,8 +22,7 @@ struct RetainedLifecycleTests {
       try fixture.skill("demo", body: tag)
       try fixture.skill("other", body: tag)
       try fixture.commit()
-      try ProcessRunner.run(
-        "/usr/bin/env", arguments: ["git", "-C", fixture.repo.path, "tag", "v" + tag])
+      try fixture.tag("v" + tag)
     }
     let result = try SkillOperations.add(
       AddOptions(

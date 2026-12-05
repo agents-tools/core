@@ -21,6 +21,22 @@ struct WatchDurabilityTests {
   func interruptedAcknowledgmentRetainsTheRecoveredBaseline(_ advancing: Bool, _ step: String)
     throws
   {
+    let strict =
+      ProcessInfo.processInfo.environment["AGENTS_PUBLICATION_MATRIX"] == "full"
+      || step == TransactionCheckpoint.persisted(.committed, .terminal, .renamed).name
+    if strict {
+      try #require(DirectoryHandle.usesStrictSynchronization)
+      try checkInterruptedAcknowledgment(advancing: advancing, step: step, functionalSync: false)
+    } else {
+      try DirectoryHandle.withFunctionalSynchronization {
+        try checkInterruptedAcknowledgment(advancing: advancing, step: step, functionalSync: true)
+      }
+    }
+  }
+
+  private func checkInterruptedAcknowledgment(
+    advancing: Bool, step: String, functionalSync: Bool
+  ) throws {
     let fixture = try WatchGitFixture()
     let first = try fixture.head()
     if advancing {
@@ -30,7 +46,8 @@ struct WatchDurabilityTests {
     let current = try fixture.head()
     let before = try fixture.stateBytes()
     let child = try stateTestProcess(
-      root: fixture.root, arguments: [advancing ? "watch-seen" : "watch-add", step])
+      root: fixture.root, arguments: [advancing ? "watch-seen" : "watch-add", step],
+      functionalSync: functionalSync)
     try fixture.kill(child, at: step)
     let committed = [
       TransactionCheckpoint.persisted(.committed, .terminal, .renamed), .phase(.committed),

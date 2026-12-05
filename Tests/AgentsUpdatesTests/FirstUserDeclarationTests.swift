@@ -9,8 +9,7 @@ import Testing
 @Suite(.functionalFileSystem)
 struct FirstUserDeclarationTests {
   @Test func firstUserMCPDeclarationCanConfirmPurePreview() throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(
-      "first-user-declaration-" + UUID().uuidString)
+    let root = try FixtureDirectory.path(prefix: "first-user-declaration-")
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
     let environment = RuntimeEnvironment(

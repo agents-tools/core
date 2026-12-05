@@ -3,6 +3,7 @@ import AgentsManifest
 import AgentsSkills
 import Components
 import Foundation
+import StateTestSupport
 import Testing
 
 @Suite("Component linking acceptance")
@@ -205,10 +206,10 @@ private struct LinkingFixture {
   let root: URL
   let project: URL
   let home: URL
+  let git = FakeGitSourceBackend()
 
   init() throws {
-    root = FileManager.default.temporaryDirectory.appendingPathComponent(
-      "linking-acceptance-\(UUID().uuidString)", isDirectory: true)
+    root = try FixtureDirectory.path(prefix: "linking-acceptance-")
     project = root.appendingPathComponent("project", isDirectory: true)
     home = root.appendingPathComponent("home", isDirectory: true)
     try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
@@ -232,8 +233,9 @@ private struct LinkingFixture {
   }
 
   func link(_ document: DeclarationDocument) throws -> LinkedComponents {
-    let environment = RuntimeEnvironment(
+    var environment = RuntimeEnvironment(
       projectDirectory: project, homeDirectory: home, environment: ["HOME": home.path])
+    environment.gitSourceOverride = git
     let store = StateStore(scope: .project, environment: environment)
     return try ComponentLinker.withLinkedComponents(
       document: document, store: store, platform: .macOS
@@ -243,46 +245,11 @@ private struct LinkingFixture {
   func gitRepository(_ name: String) throws -> URL {
     let directory = root.appendingPathComponent(name, isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    _ = try git(directory, ["init", "--initial-branch=main"])
-    _ = try git(directory, ["config", "--local", "user.name", "Fixture"])
-    _ = try git(directory, ["config", "--local", "user.email", "fixture@example.invalid"])
-    _ = try git(directory, ["config", "--local", "gc.auto", "0"])
-    _ = try git(directory, ["config", "--local", "maintenance.auto", "false"])
     return directory
   }
 
   func commit(_ repository: URL, tag: String) throws -> String {
-    _ = try git(repository, ["add", "."])
-    _ = try git(repository, ["commit", "-m", "Fixture \(tag)"])
-    _ = try git(repository, ["tag", tag])
-    return try git(repository, ["rev-parse", "HEAD"]).trimmingCharacters(
-      in: .whitespacesAndNewlines)
-  }
-
-  func git(_ directory: URL, _ arguments: [String]) throws -> String {
-    let process = Process()
-    process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-    process.arguments = ["git"] + arguments
-    process.currentDirectoryURL = directory
-    process.environment = [
-      "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
-      "HOME": home.path,
-      "GIT_CONFIG_NOSYSTEM": "1",
-      "GIT_CONFIG_GLOBAL": "/dev/null",
-      "GIT_TERMINAL_PROMPT": "0",
-      "GIT_AUTHOR_DATE": "2001-01-01T00:00:00Z",
-      "GIT_COMMITTER_DATE": "2001-01-01T00:00:00Z",
-    ]
-    let output = Pipe()
-    process.standardOutput = output
-    process.standardError = output
-    try process.run()
-    let data = output.fileHandleForReading.readDataToEndOfFile()
-    process.waitUntilExit()
-    guard process.terminationStatus == 0 else {
-      throw FixtureError.git(arguments, String(decoding: data, as: UTF8.self))
-    }
-    return String(decoding: data, as: UTF8.self)
+    try git.commit(repository, tag: tag)
   }
 
   func inventory() throws -> [String: Data] {
@@ -305,6 +272,5 @@ private struct LinkingFixture {
 }
 
 private enum FixtureError: Error {
-  case git([String], String)
   case inventory
 }

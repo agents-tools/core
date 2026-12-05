@@ -7,8 +7,7 @@ import Testing
 @testable import AgentsSkills
 
 func temporaryDirectory() throws -> URL {
-  let url = FileManager.default.temporaryDirectory
-    .appendingPathComponent("agents-tests-" + UUID().uuidString)
+  let url = try FixtureDirectory.path(prefix: "agents-tests-")
   try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
   return url
 }

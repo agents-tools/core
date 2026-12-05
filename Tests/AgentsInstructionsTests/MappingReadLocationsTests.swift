@@ -35,7 +35,8 @@ struct MappingReadLocationsTests {
     let child = Process()
     child.executableURL = binaryDirectory.appendingPathComponent("StateTestProcess")
     child.arguments = [
-      f.project.path, "shared-install", "shared.ready", "--shared-config", config.path,
+      "--functional-sync", f.project.path, "shared-install", "shared.ready", "--shared-config",
+      config.path,
     ]
     child.environment = ProcessInfo.processInfo.environment
     try child.run()

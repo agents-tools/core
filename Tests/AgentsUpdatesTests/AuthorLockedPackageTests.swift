@@ -7,7 +7,7 @@ import Testing
 @Suite("Author locked dependencies", .functionalFileSystem)
 struct AuthorLockedPackageTests {
   @Test func packsMixedEmbeddedAndGitResourcesWithTheCatalogUnavailable() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .realGit)
     let vendorProject = fixture.root.appendingPathComponent("vendor")
     var vendorEnvironment = fixture.environment
     vendorEnvironment.projectDirectory = vendorProject
@@ -84,7 +84,7 @@ struct AuthorLockedPackageTests {
   }
 
   @Test func missingOrTamperedLockAndLiveDependenciesCannotBePacked() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .realGit)
     let spec = AuthorPackageSpecification(
       package: .init(name: "offline", version: "1.0.0"),
       lockedMembers: [.init(kind: .skills, name: "demo")])
@@ -125,7 +125,7 @@ struct AuthorLockedPackageTests {
   }
 
   @Test func sameLengthChangesToACachedGitFileRejectTheCapturedBytes() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .realGit)
     try fixture.install(agents: [.codex])
     let spec = AuthorPackageSpecification(
       package: .init(name: "offline-git", version: "1.0.0"),

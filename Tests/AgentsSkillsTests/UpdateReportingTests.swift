@@ -13,16 +13,13 @@ struct UpdateReportingTests {
     let fixture = try SkillFixture()
     try fixture.skill("demo", body: "old")
     try fixture.commit()
-    func git(_ args: [String]) throws {
-      try ProcessRunner.run("/usr/bin/env", arguments: ["git", "-C", fixture.repo.path] + args)
-    }
-    try git(["-c", "tag.gpgsign=false", "tag", "-a", "v1.2.0", "-m", "fixture"])
+    try fixture.tag("v1.2.0")
     let old = try fixture.head()
     _ = try SkillOperations.add(
       AddOptions(
         source: fixture.repo.path, alias: "fixture", agents: [.codex], mode: .copy, all: true,
         sourceRequirement: .upToNextMajor(from: "1.2.0"), environment: fixture.environment))
-    try git(["-c", "tag.gpgsign=false", "tag", "-a", "v1.3.0", "-m", "fixture"])
+    try fixture.tag("v1.3.0")
     let result = try #require(
       SkillOperations.updateInstalled(environment: fixture.environment).first)
     #expect(result.oldVersion == "1.2.0" && result.newVersion == "1.3.0")

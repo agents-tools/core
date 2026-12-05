@@ -39,7 +39,13 @@ let package = Package(
     .testTarget(
       name: "NativeDocumentsTests",
       dependencies: ["NativeDocuments", "TOMLSemantics", "AgentsCore"]),
-    .target(name: "CPlatform", linkerSettings: [.linkedLibrary("z")]),
+    .target(
+      name: "CPlatform",
+      linkerSettings: [
+        .linkedLibrary("z"),
+        .linkedFramework("IOKit", .when(platforms: [.macOS])),
+        .linkedFramework("CoreFoundation", .when(platforms: [.macOS])),
+      ]),
     .target(name: "CSQLite", linkerSettings: [.linkedLibrary("sqlite3")]),
     .target(
       name: "TreeSitterYAML", exclude: ["LICENSE", "provenance.json"],

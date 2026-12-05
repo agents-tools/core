@@ -111,7 +111,7 @@ struct FileLockProcessTests {
     }
   }
 
-  @Test(arguments: [0, 1], [false, true])
+  @Test(.functionalFileSystem, arguments: [0, 1], [false, true])
   func parentDeathWithClosedStreamsKeepsGitLock(_ depth: Int, _ closeInput: Bool) throws {
     let root = try temporaryDirectory()
     defer { removeTemporaryDirectory(root) }
@@ -132,7 +132,8 @@ struct FileLockProcessTests {
     let relativeLock = depth == 0 ? "locks/mirror.lock" : "locks/nested/mirror.lock"
     let parent = try stateTestProcess(
       root: root,
-      arguments: ["locked-git", relativeLock, closeInput ? "all" : "outputs", revision])
+      arguments: ["locked-git", relativeLock, closeInput ? "all" : "outputs", revision],
+      functionalSync: true)
     defer { terminateProcess(parent) }
     try pause.wait()
     let descriptor = try String(
@@ -150,7 +151,8 @@ struct FileLockProcessTests {
     try #require(kill(pause.git, 0) == 0)
     try #require(kill(pause.hook, 0) == 0)
     let contention = try ProcessSignal(at: root.appendingPathComponent("writer-contended"))
-    let contender = try stateTestProcess(root: root, arguments: ["lock-contender", relativeLock])
+    let contender = try stateTestProcess(
+      root: root, arguments: ["lock-contender", relativeLock], functionalSync: true)
     defer { terminateProcess(contender) }
     #expect(try contention.receive() == "contended")
     #expect(
@@ -166,11 +168,12 @@ struct FileLockProcessTests {
     #expect(refs.stdout.isEmpty)
   }
 
-  @Test(arguments: Array(1...7))
+  @Test(.functionalFileSystem, arguments: Array(1...7))
   func lockedChildHandlesClosedStandardStreams(_ mask: Int) throws {
     let root = try temporaryDirectory()
     defer { removeTemporaryDirectory(root) }
-    let parent = try stateTestProcess(root: root, arguments: ["closed-streams", String(mask)])
+    let parent = try stateTestProcess(
+      root: root, arguments: ["closed-streams", String(mask)], functionalSync: true)
     defer { terminateProcess(parent) }
     try finishProcesses([parent], root: root)
     #expect(try String(contentsOf: root.appendingPathComponent("stdout"), encoding: .utf8) == "out")

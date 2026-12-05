@@ -39,14 +39,7 @@ package struct FileAccessEvidence: Codable, Equatable, Sendable {
   /// other identities. Root and same-UID adversaries are outside this boundary.
   @discardableResult
   static func requirePrivate(descriptor: Int32) throws -> Self {
-    let current = try read(descriptor: descriptor)
-    guard current.evidence.owner == geteuid(), current.evidence.mode & 0o7000 == 0,
-      current.assessment == 0,
-      current.evidence.identity.isDirectory || current.links == 1
-    else {
-      throw CoreError.invalidState("private filesystem access cannot be established")
-    }
-    return current.evidence
+    try read(descriptor: descriptor).requirePrivate()
   }
 
   /// Trust metadata can be readable by other identities. Only its owner may modify it.
@@ -65,19 +58,8 @@ package struct FileAccessEvidence: Codable, Equatable, Sendable {
   static func requireNonReplaceableDirectory(
     descriptor: Int32, protectingOwner childOwner: UInt32
   ) throws -> Self {
-    let current = try read(descriptor: descriptor)
-    let evidence = current.evidence
-    let trustedOwner = evidence.owner == geteuid() || evidence.owner == 0
-    let stickyProtection =
-      evidence.mode & 0o1000 != 0 && (childOwner == geteuid() || childOwner == 0)
-    guard evidence.identity.isDirectory, trustedOwner,
-      current.assessment & UInt32(PLATFORM_ACCESS_EXTERNAL_CONTROL) == 0,
-      current.assessment & UInt32(PLATFORM_ACCESS_EXTERNAL_WRITE) == 0 || stickyProtection,
-      platform_access(descriptor, ".", X_OK) == 0
-    else {
-      throw CoreError.invalidState("filesystem ancestry permits replacement or is unprovable")
-    }
-    return evidence
+    try read(descriptor: descriptor).requireNonReplaceableDirectory(
+      descriptor: descriptor, protectingOwner: childOwner)
   }
 
   /// Administrative credentials never follow from the invocation's effective UID.
@@ -102,13 +84,43 @@ package struct FileAccessEvidence: Codable, Equatable, Sendable {
     return evidence
   }
 
-  private static func read(descriptor: Int32) throws -> (
-    evidence: Self, assessment: UInt32, links: UInt64
-  ) {
+  struct Observation {
+    let evidence: FileAccessEvidence
+    let assessment: UInt32
+    let links: UInt64
+
+    @discardableResult
+    func requirePrivate() throws -> FileAccessEvidence {
+      guard evidence.owner == geteuid(), evidence.mode & 0o7000 == 0,
+        assessment == 0, evidence.identity.isDirectory || links == 1
+      else { throw CoreError.invalidState("private filesystem access cannot be established") }
+      return evidence
+    }
+
+    @discardableResult
+    func requireNonReplaceableDirectory(
+      descriptor: Int32, protectingOwner childOwner: UInt32
+    ) throws -> FileAccessEvidence {
+      let trustedOwner = evidence.owner == geteuid() || evidence.owner == 0
+      let stickyProtection =
+        evidence.mode & 0o1000 != 0 && (childOwner == geteuid() || childOwner == 0)
+      guard evidence.identity.isDirectory, trustedOwner,
+        assessment & UInt32(PLATFORM_ACCESS_EXTERNAL_CONTROL) == 0,
+        assessment & UInt32(PLATFORM_ACCESS_EXTERNAL_WRITE) == 0 || stickyProtection,
+        platform_access(descriptor, ".", X_OK) == 0
+      else {
+        throw CoreError.invalidState("filesystem ancestry permits replacement or is unprovable")
+      }
+      return evidence
+    }
+  }
+
+  static func read(descriptor: Int32) throws -> Observation {
     var value = platform_file_access()
     // Directory entry churn can advance ctime during the ACL read even if access is
     // unchanged. Accept only a complete kernel observation from a stable generation.
     var deadline: ContinuousClock.Instant?
+    var retries = 0
     while platform_read_file_access(descriptor, &value) != 0 {
       let code = errno
       let limit = deadline ?? (.now + .milliseconds(150))
@@ -116,7 +128,13 @@ package struct FileAccessEvidence: Codable, Equatable, Sendable {
         throw CoreError.invalidState("cannot capture descriptor access evidence: \(code)")
       }
       deadline = limit
-      usleep(1000)
+      retries += 1
+      switch retries {
+      case 1...3: continue
+      case 4: usleep(100)
+      case 5: usleep(500)
+      default: usleep(1000)
+      }
     }
     defer { platform_dispose_file_access(&value) }
     #if os(macOS)
@@ -130,7 +148,8 @@ package struct FileAccessEvidence: Codable, Equatable, Sendable {
       acl: value.acl.map { Data(bytes: $0, count: value.acl_size) } ?? Data(),
       defaultACL: value.default_acl.map { Data(bytes: $0, count: value.default_acl_size) } ?? Data()
     )
-    return (evidence, value.assessment, UInt64(value.info.st_nlink))
+    return Observation(
+      evidence: evidence, assessment: value.assessment, links: UInt64(value.info.st_nlink))
   }
 }
 
@@ -172,7 +191,9 @@ extension DirectoryHandle {
 
   /// Returns an empty verified inode. No producer receives a writable payload
   /// path before verification; inherited ACLs are retained and evaluated as found.
-  func createPrivateFile(_ name: String, executable: Bool = false) throws -> PrivateFileHandle {
+  func createPrivateFile(
+    _ name: String, executable: Bool = false, durable: Bool = true
+  ) throws -> PrivateFileHandle {
     try requireAccessComponent(name)
     let parentEvidence = try privateCreationParent()
     let file = openat(
@@ -199,18 +220,18 @@ extension DirectoryHandle {
       }
       let result = PrivateFileHandle(
         descriptor: file, parent: self, name: name, evidence: evidence,
-        parentEvidence: parentEvidence)
+        parentEvidence: parentEvidence, durable: durable)
       retained = true
       return result
     } catch {
       try? removeEmptyPrivateCreation(
         name, identity: FileObjectIdentity(created), directory: false,
-        parentEvidence: parentEvidence)
+        parentEvidence: parentEvidence, durable: durable)
       throw error
     }
   }
 
-  func createPrivateDirectory(_ name: String) throws -> DirectoryHandle {
+  func createPrivateDirectory(_ name: String, durable: Bool = true) throws -> DirectoryHandle {
     try requireAccessComponent(name)
     let parentEvidence = try privateCreationParent()
     guard mkdirat(descriptor, name, 0o700) == 0 else {
@@ -226,12 +247,16 @@ extension DirectoryHandle {
       guard try accessEvidence(name) == evidence else {
         throw CoreError.invalidState("private directory changed during creation")
       }
-      try directory.sync()
-      try sync()
+      if durable {
+        try directory.sync()
+        try sync()
+      }
       return directory
     } catch {
       try? removeEmptyPrivateCreation(
-        name, identity: FileObjectIdentity(created), directory: true, parentEvidence: parentEvidence
+        name, identity: FileObjectIdentity(created), directory: true,
+        parentEvidence: parentEvidence,
+        durable: durable
       )
       throw error
     }
@@ -248,7 +273,7 @@ extension DirectoryHandle {
 
   private func removeEmptyPrivateCreation(
     _ name: String, identity: FileObjectIdentity, directory: Bool,
-    parentEvidence: FileAccessEvidence
+    parentEvidence: FileAccessEvidence, durable: Bool = true
   ) throws {
     // If the namespace lost its protection, retain the empty object for its owner
     // rather than risking an unlink of an external replacement.
@@ -256,7 +281,7 @@ extension DirectoryHandle {
     guard try info(name).map(FileObjectIdentity.init) == identity else { return }
     // A failed creation has never received bytes. rmdir also refuses unexpected children.
     guard unlinkat(descriptor, name, directory ? AT_REMOVEDIR : 0) == 0 else { return }
-    try sync()
+    if durable { try sync() }
   }
 }
 
@@ -268,16 +293,18 @@ final class PrivateFileHandle {
   private let parent: DirectoryHandle
   private let name: String
   private let parentEvidence: FileAccessEvidence
+  private let durable: Bool
 
   fileprivate init(
     descriptor: Int32, parent: DirectoryHandle, name: String, evidence: FileAccessEvidence,
-    parentEvidence: FileAccessEvidence
+    parentEvidence: FileAccessEvidence, durable: Bool
   ) {
     self.descriptor = descriptor
     self.parent = parent
     self.name = name
     self.evidence = evidence
     self.parentEvidence = parentEvidence
+    self.durable = durable
   }
 
   deinit { close(descriptor) }
@@ -297,10 +324,12 @@ final class PrivateFileHandle {
         offset += count
       }
     }
-    guard DirectoryHandle.descriptorBarrier(descriptor) == 0 else {
-      throw CoreError.invalidState("cannot synchronize private file")
+    if durable {
+      guard DirectoryHandle.descriptorBarrier(descriptor) == 0 else {
+        throw CoreError.invalidState("cannot synchronize private file")
+      }
+      try parent.sync()
     }
-    try parent.sync()
   }
 }
 
@@ -316,14 +345,21 @@ struct DirectoryAccessEvidence: Codable, Equatable, Sendable {
   let directories: [FileAccessEvidence]
 
   static func capture(at url: URL) throws -> Self {
+    try captureOpening(at: url).ancestry
+  }
+
+  /// A missing suffix contributes no evidence and leaves no open leaf descriptor.
+  static func captureOpening(at url: URL) throws -> (ancestry: Self, handle: DirectoryHandle?) {
+    let url = url.standardizedFileURL
     var descriptor = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
     guard descriptor >= 0 else {
       if let exhaustion = OpenFileLimitError(errno, at: url) { throw exhaustion }
       throw CoreError.unsafePath("cannot open access ancestry")
     }
-    defer { close(descriptor) }
-    var evidence = [try FileAccessEvidence.capture(descriptor: descriptor)]
-    for (index, name) in url.standardizedFileURL.pathComponents.dropFirst().enumerated() {
+    defer { if descriptor >= 0 { close(descriptor) } }
+    var current = try FileAccessEvidence.read(descriptor: descriptor)
+    var evidence = [current.evidence]
+    for (index, name) in url.pathComponents.dropFirst().enumerated() {
       let alias = index == 0 && platform_system_alias(name)
       let next = openat(
         descriptor, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | (alias ? 0 : O_NOFOLLOW))
@@ -331,13 +367,16 @@ struct DirectoryAccessEvidence: Codable, Equatable, Sendable {
         let code = errno
         if let exhaustion = OpenFileLimitError(code, at: url) { throw exhaustion }
         guard code == ENOENT else { throw CoreError.unsafePath("cannot open access ancestry") }
-        break
+        try current.requireNonReplaceableDirectory(
+          descriptor: descriptor, protectingOwner: geteuid())
+        return (Self(directories: evidence), nil)
       }
       do {
-        let child = try FileAccessEvidence.capture(descriptor: next)
-        _ = try FileAccessEvidence.requireNonReplaceableDirectory(
-          descriptor: descriptor, protectingOwner: child.owner)
-        evidence.append(child)
+        let child = try FileAccessEvidence.read(descriptor: next)
+        try current.requireNonReplaceableDirectory(
+          descriptor: descriptor, protectingOwner: child.evidence.owner)
+        current = child
+        evidence.append(child.evidence)
       } catch {
         close(next)
         throw error
@@ -345,18 +384,58 @@ struct DirectoryAccessEvidence: Codable, Equatable, Sendable {
       close(descriptor)
       descriptor = next
     }
-    _ = try FileAccessEvidence.requireNonReplaceableDirectory(
-      descriptor: descriptor, protectingOwner: geteuid())
-    return Self(directories: evidence)
+    try current.requireNonReplaceableDirectory(descriptor: descriptor, protectingOwner: geteuid())
+    let handle = DirectoryHandle(owning: descriptor, at: url)
+    descriptor = -1
+    return (Self(directories: evidence), handle)
+  }
+
+  /// Check access on the descriptors used by durable writer admission.
+  static func captureCreating(at url: URL) throws -> (ancestry: Self, handle: DirectoryHandle) {
+    var current: FileAccessEvidence.Observation?
+    var directories: [FileAccessEvidence] = []
+    func observe(_ descriptor: Int32) throws -> FileAccessEvidence.Observation {
+      if let current { return current }
+      let root = try FileAccessEvidence.read(descriptor: descriptor)
+      current = root
+      directories.append(root.evidence)
+      return root
+    }
+    let handle = try DirectoryHandle(
+      at: url, create: true,
+      access: .init(
+        beforeCreation: { parent in
+          try observe(parent).requireNonReplaceableDirectory(
+            descriptor: parent, protectingOwner: geteuid())
+        },
+        openedChild: { parent, child in
+          let previous = try observe(parent)
+          let next = try FileAccessEvidence.read(descriptor: child)
+          try previous.requireNonReplaceableDirectory(
+            descriptor: parent, protectingOwner: next.evidence.owner)
+          current = next
+          directories.append(next.evidence)
+        }))
+    try observe(handle.descriptor).requireNonReplaceableDirectory(
+      descriptor: handle.descriptor, protectingOwner: geteuid())
+    return (Self(directories: directories), handle)
   }
 
   func validate(at url: URL, allowingCreation: Bool = false) throws {
-    let current = try Self.capture(at: url)
+    _ = try validateOpening(at: url, allowingCreation: allowingCreation)
+  }
+
+  func validateOpening(at url: URL, allowingCreation: Bool = false) throws
+    -> (ancestry: Self, handle: DirectoryHandle?)
+  {
+    let current = try Self.captureOpening(at: url)
     guard
       allowingCreation
-        ? current.directories.starts(with: directories) : current == self
+        ? current.ancestry.directories.starts(with: directories) : current.ancestry == self
     else { throw CoreError.invalidState("filesystem access ancestry changed during preparation") }
+    return current
   }
+
 }
 
 extension DirectoryHandle {

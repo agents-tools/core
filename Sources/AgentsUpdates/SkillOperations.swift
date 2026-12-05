@@ -12,6 +12,15 @@ extension SkillOperations {
   package static func add(_ supplied: AddOptions, checkpoint: @escaping (String) throws -> Void)
     throws -> AddOutcome
   {
+    try GitAcquisitionCaptures.withCaptures {
+      try add(supplied, checkpoint: checkpoint, acquisitions: $0)
+    }
+  }
+
+  private static func add(
+    _ supplied: AddOptions, checkpoint: @escaping (String) throws -> Void,
+    acquisitions: GitAcquisitionCaptures
+  ) throws -> AddOutcome {
     var options = supplied
     let argument = try SourceArgument(options.source)
     if let name = argument.name {
@@ -33,7 +42,8 @@ extension SkillOperations {
           selection.applied(to: selection.source), reference: options.alias ?? "skill source",
           in: store)
       }
-      let (source, id, available) = try SkillOperations.inspect(options, declaration: declaration)
+      let (source, id, available) = try SkillOperations.inspect(
+        options, declaration: declaration, acquisitions: acquisitions.freshAdmission())
       try organization.validate()
       return (declaration, digest, try store.readLedger(), source, id, available)
     }
@@ -122,7 +132,8 @@ extension SkillOperations {
       request.automaticSkill = (id, available[0].name)
     }
     return try UpdateOperations.withDomainUpdate(
-      request, scope: options.scope, environment: options.environment, checkpoint: checkpoint
+      request, scope: options.scope, environment: options.environment, checkpoint: checkpoint,
+      acquisitions: acquisitions
     ) { prepared in
       let result = try prepared.apply()
       return AddOutcome(

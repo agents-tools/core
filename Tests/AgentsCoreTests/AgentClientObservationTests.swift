@@ -1,11 +1,12 @@
 import AgentsCore
 import CPlatform
 import Foundation
+import StateTestSupport
 import Testing
 
 struct AgentClientObservationTests {
   @Test func metadataReadsOrdinarySymlinksAndKeepsVersionAndBuildSeparate() throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let root = try FixtureDirectory.path()
     defer { try? FileManager.default.removeItem(at: root) }
     let bundle = root.appendingPathComponent("Editor.app")
     let metadata = bundle.appendingPathComponent("Contents/Info.plist")
@@ -31,7 +32,7 @@ struct AgentClientObservationTests {
   }
 
   @Test func metadataFailuresAreBoundedAndDoNotReadNonRegularObjects() throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let root = try FixtureDirectory.path()
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
     let missing = root.appendingPathComponent("missing")

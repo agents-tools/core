@@ -1,4 +1,5 @@
 import Foundation
+import StateTestSupport
 import Testing
 
 @testable import AgentsCore
@@ -55,7 +56,7 @@ struct LedgerGraphReviewTests {
   }
 
   @Test func capturesIntermediateSupportingLinksAndMaterializesContainedChains() throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let root = try FixtureDirectory.path()
     defer { try? FileManager.default.removeItem(at: root) }
     let source = root.appendingPathComponent("source")
     let selected = source.appendingPathComponent("vendor")

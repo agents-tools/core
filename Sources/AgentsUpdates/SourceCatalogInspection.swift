@@ -259,7 +259,7 @@ extension UpdateOperations {
     let original =
       try source.kind == .local && !localGit
       ? TargetPrecondition(source.localURL(environment: environment)) : nil
-    let catalog = try SourceCatalog.inspect(
+    let catalog = try Components.SourceCatalog.inspect(
       alias: alias, source: source, store: store, platform: platform, importing: imported,
       sourcePolicy: policy.effective, organization: organization.evaluator,
       admitOrganization: { try organization.admit($0) })
@@ -281,7 +281,7 @@ private enum CatalogInputTarget: Sendable {
 
 private final class CatalogCapture: @unchecked Sendable, CustomReflectable {
   let owner = UUID()
-  let catalog: SourceCatalog
+  let catalog: Components.SourceCatalog
   let store: StateStore
   let destination: ScopeInspection
   let platform: DeclarationPlatform
@@ -289,7 +289,7 @@ private final class CatalogCapture: @unchecked Sendable, CustomReflectable {
   let targets: [CatalogInputTarget]
   var customMirror: Mirror { Mirror(self, children: [Mirror.Child]()) }
   init(
-    catalog: SourceCatalog, store: StateStore, destination: ScopeInspection,
+    catalog: Components.SourceCatalog, store: StateStore, destination: ScopeInspection,
     platform: DeclarationPlatform, original: TargetPrecondition?
   ) {
     self.catalog = catalog
@@ -349,7 +349,7 @@ package final class CatalogPreparation: @unchecked Sendable, CustomReflectable {
     let catalog = capture.catalog
     let organization = try OrganizationPolicySnapshot(store: capture.store)
     try organization.requireSource(catalog.source, reference: catalog.alias, in: capture.store)
-    let fresh = try SourceCatalog.inspect(
+    let fresh = try Components.SourceCatalog.inspect(
       alias: catalog.alias, source: catalog.source, store: capture.store,
       platform: capture.platform, importing: catalog.importDocument,
       sourcePolicy: policy.effective, organization: organization.evaluator,
@@ -432,7 +432,7 @@ private func location(_ value: ImportLocation) -> ImportLocationInspection {
   .init(document: value.document, pointer: value.pointer, span: value.span)
 }
 
-private func effects(_ value: SourceCatalog.ImportEffects) -> ImportSelectionEffects {
+private func effects(_ value: Components.SourceCatalog.ImportEffects) -> ImportSelectionEffects {
   .init(
     sources: value.sources.map { s in
       .init(
@@ -468,7 +468,7 @@ package struct CatalogCompositionExpectation {
   private let references: [LinkedReference]
   private let liveEditKeys: Set<ComponentKey>
 
-  init(choices: [SourceCatalog.Choice], skillMode: InstallMode?) {
+  init(choices: [Components.SourceCatalog.Choice], skillMode: InstallMode?) {
     components = choices.flatMap { $0.graph?.components ?? [] }
     references = choices.flatMap { $0.graph?.references ?? [] }
     liveEditKeys = Set(

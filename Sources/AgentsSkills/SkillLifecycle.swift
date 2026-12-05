@@ -10,84 +10,64 @@ struct DiscoveredSource {
 
 package final class SkillLifecycle {
   let store: StateStore
-  let cache: SourceCache
   let provider: WellKnownProvider
-  let workspace: URL
-  let resolutions: SourceResolutionSession?
+  let resolutions: SourceResolutionSession
 
-  init(
-    store: StateStore, provider: WellKnownProvider, resolutions: SourceResolutionSession? = nil
-  ) throws {
+  init(store: StateStore, provider: WellKnownProvider, resolutions: SourceResolutionSession) {
     self.resolutions = resolutions
     self.store = store
-    self.cache = SourceCache(store: store)
     self.provider = provider
-    workspace = FileManager.default.temporaryDirectory.appendingPathComponent(
-      "agents-operation-" + UUID().uuidString)
-    try FileSystem.createDirectory(at: workspace)
   }
 
-  deinit { try? FileManager.default.removeItem(at: workspace) }
-
-  func discover(
+  func withDiscovery<Result>(
     _ source: SourceDeclaration, live: Bool, fullDepth: Bool, names: [String]? = nil,
-    exclude: [String] = [], cacheSource: Bool = true
-  ) throws -> DiscoveredSource {
+    _ body: (DiscoveredSource) throws -> Result
+  ) throws -> Result {
     let id = try source.identity(environment: store.environment)
-    let root: URL
-    var artifacts: [String: WellKnownRemoteSkill] = [:]
-    if source.kind == .wellKnown {
-      root = workspace.appendingPathComponent(UUID().uuidString)
-      let remote = try provider.fetchAllSkills(
-        from: source.location, names: names, exclude: exclude)
-      for skill in remote {
-        guard artifacts[skill.installName] == nil else {
-          throw CoreError.invalidSkill("duplicate upstream skill: \(skill.installName)")
+    func discover(in root: URL, artifactNames: Set<String>? = nil) throws -> Result {
+      let skills = try Discovery.discover(
+        in: root, subpath: source.path,
+        options: DiscoveryOptions(
+          includeInternal: ["true", "1"].contains(
+            store.environment.environment["INSTALL_INTERNAL_SKILLS"] ?? ""), fullDepth: fullDepth))
+      var names = Set<String>()
+      for skill in skills {
+        let name = PathSafety.sanitizeName(skill.name)
+        guard names.insert(name).inserted else {
+          throw CoreError.invalidSkill("duplicate skill filesystem name: \(skill.name)")
         }
-        try skill.artifact.validate()
-        artifacts[skill.installName] = skill
-        try write(skill.files, to: root.appendingPathComponent(skill.installName))
+        if let artifactNames, !artifactNames.contains(name) {
+          throw CoreError.invalidSkill("artifact name differs from SKILL.md name")
+        }
       }
-    } else if live {
+      return try body(DiscoveredSource(id: id, root: root, skills: skills))
+    }
+
+    if source.kind == .wellKnown {
+      let remote = try provider.fetchAllSkills(from: source.location, names: names)
+      return try FileSystem.withDisposableWorkspace(prefix: "agents-operation-") { workspace in
+        let root = workspace.appendingPathComponent(UUID().uuidString)
+        var artifacts = Set<String>()
+        for skill in remote {
+          guard artifacts.insert(skill.installName).inserted else {
+            throw CoreError.invalidSkill("duplicate upstream skill: \(skill.installName)")
+          }
+          try skill.artifact.validate()
+          try write(skill.files, to: root.appendingPathComponent(skill.installName))
+        }
+        return try discover(in: root, artifactNames: artifacts)
+      }
+    }
+    if live {
       guard source.kind == .local, source.requirement == nil else {
         throw CoreError.invalidSource("live content requires an unpinned local source")
       }
-      root = source.localURL(environment: store.environment)
-    } else {
-      root = workspace.appendingPathComponent(UUID().uuidString)
-      func copy(_: SourceRevision, _ snapshot: URL) throws {
-        try FileSystem.withAccessErrors(at: root) {
-          try FileManager.default.copyItem(at: snapshot, to: root)
-        }
-      }
-      if let resolutions {
-        if try resolutions.isGitSource(source) {
-          try resolutions.withSnapshot(source, copy)
-        } else {
-          let view = try resolutions.localSnapshot(source)
-          try FileManager.default.copyItem(at: view.root, to: root)
-        }
-      } else {
-        try cache.withResolvedSnapshot(source, cacheSource: cacheSource, copy)
-      }
+      return try discover(in: source.localURL(environment: store.environment))
     }
-    let skills = try Discovery.discover(
-      in: root, subpath: source.path,
-      options: DiscoveryOptions(
-        includeInternal: ["true", "1"].contains(
-          store.environment.environment["INSTALL_INTERNAL_SKILLS"] ?? ""), fullDepth: fullDepth))
-    var names = Set<String>()
-    for skill in skills {
-      guard names.insert(PathSafety.sanitizeName(skill.name)).inserted else {
-        throw CoreError.invalidSkill("duplicate skill filesystem name: \(skill.name)")
-      }
+    if try resolutions.isGitSource(source) {
+      return try resolutions.withSnapshot(source) { _, snapshot in try discover(in: snapshot) }
     }
-    if source.kind == .wellKnown {
-      for skill in skills where artifacts[PathSafety.sanitizeName(skill.name)] == nil {
-        throw CoreError.invalidSkill("artifact name differs from SKILL.md name")
-      }
-    }
-    return DiscoveredSource(id: id, root: root, skills: skills)
+    return try discover(in: resolutions.localSnapshot(source).root)
   }
 
   func select(_ skills: [Skill], names: [String]) throws -> [Skill] {
@@ -169,11 +149,11 @@ package final class SkillLifecycle {
   }
 
   private func write(_ files: [String: Data], to directory: URL) throws {
-    try FileSystem.createDirectory(at: directory)
+    try FileSystem.createDirectory(at: directory, durable: false)
     for (path, data) in files {
       let url = try PathSafety.resolvedChild(base: directory, subpath: path)
-      try FileSystem.createDirectory(at: url.deletingLastPathComponent())
-      try FileSystem.write(data, to: url)
+      try FileSystem.createDirectory(at: url.deletingLastPathComponent(), durable: false)
+      try FileSystem.write(data, to: url, durable: false)
     }
   }
 

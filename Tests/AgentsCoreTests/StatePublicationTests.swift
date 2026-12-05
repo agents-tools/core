@@ -17,7 +17,6 @@ struct StatePublicationTests {
   }
 
   @Test(
-    .functionalFileSystem,
     .enabled(if: ProcessInfo.processInfo.environment["AGENTS_PUBLICATION_MATRIX"] == "full"))
   func fullStatePublicationMatrix() async throws {
     for recovery in [false, true] {
@@ -33,6 +32,12 @@ struct StatePublicationTests {
     }
   }
 
+  @Test func strictStatePublicationRecoversAfterProcessDeath() throws {
+    try #require(DirectoryHandle.usesStrictSynchronization)
+    try verify(
+      .init(operation: .freshSkillAdd, point: TransactionCheckpoint.publication(1, .created).name))
+  }
+
   private func verify(_ fault: StateOperationFault) throws {
     let fixture = try StateOperationFixture(fault.operation)
     if let seed = fault.seed { try fixture.killAtCheckpoint(fault.operation.command, at: seed) }
@@ -44,7 +49,7 @@ struct StatePublicationTests {
 
   /// A writer waiting for the scope lock prepares from the generation the holder committed, so
   /// neither declaration change is lost.
-  @Test func serializedWritersKeepBothDeclarationChanges() throws {
+  @Test(.functionalFileSystem) func serializedWritersKeepBothDeclarationChanges() throws {
     let fixture = try StateOperationFixture(.watchAdd)
     let watch = try fixture.pause("watch-add", at: "watch.mirror.fetched")
     defer { terminateProcess(watch) }
@@ -229,7 +234,9 @@ final class StateOperationFixture {
   deinit { removeTemporaryDirectory(root) }
 
   func launch(_ command: String, at point: String) throws -> Process {
-    try stateTestProcess(root: root, arguments: [command, point])
+    try stateTestProcess(
+      root: root, arguments: [command, point],
+      functionalSync: !DirectoryHandle.usesStrictSynchronization)
   }
 
   func pause(_ command: String, at point: String) throws -> Process {

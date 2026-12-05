@@ -9,7 +9,7 @@ import Testing
 @Suite(.functionalFileSystem)
 struct ReadFootprintIntegrationTests {
   @Test func unsavedDeclarationAndAbsentExportInputsHaveDurableReadLocations() throws {
-    let f = try UpdateFixture()
+    let f = try UpdateFixture(source: .realGit)
     try f.declare(agents: [.claudeCode])
     let own = f.root.appendingPathComponent(".agent/instructions/own.md")
     let appendix = f.root.appendingPathComponent("future-append.md")

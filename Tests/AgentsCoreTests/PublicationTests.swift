@@ -34,7 +34,6 @@ struct PublicationTests {
   }
 
   @Test(
-    .functionalFileSystem,
     .enabled(if: ProcessInfo.processInfo.environment["AGENTS_PUBLICATION_MATRIX"] == "full"))
   func fullPublicationMatrix() async throws {
     for recovery in [false, true] {
@@ -48,6 +47,11 @@ struct PublicationTests {
         try await group.waitForAll()
       }
     }
+  }
+
+  @Test func strictPublicationRecoversAfterProcessDeath() throws {
+    try #require(DirectoryHandle.usesStrictSynchronization)
+    try verify(.init(operation: .fileReplace, point: PublicationOperation.fileReplace.renamePoint))
   }
 
   private func verify(_ fault: PublicationFault) throws {
@@ -768,7 +772,9 @@ final class PublicationFixture {
   }
 
   func launch(_ command: String, at point: String) throws -> Process {
-    try stateTestProcess(root: root, arguments: [command, point, operation.rawValue])
+    try stateTestProcess(
+      root: root, arguments: [command, point, operation.rawValue],
+      functionalSync: !DirectoryHandle.usesStrictSynchronization)
   }
 
   func pause(_ command: String, at point: String) throws -> Process {

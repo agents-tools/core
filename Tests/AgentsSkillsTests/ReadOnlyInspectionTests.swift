@@ -12,9 +12,23 @@ import Testing
 
 @Suite("Read-only skill inspection", .functionalFileSystem)
 struct ReadOnlyInspectionTests {
+  @Test func borrowedSkillDiscoveryReturnsBothRelativePaths() throws {
+    let fixture = try SkillFixture()
+    try fixture.skill("demo", body: "Committed content")
+    try fixture.commit()
+    let result = try SkillOperations.add(
+      AddOptions(
+        source: fixture.repo.path, listOnly: true, sourceRequirement: .revision(try fixture.head()),
+        environment: fixture.environment))
+    let skill = try #require(result.availableSkills.first)
+    #expect(skill.path == "skills/demo")
+    #expect(skill.skillFile == "skills/demo/SKILL.md")
+    #expect(!FileManager.default.fileExists(atPath: fixture.store().directory.path))
+  }
+
   @Test(arguments: [false, true], [false, true])
   func firstSkillAddRetriesAnUnlockedRead(_ cached: Bool, _ bodyThrows: Bool) throws {
-    let fixture = try SkillFixture()
+    let fixture = try SkillFixture(realGit: true)
     try fixture.skill("demo", body: "Committed content")
     try fixture.commit()
     let store = fixture.store()
@@ -65,7 +79,7 @@ struct ReadOnlyInspectionTests {
 
   @Test(arguments: [InstallScope.project, .user])
   func pendingRefCleanupSurvivesDoctorsListingsAndPreviews(_ scope: InstallScope) throws {
-    let fixture = try SkillFixture()
+    let fixture = try SkillFixture(realGit: true)
     try fixture.skill("demo", body: "Original")
     try fixture.commit()
     _ = try fixture.add(mode: .copy, scope: scope)
@@ -228,7 +242,7 @@ struct ReadOnlyInspectionTests {
   }
 
   @Test func addSelectionCanReadACachedHistoricalCommitWithoutChangingTheMirror() throws {
-    let fixture = try SkillFixture()
+    let fixture = try SkillFixture(realGit: true)
     try fixture.skill("one", body: "A")
     try fixture.skill("two", body: "B")
     let instructions = fixture.repo.appendingPathComponent("instructions")
@@ -268,7 +282,7 @@ struct ReadOnlyInspectionTests {
   func doctorInspectsAdvancedUpstreamWithoutFetching(_ kind: SourceKind, _ retainMirror: Bool)
     throws
   {
-    let fixture = try SkillFixture()
+    let fixture = try SkillFixture(realGit: true)
     try fixture.skill("demo", body: "Original")
     try fixture.commit()
     let source = SourceDeclaration(
@@ -317,7 +331,7 @@ struct ReadOnlyInspectionTests {
 
   @Test(arguments: [true, false])
   func pinnedDoctorsDoNotCreateMissingMirrorLocks(_ removeDirectory: Bool) throws {
-    let fixture = try SkillFixture()
+    let fixture = try SkillFixture(realGit: true)
     try fixture.skill("demo", body: "Original")
     let instructions = fixture.repo.appendingPathComponent("instructions")
     try FileManager.default.createDirectory(at: instructions, withIntermediateDirectories: true)
@@ -454,7 +468,7 @@ struct ReadOnlyInspectionTests {
     let process = Process()
     process.executableURL = directory.appendingPathComponent("StateTestProcess")
     process.arguments = [
-      root.path, command, checkpoint,
+      "--functional-sync", root.path, command, checkpoint,
       "--scope", scope.rawValue,
     ]
     try process.run()

@@ -136,7 +136,7 @@ struct UpdateTransactionTests {
     "between-kinds", TransactionCheckpoint.persisted(.committed, .terminal, .renamed).name,
   ])
   func killedCombinedWriterRecoversThenPreparesTheWholeUpdate(_ checkpoint: String) throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .realGit)
     try fixture.install()
     let before = try fixture.snapshot()
     try fixture.advance()
@@ -179,7 +179,7 @@ struct UpdateTransactionTests {
 
   @Test(arguments: ["skills", "instructions", "watch", "state", "preview"])
   func preparedSessionKeepsOtherScopeUsersBlocked(_ operation: String) throws {
-    let fixture = try UpdateFixture(source: operation == "watch" ? .git : .local)
+    let fixture = try UpdateFixture(source: operation == "watch" ? .realGit : .local)
     try fixture.install()
     try fixture.writeSource("new")
     if operation == "watch" {
@@ -205,7 +205,7 @@ struct UpdateTransactionTests {
   }
 
   @Test func watchCleanupFailureReportsCommitted() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .realGit)
     try fixture.install()
     try fixture.advance()
     do {
@@ -263,7 +263,7 @@ func launch(at root: URL, arguments: [String]) throws -> Process {
   { directory.deleteLastPathComponent() }
   let process = Process()
   process.executableURL = directory.appendingPathComponent("StateTestProcess")
-  process.arguments = [root.path] + arguments
+  process.arguments = ["--functional-sync", root.path] + arguments
   let scratch = root.appendingPathComponent("process-temporary")
   try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
   var environment = ProcessInfo.processInfo.environment

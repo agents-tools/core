@@ -21,11 +21,11 @@ struct ConsumerSourceRegressionTests {
 
   @Test(arguments: [InstallMode.copy, .link])
   func retainedGitSelectionRefusesWorkingTreeDowngrade(_ mode: InstallMode) throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .realGit)
     try declare(fixture, mode: mode)
     _ = try fixture.apply()
     let committed = try fixture.bytes(fixture.target().appendingPathComponent("SKILL.md"))
-    let revision = try fixture.git(["rev-parse", "HEAD"])
+    let revision = try fixture.head()
     try fixture.writeSource("uncommitted working tree")
     _ = try SkillOperations.updateInstalled(environment: fixture.environment, apply: true)
     #expect(try fixture.bytes(fixture.target().appendingPathComponent("SKILL.md")) == committed)
@@ -46,7 +46,7 @@ struct ConsumerSourceRegressionTests {
   }
 
   @Test func genuineDirectoryTracksItsWorkingContent() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .realGit)
     try FileManager.default.removeItem(at: fixture.repo.appendingPathComponent(".git"))
     try declare(fixture)
     _ = try fixture.apply()
@@ -61,7 +61,7 @@ struct ConsumerSourceRegressionTests {
   }
 
   @Test func explicitEditRemainsLiveAfterGitMetadataDisappears() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .realGit)
     try declare(fixture)
     _ = try fixture.apply()
     try FileManager.default.removeItem(at: fixture.repo.appendingPathComponent(".git"))
@@ -85,7 +85,7 @@ struct ConsumerSourceRegressionTests {
   }
 
   @Test func aliasRebindingUsesActualRecordedSourceIdentity() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .realGit)
     try declare(fixture)
     _ = try fixture.apply()
     let directory = fixture.root.appendingPathComponent("directory")
@@ -107,7 +107,7 @@ struct ConsumerSourceRegressionTests {
 struct ConsumerProjectionRegressionTests {
   @Test(arguments: [InstallScope.project, .user])
   func nativeCommandDoesNotBecomeInstructionTarget(_ scope: InstallScope) throws {
-    let fixture = try UpdateFixture(scope: scope)
+    let fixture = try UpdateFixture(scope: scope, source: .realGit)
     try fixture.write(
       """
       version: 1

@@ -17,10 +17,8 @@ package struct ManagedSourceGit {
     _ arguments: [String], lock: Int32? = nil, in mirror: URL? = nil
   ) throws -> ProcessOutput {
     let temporary = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
-    let parent = try DirectoryHandle(at: temporary)
-    let name = "agents-source-git-" + UUID().uuidString
-    let workspace = try parent.createPrivateDirectory(name)
-    defer { try? FileManager.default.removeItem(at: workspace.url) }
+    let workspace = try PrivateSourceRecovery.makeWorkspace(prefix: "agents-source-git-")
+    defer { try? PrivateSourceRecovery.removeWorkspace(workspace) }
     var environment = ProcessRunner.isolatedGitEnvironment(in: workspace.url, network: true)
     environment["GIT_CEILING_DIRECTORIES"] = temporary.path
 

@@ -272,14 +272,14 @@ private enum CoordinationTestInterruption: Error {
 }
 
 extension CoordinationAdmissionTests {
-  @Test func nativeAndLegacyWritersContendBeforeLegacyCallback() throws {
+  @Test(.functionalFileSystem) func nativeAndLegacyWritersContendBeforeLegacyCallback() throws {
     let f = try TransactionFixture()
     let config = f.root.appendingPathComponent("home/.claude")
     let holder = try stateTestProcess(
       root: f.root,
       arguments: [
         "private-tree-lock", "tree.locked", "--scope", "user", "--shared-config", config.path,
-      ])
+      ], functionalSync: true)
     defer { terminateProcess(holder) }
     try ProcessWait.marker(f.root.appendingPathComponent("ready"), child: holder, root: f.root)
     try ProcessWait.stopped(holder, root: f.root)
@@ -289,7 +289,7 @@ extension CoordinationAdmissionTests {
       arguments: [
         "private-legacy-install", "shared.0.lock.contended", "--scope", "user", "--shared-config",
         config.path,
-      ])
+      ], functionalSync: true)
     defer { terminateProcess(waiter) }
     try ProcessWait.marker(f.root.appendingPathComponent("ready"), child: waiter, root: f.root)
     try ProcessWait.stopped(waiter, root: f.root)
@@ -307,7 +307,7 @@ extension CoordinationAdmissionTests {
         atPath: config.appendingPathComponent("skills/private-fixture/SKILL.md").path))
   }
 
-  @Test(arguments: ["entry.0.applied", "journal.finalized"])
+  @Test(.functionalFileSystem, arguments: ["entry.0.applied", "journal.finalized"])
   func legacyJournalReconstructsOnlyItsClosedCoordinator(_ point: String) throws {
     let f = try TransactionFixture()
     let config = f.root.appendingPathComponent("home/.claude")
@@ -315,7 +315,7 @@ extension CoordinationAdmissionTests {
       root: f.root,
       arguments: [
         "private-legacy-install", point, "--scope", "user", "--shared-config", config.path,
-      ])
+      ], functionalSync: true)
     defer { terminateProcess(child) }
     try ProcessWait.marker(f.root.appendingPathComponent("ready"), child: child, root: f.root)
     terminateProcess(child)
@@ -379,7 +379,8 @@ extension CoordinationAdmissionTests {
 }
 
 extension CoordinationAdmissionTests {
-  @Test func finalizedLegacyCleanupPreservesLaterGenerationAfterLogicalAliasReplacement() throws {
+  @Test(.functionalFileSystem)
+  func finalizedLegacyCleanupPreservesLaterGenerationAfterLogicalAliasReplacement() throws {
     let f = try TransactionFixture()
     let config = f.root.appendingPathComponent("home/.claude")
     try FileManager.default.createDirectory(at: config, withIntermediateDirectories: true)
@@ -389,7 +390,7 @@ extension CoordinationAdmissionTests {
       root: f.root,
       arguments: [
         "private-legacy-install", "shared.0.reservation.removed", "--shared-config", config.path,
-      ])
+      ], functionalSync: true)
     defer { terminateProcess(child) }
     try ProcessWait.marker(f.root.appendingPathComponent("ready"), child: child, root: f.root)
     terminateProcess(child)

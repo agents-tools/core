@@ -42,16 +42,19 @@ struct WellKnownProvider: Sendable {
   var fetch: @Sendable (URL) throws -> Data
   private let sourceAccess: SourceAccessConfiguration
   private let sourcePolicy: EffectiveSourcePolicy
+  private let temporaryBase: URL
   private let requireOrigin: (@Sendable (SourceOrigin) throws -> Void)?
 
   init(
     sourcePolicy: EffectiveSourcePolicy = .init(),
     sourceAccess: SourceAccessConfiguration = .init(),
+    temporaryBase: URL = FileManager.default.temporaryDirectory,
     fetch: @escaping @Sendable (URL) throws -> Data = { url in try Data(contentsOf: url) }
   ) {
     self.fetch = fetch
     self.sourcePolicy = sourcePolicy
     self.sourceAccess = sourceAccess
+    self.temporaryBase = temporaryBase
     requireOrigin = nil
   }
 
@@ -70,6 +73,7 @@ struct WellKnownProvider: Sendable {
     fetch = { url in try Data(contentsOf: url) }
     sourcePolicy = guardedSourcePolicy
     self.sourceAccess = sourceAccess
+    temporaryBase = FileManager.default.temporaryDirectory
     self.requireOrigin = requireOrigin
   }
 
@@ -305,26 +309,21 @@ struct WellKnownProvider: Sendable {
   private func unpackArchive(_ data: Data, artifactURL: URL) throws -> (
     files: [String: Data], executableFlags: [String: Bool]
   ) {
-    let lowerPath = artifactURL.path.lowercased()
-    if lowerPath.hasSuffix(".zip") || data.starts(with: [0x50, 0x4b]) {
-      return try unpackZip(data)
+    let zip = artifactURL.path.lowercased().hasSuffix(".zip") || data.starts(with: [0x50, 0x4b])
+    return try FileSystem.withDisposableWorkspace(
+      prefix: "agents-artifact-", temporaryBase: temporaryBase
+    ) { tempRoot in
+      let archive = tempRoot.appendingPathComponent(zip ? "artifact.zip" : "artifact.tar.gz")
+      let extract = tempRoot.appendingPathComponent("extract")
+      try FileSystem.createDirectory(at: extract, durable: false)
+      try FileSystem.write(data, to: archive, durable: false)
+      return try zip ? unpackZip(archive, into: extract) : unpackTarGz(archive, into: extract)
     }
-    return try unpackTarGz(data)
   }
 
-  private func unpackTarGz(_ data: Data) throws -> (
+  private func unpackTarGz(_ archive: URL, into extract: URL) throws -> (
     files: [String: Data], executableFlags: [String: Bool]
   ) {
-    let tempRoot = FileManager.default.temporaryDirectory
-      .appendingPathComponent("agents-artifact-" + UUID().uuidString)
-    let archive = tempRoot.appendingPathComponent("artifact.tar.gz")
-    let extract = tempRoot.appendingPathComponent("extract")
-    try FileSystem.createDirectory(at: extract)
-    try FileSystem.write(data, to: archive)
-    defer {
-      try? FileManager.default.removeItem(at: tempRoot)
-    }
-
     let verboseListing = try ProcessRunner.run(
       "/usr/bin/env", arguments: ["tar", "-tvzf", archive.path]
     ).stdout
@@ -354,19 +353,9 @@ struct WellKnownProvider: Sendable {
     return try collectExtractedFiles(from: extract)
   }
 
-  private func unpackZip(_ data: Data) throws -> (
+  private func unpackZip(_ archive: URL, into extract: URL) throws -> (
     files: [String: Data], executableFlags: [String: Bool]
   ) {
-    let tempRoot = FileManager.default.temporaryDirectory
-      .appendingPathComponent("agents-artifact-" + UUID().uuidString)
-    let archive = tempRoot.appendingPathComponent("artifact.zip")
-    let extract = tempRoot.appendingPathComponent("extract")
-    try FileSystem.createDirectory(at: extract)
-    try FileSystem.write(data, to: archive)
-    defer {
-      try? FileManager.default.removeItem(at: tempRoot)
-    }
-
     let verboseListing = try ProcessRunner.run(
       "/usr/bin/env", arguments: ["zipinfo", "-l", archive.path]
     ).stdout

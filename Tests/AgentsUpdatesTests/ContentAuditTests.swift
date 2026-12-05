@@ -404,8 +404,7 @@ struct ContentAuditTests {
     let environment: RuntimeEnvironment
 
     init() throws {
-      let temporary = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
-      root = temporary.appendingPathComponent("content-audit-" + UUID().uuidString)
+      root = try FixtureDirectory.path(prefix: "content-audit-").resolvingSymlinksInPath()
       environment = RuntimeEnvironment(
         projectDirectory: root.appendingPathComponent("project"),
         homeDirectory: root.appendingPathComponent("home"), environment: [:])

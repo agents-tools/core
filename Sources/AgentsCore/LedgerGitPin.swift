@@ -187,7 +187,7 @@ package struct LedgerGitPin {
         owned[name] = origin
       }
     }
-    try FileSystem.createDirectory(at: output)
+    try FileSystem.createDirectory(at: output, durable: false)
     let directory = try DirectoryHandle(at: output)
     for (name, entry) in selected.sorted(by: { $0.key.lexicographicallyPrecedes($1.key) }) {
       try Task.checkCancellation()
@@ -208,7 +208,7 @@ package struct LedgerGitPin {
           bytes.count == entry.byteCount
         else { throw invalid(entry.path, "locked bytes changed during preparation") }
         try parent.write(
-          basename, data: bytes, mode: entry.executable ? 0o755 : 0o644, syncParent: false)
+          basename, data: bytes, mode: entry.executable ? 0o755 : 0o644, durable: false)
       }
     }
     for resource in resources.values {

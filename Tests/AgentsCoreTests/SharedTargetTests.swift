@@ -180,16 +180,19 @@ struct SharedTargetTests {
     }
   }
 
-  @Test(arguments: [
-    "shared.0.reservation.halfWritten", "shared.0.reservation.published", "shared.ready",
-    "publish.0.exchanged", "journal.committed", "journal.finalized",
-  ])
+  @Test(
+    .functionalFileSystem,
+    arguments: [
+      "shared.0.reservation.halfWritten", "shared.0.reservation.published", "shared.ready",
+      "publish.0.exchanged", "journal.committed", "journal.finalized",
+    ])
   func sharedCrashWindowsRecoverOneGeneration(_ point: String) throws {
     let fixture = try SharedFixture()
     try fixture.install()
     let old = try Data(contentsOf: fixture.target)
     let oldReceipt = try Data(contentsOf: fixture.receiptURL())
-    let child = try stateTestProcess(root: fixture.root, arguments: ["shared-edit", point])
+    let child = try stateTestProcess(
+      root: fixture.root, arguments: ["shared-edit", point], functionalSync: true)
     defer { terminateProcess(child) }
     try ProcessWait.marker(
       fixture.root.appendingPathComponent("ready"), child: child, root: fixture.root)
@@ -241,12 +244,13 @@ struct SharedTargetTests {
     }
   }
 
-  @Test(arguments: [false, true])
+  @Test(.functionalFileSystem, arguments: [false, true])
   func finalizedCleanupAndDiagnosisNeverReconstructOldData(_ rolledBack: Bool) throws {
     let fixture = try SharedFixture()
     try fixture.install()
     let command = rolledBack ? "entry.0.applied" : "shared.0.reservation.removed"
-    let child = try stateTestProcess(root: fixture.root, arguments: ["shared-edit", command])
+    let child = try stateTestProcess(
+      root: fixture.root, arguments: ["shared-edit", command], functionalSync: true)
     defer { terminateProcess(child) }
     try ProcessWait.marker(
       fixture.root.appendingPathComponent("ready"), child: child, root: fixture.root)
@@ -254,7 +258,8 @@ struct SharedTargetTests {
     if rolledBack {
       try FileManager.default.removeItem(at: fixture.root.appendingPathComponent("ready"))
       let recovery = try stateTestProcess(
-        root: fixture.root, arguments: ["shared-recover", "shared.0.reservation.removed"])
+        root: fixture.root, arguments: ["shared-recover", "shared.0.reservation.removed"],
+        functionalSync: true)
       defer { terminateProcess(recovery) }
       try ProcessWait.marker(
         fixture.root.appendingPathComponent("ready"), child: recovery, root: fixture.root)
@@ -292,10 +297,11 @@ struct SharedTargetTests {
     #expect(
       !FileManager.default.fileExists(atPath: fixture.root.appendingPathComponent("old-data").path))
   }
-  @Test func aliasedCallersWaitOnTheSamePhysicalLockBeforeScopeEntry() throws {
+  @Test(.functionalFileSystem) func aliasedCallersWaitOnTheSamePhysicalLockBeforeScopeEntry() throws
+  {
     let fixture = try SharedFixture()
     let holder = try stateTestProcess(
-      root: fixture.root, arguments: ["shared-lock", "shared.locked"])
+      root: fixture.root, arguments: ["shared-lock", "shared.locked"], functionalSync: true)
     defer { terminateProcess(holder) }
     try ProcessWait.marker(
       fixture.root.appendingPathComponent("ready"), child: holder, root: fixture.root)
@@ -305,7 +311,7 @@ struct SharedTargetTests {
       arguments: [
         "shared-lock", "shared.0.lock.contended", "--shared-config",
         fixture.root.appendingPathComponent("config-alias").path,
-      ])
+      ], functionalSync: true)
     defer { terminateProcess(waiter) }
     try ProcessWait.marker(other.appendingPathComponent("ready"), child: waiter, root: other)
     #expect(!FileManager.default.fileExists(atPath: fixture.b.directory.path))
@@ -319,7 +325,7 @@ struct SharedTargetTests {
     }
   }
 
-  @Test(arguments: [false, true])
+  @Test(.functionalFileSystem, arguments: [false, true])
   func aliasedWritersSerializeAcrossReplacementAndBothMakeProgress(_ reverse: Bool) throws {
     let fixture = try SharedFixture()
     try fixture.install()
@@ -334,7 +340,8 @@ struct SharedTargetTests {
       reverse ? fixture.config : fixture.root.appendingPathComponent("config-alias")
     let holder = try stateTestProcess(
       root: firstRoot,
-      arguments: ["shared-edit", "publish.0.exchanged", "--shared-config", firstConfig.path])
+      arguments: ["shared-edit", "publish.0.exchanged", "--shared-config", firstConfig.path],
+      functionalSync: true)
     defer { terminateProcess(holder) }
     try ProcessWait.marker(
       firstRoot.appendingPathComponent("ready"), child: holder, root: firstRoot)
@@ -343,7 +350,8 @@ struct SharedTargetTests {
     #expect(published == Data("secret sibling; edited region".utf8))
     let waiter = try stateTestProcess(
       root: secondRoot,
-      arguments: ["shared-edit", "shared.0.lock.contended", "--shared-config", secondConfig.path])
+      arguments: ["shared-edit", "shared.0.lock.contended", "--shared-config", secondConfig.path],
+      functionalSync: true)
     defer { terminateProcess(waiter) }
     try ProcessWait.marker(
       secondRoot.appendingPathComponent("ready"), child: waiter, root: secondRoot)
@@ -369,7 +377,7 @@ struct SharedTargetTests {
     }
   }
 
-  @Test(arguments: [false, true])
+  @Test(.functionalFileSystem, arguments: [false, true])
   func pendingFootprintReadmitsBeforeCallbackOrProvider(_ multipleResources: Bool) throws {
     let fixture = try SharedFixture()
     try fixture.install()
@@ -380,14 +388,16 @@ struct SharedTargetTests {
     let journal = fixture.a.directory.appendingPathComponent("transaction.json")
     let extra = multipleResources ? ["--native-routes", "claude.mcp.local,codex.mcp.user"] : []
     let holder = try stateTestProcess(
-      root: fixture.root, arguments: ["shared-readmission-writer", "shared.beforeJournal"] + extra)
+      root: fixture.root, arguments: ["shared-readmission-writer", "shared.beforeJournal"] + extra,
+      functionalSync: true)
     defer { terminateProcess(holder) }
     try ProcessWait.marker(marker, child: holder, root: fixture.root)
     try ProcessWait.stopped(holder, root: fixture.root)
     #expect(!FileManager.default.fileExists(atPath: journal.path))
     try FileManager.default.removeItem(at: marker)
     let waiter = try stateTestProcess(
-      root: fixture.root, arguments: ["shared-admission-wait", "scope-contention"] + extra)
+      root: fixture.root, arguments: ["shared-admission-wait", "scope-contention"] + extra,
+      functionalSync: true)
     defer { terminateProcess(waiter) }
     try ProcessWait.marker(marker, child: waiter, root: fixture.root)
     try ProcessWait.stopped(waiter, root: fixture.root)
@@ -406,7 +416,8 @@ struct SharedTargetTests {
     let other = fixture.b.environment.projectDirectory
     let lock = try fixture.receiptURL().deletingLastPathComponent().appendingPathComponent("lock")
     let blocker = try stateTestProcess(
-      root: other, arguments: ["shared-hold-lock", "shared.rawLocked", "--lock-path", lock.path])
+      root: other, arguments: ["shared-hold-lock", "shared.rawLocked", "--lock-path", lock.path],
+      functionalSync: true)
     defer { terminateProcess(blocker) }
     try ProcessWait.marker(other.appendingPathComponent("ready"), child: blocker, root: other)
     try ProcessWait.stopped(blocker, root: other)
@@ -463,14 +474,16 @@ struct SharedTargetTests {
     #expect(callbacks == 1 && provider.calls == 1)
   }
 
-  @Test(arguments: ["shared-skill-recover", "shared-watch-recover", "shared-instruction-recover"])
+  @Test(
+    .functionalFileSystem,
+    arguments: ["shared-skill-recover", "shared-watch-recover", "shared-instruction-recover"])
   func ordinaryMutationEntrypointsRecoverPendingSharedFootprints(_ command: String) throws {
     let fixture = try SharedFixture()
     try fixture.install()
     let old = try Data(contentsOf: fixture.target)
     let oldReceipt = try Data(contentsOf: fixture.receiptURL())
     let child = try stateTestProcess(
-      root: fixture.root, arguments: ["shared-edit", "entry.0.applied"])
+      root: fixture.root, arguments: ["shared-edit", "entry.0.applied"], functionalSync: true)
     defer { terminateProcess(child) }
     try ProcessWait.marker(
       fixture.root.appendingPathComponent("ready"), child: child, root: fixture.root)
@@ -478,7 +491,8 @@ struct SharedTargetTests {
     let before = try FileSnapshot.read(at: fixture.config)
     #expect(throws: CoreError.self) { try fixture.a.loadResolved() }
     #expect(try FileSnapshot.read(at: fixture.config) == before)
-    let recovery = try stateTestProcess(root: fixture.root, arguments: [command, "never"])
+    let recovery = try stateTestProcess(
+      root: fixture.root, arguments: [command, "never"], functionalSync: true)
     defer { terminateProcess(recovery) }
     try ProcessWait.exit(recovery, root: fixture.root)
     #expect(recovery.terminationStatus == 0)
@@ -486,7 +500,7 @@ struct SharedTargetTests {
     #expect(try Data(contentsOf: fixture.receiptURL()) == oldReceipt)
   }
 
-  @Test(arguments: [false, true])
+  @Test(.functionalFileSystem, arguments: [false, true])
   func wholeFileDeletionAndReceiptDeletionRecoverTogether(_ committed: Bool) throws {
     let fixture = try SharedFixture()
     try fixture.install()
@@ -495,7 +509,8 @@ struct SharedTargetTests {
     let oldReceipt = try Data(contentsOf: receiptURL)
     let child = try stateTestProcess(
       root: fixture.root,
-      arguments: ["shared-delete", committed ? "journal.committed" : "entry.0.applied"])
+      arguments: ["shared-delete", committed ? "journal.committed" : "entry.0.applied"],
+      functionalSync: true)
     defer { terminateProcess(child) }
     try ProcessWait.marker(
       fixture.root.appendingPathComponent("ready"), child: child, root: fixture.root)
@@ -510,11 +525,12 @@ struct SharedTargetTests {
     }
   }
 
-  @Test func finalizedOwnerCannotDeleteAnotherJournalsReservation() throws {
+  @Test(.functionalFileSystem) func finalizedOwnerCannotDeleteAnotherJournalsReservation() throws {
     let fixture = try SharedFixture()
     try fixture.install()
     let child = try stateTestProcess(
-      root: fixture.root, arguments: ["shared-edit", "shared.0.reservation.removed"])
+      root: fixture.root, arguments: ["shared-edit", "shared.0.reservation.removed"],
+      functionalSync: true)
     defer { terminateProcess(child) }
     try ProcessWait.marker(
       fixture.root.appendingPathComponent("ready"), child: child, root: fixture.root)
@@ -522,7 +538,8 @@ struct SharedTargetTests {
     let other = fixture.b.environment.projectDirectory
     let b = try stateTestProcess(
       root: other,
-      arguments: ["shared-edit", "shared.ready", "--shared-config", fixture.config.path])
+      arguments: ["shared-edit", "shared.ready", "--shared-config", fixture.config.path],
+      functionalSync: true)
     defer { terminateProcess(b) }
     try ProcessWait.marker(other.appendingPathComponent("ready"), child: b, root: other)
     terminateProcess(b)
@@ -575,10 +592,12 @@ struct SharedTargetTests {
     #expect(try Data(contentsOf: fixture.receiptURL()) == receipt)
   }
 
-  @Test(arguments: [
-    "collision", "symlink", "unknown-slot", "malformed-reservation", "missing-ready-reservation",
-    "unsafe-partial",
-  ])
+  @Test(
+    .functionalFileSystem,
+    arguments: [
+      "collision", "symlink", "unknown-slot", "malformed-reservation", "missing-ready-reservation",
+      "unsafe-partial",
+    ])
   func unsafeCoordinationMetadataIsRetainedAndRefused(_ shape: String) throws {
     let fixture = try SharedFixture()
     if shape == "collision" || shape == "symlink" {
@@ -598,7 +617,7 @@ struct SharedTargetTests {
           arguments: [
             "shared-edit",
             shape == "unsafe-partial" ? "shared.0.reservation.halfWritten" : "shared.ready",
-          ])
+          ], functionalSync: true)
         defer { terminateProcess(child) }
         try ProcessWait.marker(
           fixture.root.appendingPathComponent("ready"), child: child, root: fixture.root)
@@ -625,11 +644,14 @@ struct SharedTargetTests {
     #expect(try FileSnapshot.read(at: fixture.config) == before)
   }
 
-  @Test func intentBeforeReservationCannotUndoALaterWritersGeneration() throws {
+  @Test(.functionalFileSystem) func intentBeforeReservationCannotUndoALaterWritersGeneration()
+    throws
+  {
     let fixture = try SharedFixture()
     try fixture.install()
     let child = try stateTestProcess(
-      root: fixture.root, arguments: ["shared-edit", "journal.preparing.created.renamed"])
+      root: fixture.root, arguments: ["shared-edit", "journal.preparing.created.renamed"],
+      functionalSync: true)
     defer { terminateProcess(child) }
     try ProcessWait.marker(
       fixture.root.appendingPathComponent("ready"), child: child, root: fixture.root)
@@ -657,23 +679,27 @@ struct SharedTargetTests {
     #expect(try Data(contentsOf: fixture.receiptURL()) == receipt)
   }
 
-  @Test(arguments: [
-    "journal.rolledBack.finalized.written", "journal.rolledBack.finalized.renamed",
-    "journal.finalized",
-  ])
+  @Test(
+    .functionalFileSystem,
+    arguments: [
+      "journal.rolledBack.finalized.written", "journal.rolledBack.finalized.renamed",
+      "journal.finalized",
+    ])
   func interruptedRecoveryOfALoneReservationIntentIsRepeatable(_ point: String) throws {
     let fixture = try SharedFixture()
     try fixture.install()
     let before = try Data(contentsOf: fixture.target)
     let receipt = try Data(contentsOf: fixture.receiptURL())
     let child = try stateTestProcess(
-      root: fixture.root, arguments: ["shared-edit", "journal.preparing.created.written"])
+      root: fixture.root, arguments: ["shared-edit", "journal.preparing.created.written"],
+      functionalSync: true)
     defer { terminateProcess(child) }
     try ProcessWait.marker(
       fixture.root.appendingPathComponent("ready"), child: child, root: fixture.root)
     terminateProcess(child)
     try FileManager.default.removeItem(at: fixture.root.appendingPathComponent("ready"))
-    let recovery = try stateTestProcess(root: fixture.root, arguments: ["shared-recover", point])
+    let recovery = try stateTestProcess(
+      root: fixture.root, arguments: ["shared-recover", point], functionalSync: true)
     defer { terminateProcess(recovery) }
     try ProcessWait.marker(
       fixture.root.appendingPathComponent("ready"), child: recovery, root: fixture.root)
@@ -709,12 +735,14 @@ struct SharedTargetTests {
     #expect(try FileManager.default.contentsOfDirectory(atPath: other.path).isEmpty)
   }
 
-  @Test(arguments: ["footprint", "reservationsReady", "finalized", "metadata-target"])
+  @Test(
+    .functionalFileSystem,
+    arguments: ["footprint", "reservationsReady", "finalized", "metadata-target"])
   func missingCoordinationEvidenceAndForgedMetadataTargetsCannotReplay(_ field: String) throws {
     let fixture = try SharedFixture()
     try fixture.install()
     let child = try stateTestProcess(
-      root: fixture.root, arguments: ["shared-edit", "shared.ready"])
+      root: fixture.root, arguments: ["shared-edit", "shared.ready"], functionalSync: true)
     defer { terminateProcess(child) }
     try ProcessWait.marker(
       fixture.root.appendingPathComponent("ready"), child: child, root: fixture.root)
@@ -747,11 +775,13 @@ struct SharedTargetTests {
     #expect(try FileSnapshot.read(at: fixture.receiptURL().deletingLastPathComponent()) == metadata)
   }
 
-  @Test func aForeignReservationReportsItsOwnerWithoutOpeningTheOwnerScope() throws {
+  @Test(.functionalFileSystem) func aForeignReservationReportsItsOwnerWithoutOpeningTheOwnerScope()
+    throws
+  {
     let fixture = try SharedFixture()
     try fixture.install()
     let child = try stateTestProcess(
-      root: fixture.root, arguments: ["shared-edit", "shared.ready"])
+      root: fixture.root, arguments: ["shared-edit", "shared.ready"], functionalSync: true)
     defer { terminateProcess(child) }
     try ProcessWait.marker(
       fixture.root.appendingPathComponent("ready"), child: child, root: fixture.root)
@@ -767,11 +797,11 @@ struct SharedTargetTests {
     #expect(try fixture.journal(fixture.a).id == journal.id)
   }
 
-  @Test func orphanedForeignReservationRemainsPending() throws {
+  @Test(.functionalFileSystem) func orphanedForeignReservationRemainsPending() throws {
     let fixture = try SharedFixture()
     try fixture.install()
     let child = try stateTestProcess(
-      root: fixture.root, arguments: ["shared-edit", "shared.ready"])
+      root: fixture.root, arguments: ["shared-edit", "shared.ready"], functionalSync: true)
     defer { terminateProcess(child) }
     try ProcessWait.marker(
       fixture.root.appendingPathComponent("ready"), child: child, root: fixture.root)
@@ -867,11 +897,13 @@ struct SharedTargetTests {
         atPath: fixture.a.directory.appendingPathComponent("transaction.json").path))
   }
 
-  @Test func recoveryCannotCreateANewCoordinationDomainFromAChangedRuntime() throws {
+  @Test(.functionalFileSystem) func recoveryCannotCreateANewCoordinationDomainFromAChangedRuntime()
+    throws
+  {
     let fixture = try SharedFixture()
     try fixture.install()
     let child = try stateTestProcess(
-      root: fixture.root, arguments: ["shared-edit", "shared.ready"])
+      root: fixture.root, arguments: ["shared-edit", "shared.ready"], functionalSync: true)
     defer { terminateProcess(child) }
     try ProcessWait.marker(
       fixture.root.appendingPathComponent("ready"), child: child, root: fixture.root)
@@ -894,11 +926,12 @@ struct SharedTargetTests {
     #expect(try FileSnapshot.read(at: fixture.target) == target)
   }
 
-  @Test func finalizedCleanupRequiresAConsistentTerminalOutcome() throws {
+  @Test(.functionalFileSystem) func finalizedCleanupRequiresAConsistentTerminalOutcome() throws {
     let fixture = try SharedFixture()
     try fixture.install()
     let child = try stateTestProcess(
-      root: fixture.root, arguments: ["shared-edit", "shared.0.reservation.removed"])
+      root: fixture.root, arguments: ["shared-edit", "shared.0.reservation.removed"],
+      functionalSync: true)
     defer { terminateProcess(child) }
     try ProcessWait.marker(
       fixture.root.appendingPathComponent("ready"), child: child, root: fixture.root)

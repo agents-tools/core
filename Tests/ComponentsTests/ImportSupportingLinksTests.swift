@@ -227,8 +227,7 @@ private final class SupportingSkillFixture {
   let root: URL
   let input: SourceImportInput
   init(_ profile: SourceImportProfile) throws {
-    root = FileManager.default.temporaryDirectory.appendingPathComponent(
-      "import-support-" + UUID().uuidString)
+    root = try FixtureDirectory.path(prefix: "import-support-")
     let document: String
     switch profile {
     case .claudePluginV1: document = "bundle/.claude-plugin/plugin.json"

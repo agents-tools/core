@@ -2,12 +2,13 @@ import AgentsCore
 import AgentsUpdates
 import CPlatform
 import Foundation
+import StateTestSupport
 import Testing
 
 @Suite(.functionalFileSystem)
 struct AgentClientInspectionTests {
   private func fixture() throws -> URL {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let root = try FixtureDirectory.path()
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     return root
   }

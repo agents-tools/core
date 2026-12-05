@@ -345,10 +345,12 @@ private func treeJournal(_ store: StateStore) throws -> TransactionJournal {
 }
 
 extension PrivateTreeTests {
-  @Test(arguments: [
-    "stage.0.constructed", "entry.0.ready", "entry.0.applied", "entry.1.applied",
-    "journal.committed", "disposal.0.unlinked.entry.0.exchanged/old", "journal.finalized",
-  ])
+  @Test(
+    .functionalFileSystem,
+    arguments: [
+      "stage.0.constructed", "entry.0.ready", "entry.0.applied", "entry.1.applied",
+      "journal.committed", "disposal.0.unlinked.entry.0.exchanged/old", "journal.finalized",
+    ])
   func restartRecoveryKeepsCompleteTreeAndSealedDisposalSubset(_ point: String) throws {
     let fixture = try TransactionFixture()
     let route = try NativeTargetRoute.named(
@@ -371,7 +373,8 @@ extension PrivateTreeTests {
       generation = try store.materializationReceipt(for: target)?.generation
     }
     let child = try stateTestProcess(
-      root: fixture.root, arguments: ["private-tree-install", point, "--scope", "user"])
+      root: fixture.root, arguments: ["private-tree-install", point, "--scope", "user"],
+      functionalSync: true)
     defer { terminateProcess(child) }
     try ProcessWait.marker(
       fixture.root.appendingPathComponent("ready"), child: child, root: fixture.root)
@@ -402,7 +405,7 @@ extension PrivateTreeTests {
     }
   }
 
-  @Test func differentHomesShareTreeLockBeforeCallbackAndProvider() throws {
+  @Test(.functionalFileSystem) func differentHomesShareTreeLockBeforeCallbackAndProvider() throws {
     let fixture = try TransactionFixture()
     let config = fixture.root.appendingPathComponent("tree-shared-root")
     let other = fixture.root.appendingPathComponent("other-project")
@@ -411,7 +414,7 @@ extension PrivateTreeTests {
       root: fixture.root,
       arguments: [
         "private-tree-lock", "tree.locked", "--scope", "user", "--shared-config", config.path,
-      ])
+      ], functionalSync: true)
     defer { terminateProcess(holder) }
     try ProcessWait.marker(
       fixture.root.appendingPathComponent("ready"), child: holder, root: fixture.root)
@@ -420,7 +423,7 @@ extension PrivateTreeTests {
       arguments: [
         "private-tree-install", "shared.0.lock.contended", "--scope", "user", "--shared-config",
         config.path,
-      ])
+      ], functionalSync: true)
     defer { terminateProcess(waiter) }
     try ProcessWait.marker(other.appendingPathComponent("ready"), child: waiter, root: other)
     #expect(
@@ -440,12 +443,14 @@ extension PrivateTreeTests {
         == Data("tree-private-after".utf8))
   }
 
-  @Test(arguments: ["stagedTreeAccess", "duplicateMember", "coordination", "version"])
+  @Test(
+    .functionalFileSystem,
+    arguments: ["stagedTreeAccess", "duplicateMember", "coordination", "version"])
   func malformedTreeJournalIsReadOnlyRejected(_ field: String) throws {
     let fixture = try TransactionFixture()
     let child = try stateTestProcess(
       root: fixture.root,
-      arguments: ["private-tree-install", "entry.0.ready", "--scope", "user"])
+      arguments: ["private-tree-install", "entry.0.ready", "--scope", "user"], functionalSync: true)
     defer { terminateProcess(child) }
     try ProcessWait.marker(
       fixture.root.appendingPathComponent("ready"), child: child, root: fixture.root)

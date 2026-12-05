@@ -3,42 +3,83 @@ import Foundation
 /// Captures existing ancestry and the final entry without following that entry's link.
 /// Missing ancestors may be created, but existing ancestors cannot be exchanged.
 package struct PathIdentity: Sendable {
+  fileprivate struct Parent: Sendable {
+    let logical: URL
+    let physical: URL
+    private let ancestors: [(String, FileObjectIdentity)]
+
+    init(_ url: URL) throws {
+      logical = url
+      physical = url.resolvingSymlinksInPath().standardizedFileURL
+      var ancestors: [(String, FileObjectIdentity)] = []
+      var components = physical.path.utf8[...]
+      while components.count > 1 {
+        let path = String(decoding: components, as: UTF8.self)
+        if let value = try PathIdentity.read(path) { ancestors.append((path, value)) }
+        guard let slash = components.lastIndex(of: 47) else { break }
+        components = components[..<slash]
+      }
+      self.ancestors = ancestors
+    }
+
+    func validate(for target: URL) throws {
+      guard
+        logical.resolvingSymlinksInPath().standardizedFileURL.path.utf8.elementsEqual(
+          physical.path.utf8)
+      else {
+        throw CoreError.invalidState("path changed during preparation: \(target.path)")
+      }
+      for (path, value) in ancestors where try PathIdentity.read(path) != value {
+        throw CoreError.invalidState("path ancestry changed during preparation: \(target.path)")
+      }
+    }
+
+    func openIfPresent() throws -> DirectoryHandle? {
+      do {
+        return try DirectoryHandle(at: physical, reportMissing: true)
+      } catch CoreError.notFound {
+        return nil
+      }
+    }
+  }
+
   private let url: URL
-  private let physical: URL
+  private let parent: Parent
   private let entry: FileObjectIdentity?
-  private let ancestors: [(URL, FileObjectIdentity)]
+  fileprivate var exists: Bool { entry != nil }
 
   package init(_ url: URL) throws {
+    try self.init(url, parent: Parent(url.deletingLastPathComponent()))
+  }
+
+  fileprivate init(_ url: URL, parent: Parent) throws {
     self.url = url
-    physical =
-      url.deletingLastPathComponent().resolvingSymlinksInPath()
-      .appendingPathComponent(url.lastPathComponent).standardizedFileURL
-    entry = try Self.read(physical)
-    var ancestors: [(URL, FileObjectIdentity)] = []
-    var parent = physical.deletingLastPathComponent()
-    while parent.path != "/" {
-      if let value = try Self.read(parent) { ancestors.append((parent, value)) }
-      parent.deleteLastPathComponent()
-    }
-    self.ancestors = ancestors
+    self.parent = parent
+    entry = try Self.read(parent.physical.appendingPathComponent(url.lastPathComponent).path)
   }
 
   package func validate() throws {
-    let current = url.deletingLastPathComponent().resolvingSymlinksInPath()
-      .appendingPathComponent(url.lastPathComponent).standardizedFileURL
-    guard current == physical, try Self.read(physical) == entry else {
+    try parent.validate(for: url)
+    try validateEntry()
+  }
+
+  fileprivate func validateEntry(in handle: DirectoryHandle? = nil) throws {
+    let current =
+      if let handle {
+        try handle.info(url.lastPathComponent).map(FileObjectIdentity.init)
+      } else {
+        try Self.read(parent.physical.appendingPathComponent(url.lastPathComponent).path)
+      }
+    guard current == entry else {
       throw CoreError.invalidState("path changed during preparation: \(url.path)")
-    }
-    for (path, value) in ancestors where try Self.read(path) != value {
-      throw CoreError.invalidState("path ancestry changed during preparation: \(url.path)")
     }
   }
 
-  private static func read(_ url: URL) throws -> FileObjectIdentity? {
+  private static func read(_ path: String) throws -> FileObjectIdentity? {
     var value = stat()
-    guard lstat(url.path, &value) == 0 else {
+    guard lstat(path, &value) == 0 else {
       if errno == ENOENT { return nil }
-      throw CoreError.unsafePath("cannot inspect path: \(url.path)")
+      throw CoreError.unsafePath("cannot inspect path: \(path)")
     }
     return FileObjectIdentity(value)
   }
@@ -52,14 +93,21 @@ package protocol PreparedEvidence {
 
 /// State bytes and presence belong to the same generation as the rendered targets.
 package struct StatePrecondition: PreparedEvidence {
+  private let parent: PathIdentity.Parent
   private let files: [(url: URL, evidence: TargetPrecondition, bytes: Data?)]
 
   package init(store: StateStore) throws {
-    files = try [store.declarationURL, store.resolvedURL, store.watchURL].map {
-      let input = try TargetPrecondition.readingFile($0)
-      return ($0, input.evidence, input.bytes)
+    let parent = try PathIdentity.Parent(store.directory)
+    self.parent = parent
+    let inputs = try [store.declarationURL, store.resolvedURL, store.watchURL].map {
+      ($0, try PathIdentity($0, parent: parent))
     }
-    try validate()
+    let directory = try inputs.contains(where: { $0.1.exists }) ? parent.openIfPresent() : nil
+    files = try inputs.map { url, identity in
+      let input = try TargetPrecondition.readingFile(url, identity: identity, parent: directory)
+      return (url, input.evidence, input.bytes)
+    }
+    try validate(files, parent: directory, first: store.declarationURL)
   }
 
   package func evidence(for url: URL) throws -> TargetPrecondition {
@@ -78,10 +126,26 @@ package struct StatePrecondition: PreparedEvidence {
   }
 
   package func validate(excludingTargets targets: Set<String> = []) throws {
-    for (url, evidence, _) in files where !targets.contains(url.standardizedFileURL.path) {
-      try evidence.validate()
-    }
+    let selected = files.filter { !targets.contains($0.url.standardizedFileURL.path) }
+    guard let first = selected.first else { return }
+    let directory =
+      try selected.contains(where: { $0.evidence.exists }) ? parent.openIfPresent() : nil
+    try validate(selected, parent: directory, first: first.url)
   }
+
+  private func validate(
+    _ selected: [(url: URL, evidence: TargetPrecondition, bytes: Data?)],
+    parent directory: DirectoryHandle?,
+    first: URL
+  ) throws {
+    try parent.validate(for: first)
+    for (_, evidence, _) in selected {
+      try evidence.validateEntryIdentity(in: directory)
+      try evidence.validateSnapshot(parent: directory)
+    }
+    try parent.validate(for: first)
+  }
+
 }
 
 /// The generation captured by a plan is also the journal's expected preimage.
@@ -156,11 +220,25 @@ package struct TargetPrecondition: Sendable {
     -> (bytes: Data?, evidence: Self)
   {
     let identity = try PathIdentity(url)
-    let capture = try FileSnapshot.captureFile(at: url, maximumFileBytes: maximumFileBytes)
+    let result = try readingFile(url, identity: identity, maximumFileBytes: maximumFileBytes)
+    try identity.validate()
+    return result
+  }
+
+  fileprivate static func readingFile(
+    _ url: URL, identity: PathIdentity, parent: DirectoryHandle? = nil,
+    maximumFileBytes: Int? = nil
+  ) throws -> (bytes: Data?, evidence: Self) {
+    let capture: FileSnapshot.Capture
+    if let parent {
+      capture = try FileSnapshot.captureFile(
+        url.lastPathComponent, from: parent, maximumFileBytes: maximumFileBytes)
+    } else {
+      capture = try FileSnapshot.captureFile(at: url, maximumFileBytes: maximumFileBytes)
+    }
     guard capture.snapshot?.isRegular != false else {
       throw CoreError.unsafePath("expected regular file: \(url.path)")
     }
-    try identity.validate()
     return (
       capture.bytes,
       Self(
@@ -183,16 +261,32 @@ package struct TargetPrecondition: Sendable {
 
   func validateIdentity() throws { try identity.validate() }
 
-  package func validate() throws {
-    try validateIdentity()
-    try access?.validate(at: physicalURL)
-    try validateSnapshot()
+  fileprivate func validateEntryIdentity(in parent: DirectoryHandle?) throws {
+    try identity.validateEntry(in: parent)
   }
 
-  func validateSnapshot() throws {
+  package func validate() throws {
+    try validateIdentity()
+    if let access {
+      let observed = try access.validateOpening(at: physicalURL)
+      try validateSnapshot(parent: observed)
+    } else {
+      try validateSnapshot()
+    }
+  }
+
+  func validateSnapshot(parent: DirectoryHandle? = nil) throws {
     let current: FileSnapshot?
     if let pinStore {
       current = try Self(materializedPin: url, store: pinStore).snapshot
+    } else if let parent {
+      if let maximumFileBytes {
+        current = try FileSnapshot.captureFile(
+          url.lastPathComponent, from: parent, maximumFileBytes: maximumFileBytes
+        ).snapshot
+      } else {
+        current = try FileSnapshot.read(url.lastPathComponent, from: parent)
+      }
     } else {
       current =
         try maximumFileBytes.map {
@@ -211,25 +305,32 @@ struct TargetAccessPrecondition: Equatable, Sendable {
   let linkOwner: UInt32?
   let linkGroup: UInt32?
 
-  static func capture(at url: URL) throws -> Self {
+  static func capture(at url: URL) throws -> Self { try captureOpening(at: url).evidence }
+
+  private static func captureOpening(at url: URL) throws -> (
+    evidence: Self, handle: DirectoryHandle?
+  ) {
     let parentURL = url.deletingLastPathComponent()
-    let ancestry = try DirectoryAccessEvidence.capture(at: parentURL)
-    let complete = ancestry.directories.count == parentURL.standardizedFileURL.pathComponents.count
-    var info = stat()
-    let link = lstat(url.path, &info) == 0 && info.st_mode & S_IFMT == S_IFLNK
-    let target =
-      try complete && !link
-      ? DirectoryHandle(at: parentURL).accessEvidence(url.lastPathComponent) : nil
-    return Self(
-      ancestry: ancestry, target: target, linkOwner: link ? info.st_uid : nil,
-      linkGroup: link ? info.st_gid : nil)
+    let opening = try DirectoryAccessEvidence.captureOpening(at: parentURL)
+    let info = try opening.handle?.info(url.lastPathComponent)
+    let link = info.flatMap { $0.st_mode & S_IFMT == S_IFLNK ? $0 : nil }
+    let target = try link == nil ? opening.handle?.accessEvidence(url.lastPathComponent) : nil
+    return (
+      Self(
+        ancestry: opening.ancestry, target: target, linkOwner: link?.st_uid, linkGroup: link?.st_gid
+      ),
+      opening.handle
+    )
   }
 
-  func validate(at url: URL) throws {
-    guard try Self.capture(at: url) == self else {
+  func validateOpening(at url: URL) throws -> DirectoryHandle? {
+    let observed = try Self.captureOpening(at: url)
+    guard observed.evidence == self else {
       throw CoreError.invalidState("target or ancestry access changed during preparation")
     }
+    return observed.handle
   }
+
 }
 
 /// An existing selected project, captured without creating lock or state ancestry.
@@ -243,9 +344,14 @@ public struct ExistingProjectRoot: Sendable {
     identity = try DirectoryHandle(at: directory.resolvingSymlinksInPath()).objectIdentity
   }
 
-  func validate() throws {
-    guard try DirectoryHandle(at: directory.resolvingSymlinksInPath()).objectIdentity == identity
-    else { throw CoreError.invalidState("selected project root changed") }
+  func validate() throws { _ = try openValidated() }
+
+  func openValidated() throws -> DirectoryHandle {
+    let opened = try DirectoryHandle(at: directory.resolvingSymlinksInPath())
+    guard try opened.objectIdentity == identity else {
+      throw CoreError.invalidState("selected project root changed")
+    }
+    return opened
   }
 
   package func validateForLifecycle() throws { try validate() }
@@ -265,16 +371,10 @@ public struct ExistingProjectRoot: Sendable {
     let parts = relative.split(separator: "/").map(String.init)
     var current = root
     for (index, name) in parts.enumerated() {
-      if create {
-        let depth = parts.count - index - 1
-        if try current.info(name) == nil {
-          try current.makeDirectory(name) { try checkpoint(.created(depth: depth)) }
-          try checkpoint(.synced(depth: depth))
-        } else {
-          try current.sync()
-        }
-      }
-      current = try current.child(name)
+      current =
+        try create
+        ? current.admitChild(name, depth: parts.count - index - 1, checkpoint: checkpoint)
+        : current.child(name)
       try validate()
     }
     return current
@@ -285,12 +385,7 @@ public struct ExistingProjectRoot: Sendable {
       directory.path.utf8.elementsEqual(
         store.environment.projectDirectory.standardizedFileURL.path.utf8)
     else { throw CoreError.invalidState("project observation belongs to another scope") }
-    try validate()
-    let opened = try DirectoryHandle(at: directory.resolvingSymlinksInPath())
-    guard try opened.objectIdentity == identity else {
-      throw CoreError.invalidState("selected project root changed during admission")
-    }
-    return opened
+    return try openValidated()
   }
 }
 

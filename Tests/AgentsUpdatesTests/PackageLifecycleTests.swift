@@ -549,6 +549,7 @@ struct PackageLifecycleTests {
         let probe = Process()
         probe.executableURL = location.appendingPathComponent("StateTestProcess")
         probe.arguments = [
+          "--functional-sync",
           fixture.project.path, "lifecycle-crash",
           TransactionCheckpoint.persisted(.applying, .entry(0, .publishing), .renamed).name,
           fixture.home.path, fixture.absentAdministratorDirectory.path,
@@ -842,8 +843,7 @@ final class LifecycleFixture: @unchecked Sendable {
 
   init() throws {
     let nonce = UUID().uuidString
-    root = FileManager.default.temporaryDirectory
-      .resolvingSymlinksInPath().appendingPathComponent("package-lifecycle-" + nonce)
+    root = try FixtureDirectory.path(prefix: "package-lifecycle-").resolvingSymlinksInPath()
     project = root.appendingPathComponent("project")
     secondProject = root.appendingPathComponent("project-two")
     home = root.appendingPathComponent("home")

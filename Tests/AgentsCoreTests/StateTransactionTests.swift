@@ -2,12 +2,39 @@ import AgentsManifest
 import CPlatform
 import Foundation
 import StateTestSupport
+import Synchronization
 import Testing
 
 @testable import AgentsCore
 
 @Suite("State transactions")
 struct StateTransactionTests {
+  @Test(.enabled(if: geteuid() != 0))
+  func anchoredJournalPersistenceRechecksScopeReadPermission() throws {
+    let root = try temporaryDirectory()
+    defer { removeTemporaryDirectory(root) }
+    let store = StateStore(scope: .project, environment: RuntimeEnvironment(projectDirectory: root))
+    let anchor = try store.captureExistingProjectRoot()
+    try store.withLock(existingRoot: anchor) {
+      let context = try #require(TransactionLockContext.current(store))
+      let directory = try #require(try context.durablyAdmittedScope())
+      let journal = try TransactionJournal(
+        id: UUID(), scope: directory.identity, roots: [:], entries: [], containers: [])
+      let session = TransactionSession(journal: journal, directory: directory, parents: []) { _ in
+        Issue.record("a journal write began without scope read permission")
+      }
+
+      try #require(chmod(directory.url.path, 0o300) == 0)
+      defer { #expect(chmod(directory.url.path, 0o700) == 0) }
+      try #require(platform_access(directory.descriptor, ".", W_OK | X_OK) == 0)
+      #expect(throws: FileSystem.permissionDenied(at: directory.url)) {
+        try session.persist(.created)
+      }
+      #expect(try directory.info(TransactionJournal.fileName) == nil)
+      #expect(try directory.info(TransactionJournal.incompleteFileName) == nil)
+    }
+  }
+
   @Test(.functionalFileSystem) func recoveringACacheJournalDoesNotCommitTheCombinedOutcome() throws
   {
     let fixture = try TransactionFixture()
@@ -109,7 +136,8 @@ struct StateTransactionTests {
 
   private func checkReaderAndNextWriterAfterInterruption(at step: String) throws {
     let fixture = try TransactionFixture()
-    let child = try stateTestProcess(root: fixture.root, arguments: ["crash", step])
+    let child = try stateTestProcess(
+      root: fixture.root, arguments: ["crash", step], functionalSync: true)
     defer { terminateProcess(child) }
     try ProcessWait.marker(
       fixture.root.appendingPathComponent("ready"), child: child, root: fixture.root)
@@ -136,7 +164,8 @@ struct StateTransactionTests {
   @Test(.functionalFileSystem) func serializesSeparateWriterProcesses() throws {
     let fixture = try TransactionFixture()
     let children = try (0..<4).map {
-      try stateTestProcess(root: fixture.root, arguments: ["writer", "writer-\($0)"])
+      try stateTestProcess(
+        root: fixture.root, arguments: ["writer", "writer-\($0)"], functionalSync: true)
     }
     for child in children {
       try ProcessWait.exit(child, root: fixture.root)
@@ -152,7 +181,7 @@ final class TransactionFixture {
   let store: StateStore
   init(copying seed: URL? = nil) throws {
     let files = FileManager.default
-    root = files.temporaryDirectory.appendingPathComponent("agents-tests-" + UUID().uuidString)
+    root = try FixtureDirectory.path(prefix: "agents-tests-")
     store = StateStore(
       scope: .project,
       environment: RuntimeEnvironment(
@@ -282,7 +311,8 @@ extension StateTransactionTests {
     scope: InstallScope = .project
   ) throws {
     let child = try stateTestProcess(
-      root: fixture.root, arguments: ["crash", step, "--scope", scope.rawValue])
+      root: fixture.root, arguments: ["crash", step, "--scope", scope.rawValue],
+      functionalSync: !DirectoryHandle.usesStrictSynchronization)
     defer { terminateProcess(child) }
     try waitFor("ready", root: fixture.root, child: child)
     terminateProcess(child)
@@ -361,10 +391,12 @@ extension StateTransactionTests {
   func interruptedRecoverySerializesCompetingReader(_ point: String) throws {
     let fixture = try TransactionFixture()
     try abandon(fixture)
-    let recovery = try stateTestProcess(root: fixture.root, arguments: ["recover", point])
+    let recovery = try stateTestProcess(
+      root: fixture.root, arguments: ["recover", point], functionalSync: true)
     defer { terminateProcess(recovery) }
     try waitFor("recovery-ready", root: fixture.root, child: recovery)
-    let reader = try stateTestProcess(root: fixture.root, arguments: ["read", ""])
+    let reader = try stateTestProcess(
+      root: fixture.root, arguments: ["read", ""], functionalSync: true)
     defer { terminateProcess(reader) }
     try waitFor("reader-started", root: fixture.root, child: reader)
     Thread.sleep(forTimeInterval: 0.05)
@@ -570,7 +602,8 @@ extension StateTransactionTests {
     try fixture.check(committed: false)
   }
 
-  @Test func scopeCreationSyncsParentBeforeAllowingTargets() throws {
+  @Test(arguments: [false, true])
+  func scopeCreationSyncsParentBeforeAllowingTargets(_ anchored: Bool) throws {
     try #require(DirectoryHandle.usesStrictSynchronization)
     let root = try temporaryDirectory()
     defer { removeTemporaryDirectory(root) }
@@ -583,19 +616,49 @@ extension StateTransactionTests {
     #expect(
       !FileManager.default.fileExists(atPath: root.appendingPathComponent("lock-acquired").path))
     terminateProcess(child)
-    // The interrupted creator's entry receives a parent barrier like every existing component.
+    // The interrupted creator's entry must receive a successful parent barrier before lock creation.
     let scope = root.appendingPathComponent(".agent")
-    let barriers = SynchronizationCount()
+    let parent = try DirectoryHandle(at: root.resolvingSymlinksInPath()).objectIdentity
+    let synchronizedBeforeLock = Mutex(false)
     var steps: [String] = []
+    let state = StateStore(
+      scope: .project, environment: RuntimeEnvironment(projectDirectory: root, homeDirectory: root))
+    let anchor = try state.captureExistingProjectRoot()
+    let lock = scope.appendingPathComponent(".agents.lock")
+    if anchored, geteuid() != 0 {
+      try #require(chmod(scope.path, 0o500) == 0)
+      defer { _ = chmod(scope.path, 0o700) }
+      #expect(throws: FileSystem.permissionDenied(at: scope.resolvingSymlinksInPath())) {
+        try state.withLock(existingRoot: anchor) { Issue.record("admitted inaccessible state") }
+      }
+      #expect(!FileManager.default.fileExists(atPath: lock.path))
+    }
     try DirectoryHandle.$synchronizationObserver.withValue(
-      DirectoryHandle.SynchronizationObserver(didSynchronize: { barriers.add() }),
+      DirectoryHandle.SynchronizationObserver(didSynchronizeDescriptor: { descriptor in
+        var attributes = stat()
+        if fstat(descriptor, &attributes) == 0, FileObjectIdentity(attributes) == parent,
+          !FileManager.default.fileExists(atPath: lock.path)
+        {
+          synchronizedBeforeLock.withLock { $0 = true }
+        }
+      }),
       operation: {
         try #require(DirectoryHandle.usesStrictSynchronization)
-        try FileLock.withLock(
-          at: scope.appendingPathComponent(".agents.lock"), checkpoint: { steps.append($0) },
-          {
-            #expect(barriers.value == scope.resolvingSymlinksInPath().pathComponents.count - 1)
-          })
+        if anchored {
+          try state.withLock(checkpoint: { steps.append($0) }, existingRoot: anchor) {
+            #expect(synchronizedBeforeLock.withLock { $0 })
+            let held = try TransactionLockContext.current(state)?.durablyAdmittedScope()
+            #expect(held != nil)
+          }
+          try state.withReadLock {
+            let held = try TransactionLockContext.current(state)?.durablyAdmittedScope()
+            #expect(held == nil)
+          }
+        } else {
+          try FileLock.withLock(at: lock, checkpoint: { steps.append($0) }) {
+            #expect(synchronizedBeforeLock.withLock { $0 })
+          }
+        }
       })
     #expect(steps.isEmpty)
     let new = root.appendingPathComponent("new/ancestry/.agents")
@@ -611,21 +674,6 @@ extension StateTransactionTests {
         }
         #expect(steps.count == 6)
       })
-  }
-}
-
-private final class SynchronizationCount: @unchecked Sendable {
-  private let lock = NSLock()
-  private var count = 0
-  var value: Int {
-    lock.lock()
-    defer { lock.unlock() }
-    return count
-  }
-  func add() {
-    lock.lock()
-    defer { lock.unlock() }
-    count += 1
   }
 }
 
@@ -1090,7 +1138,9 @@ extension StateTransactionTests {
     try original.write(to: config)
     let child = try stateTestProcess(
       root: fixture.root,
-      arguments: ["host-toggle-publication", TransactionCheckpoint.publication(0, .exchanged).name])
+      arguments: [
+        "host-toggle-publication", TransactionCheckpoint.publication(0, .exchanged).name,
+      ], functionalSync: true)
     defer { terminateProcess(child) }
     try ProcessWait.marker(
       fixture.root.appendingPathComponent("ready"), child: child, root: fixture.root)

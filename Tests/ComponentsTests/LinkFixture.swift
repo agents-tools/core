@@ -10,14 +10,18 @@ final class LinkFixture {
   let root: URL
   let project: URL
   let home: URL
+  let fakeGit: FakeGitSourceBackend?
   var environment: RuntimeEnvironment {
-    RuntimeEnvironment(projectDirectory: project, homeDirectory: home, environment: [:])
+    var environment = RuntimeEnvironment(
+      projectDirectory: project, homeDirectory: home, environment: [:])
+    environment.gitSourceOverride = fakeGit
+    return environment
   }
   var store: StateStore { StateStore(scope: .project, environment: environment) }
 
-  init() throws {
-    root = FileManager.default.temporaryDirectory.appendingPathComponent(
-      "component-tests-" + UUID().uuidString)
+  init(realGit: Bool = false) throws {
+    fakeGit = realGit ? nil : FakeGitSourceBackend()
+    root = try FixtureDirectory.path(prefix: "component-tests-")
     project = root.appendingPathComponent("project")
     home = root.appendingPathComponent("home")
     try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
@@ -64,16 +68,30 @@ final class LinkFixture {
   }
 
   func initialize(_ directory: URL) throws {
-    try FixtureGit.initialize(directory)
+    if fakeGit == nil { try FixtureGit.initialize(directory) }
   }
 
   @discardableResult
   func commit(_ directory: URL, tag: String? = nil) throws -> String {
+    if let fakeGit { return try fakeGit.commit(directory, tag: tag) }
     try initialize(directory)
     try git(directory, ["add", "."])
     try git(directory, ["-c", "commit.gpgsign=false", "commit", "-m", "fixture"])
     if let tag { try git(directory, ["tag", tag]) }
     return try git(directory, ["rev-parse", "HEAD"])
+  }
+
+  func head(_ directory: URL) throws -> String {
+    if let fakeGit { return try fakeGit.head(directory) }
+    return try git(directory, ["rev-parse", "HEAD"])
+  }
+
+  func tag(_ name: String, at directory: URL) throws {
+    if let fakeGit {
+      try fakeGit.tag(name, at: directory)
+    } else {
+      try git(directory, ["tag", name])
+    }
   }
 
   func skill(_ name: String, at directory: URL, restrictions: String = "") throws {

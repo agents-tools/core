@@ -9,7 +9,7 @@ import Testing
 struct AutomaticSelectionTests {
   @Test(arguments: ["skill", "instruction"], ["rename", "source", "removed-source", "content"])
   func revalidatesSelectionDuringConcurrentChanges(_ kind: String, _ change: String) throws {
-    let fixture = try SkillFixture()
+    let fixture = try SkillFixture(realGit: true)
     try fixture.skill("demo", body: "Original")
     let instructions = fixture.repo.appendingPathComponent("instructions")
     try FileManager.default.createDirectory(at: instructions, withIntermediateDirectories: true)
@@ -140,7 +140,7 @@ struct AutomaticSelectionTests {
     }
     let child = Process()
     child.executableURL = directory.appendingPathComponent("StateTestProcess")
-    child.arguments = [root.path, "automatic-add", kind]
+    child.arguments = ["--functional-sync", root.path, "automatic-add", kind]
     var environment = ProcessInfo.processInfo.environment
     environment["PATH"] = bin.path + ":" + (environment["PATH"] ?? "/usr/bin:/bin")
     child.environment = environment
@@ -150,7 +150,7 @@ struct AutomaticSelectionTests {
 
   private func wait(for process: Process, until ready: () -> Bool) throws {
     try ProcessWait.condition(
-      process, root: URL(fileURLWithPath: process.arguments![0]),
+      process, root: URL(fileURLWithPath: process.arguments![1]),
       description: "automatic selection handshake", ready: ready)
   }
 }

@@ -1,6 +1,7 @@
 import AgentsCore
 import AgentsInstructions
 import Foundation
+import StateTestSupport
 import Testing
 
 @Suite("Ledger instruction compatibility")
@@ -14,8 +15,7 @@ struct LedgerCompatibilityTests {
       ownership: .generated,
       expectedHash: digest, created: false)
     // Use the production source renderer to obtain the whole-file expected hash.
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(
-      "ledger-compatibility-" + UUID().uuidString)
+    let root = try FixtureDirectory.path(prefix: "ledger-compatibility-")
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
     let source = Data("---\ndescription: A section\n---\n# Section\nBody\n".utf8)

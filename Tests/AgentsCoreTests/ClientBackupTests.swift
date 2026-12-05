@@ -1,5 +1,6 @@
 import CPlatform
 import Foundation
+import StateTestSupport
 import Testing
 
 @testable import AgentsCore
@@ -785,8 +786,7 @@ private final class Fixture {
   let root: URL
 
   init() throws {
-    root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
-      .appendingPathComponent("client-backup-fixture-" + UUID().uuidString)
+    root = try FixtureDirectory.path(prefix: "client-backup-fixture-").resolvingSymlinksInPath()
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
   }
 

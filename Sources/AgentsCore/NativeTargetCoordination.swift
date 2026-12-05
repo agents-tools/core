@@ -575,21 +575,29 @@ struct NativeRootAuthority: Sendable {
       }
     }
   }
-  func physicalDirectory() throws -> URL {
-    var result = try PathSafety.resolvedDirectoryBoundary(loader)
-    let ancestry = try DirectoryAccessEvidence.capture(at: result)
-    var opened =
-      ancestry.directories.count == result.pathComponents.count
-      ? try DirectoryHandle(at: result) : nil
+  func physicalDirectory() throws -> URL { try openPhysicalDirectory().url }
+
+  func openPhysicalDirectory() throws -> (url: URL, handle: DirectoryHandle?) {
+    var url = try PathSafety.resolvedDirectoryBoundary(loader)
+    var handle = try DirectoryAccessEvidence.captureOpening(at: url).handle
     for part in descendants {
-      result.appendPathComponent(part)
-      if let parent = opened, try parent.info(part) != nil {
-        opened = try parent.child(part)
+      url.appendPathComponent(part, isDirectory: true)
+      if let parent = handle, try parent.info(part) != nil {
+        handle = try parent.child(part)
       } else {
-        opened = nil
+        handle = nil
       }
     }
-    return result
+    return (url, handle)
+  }
+
+  /// Shared coordination requires access evidence through the final descendant.
+  func captureOpening() throws -> (
+    url: URL, ancestry: DirectoryAccessEvidence, handle: DirectoryHandle?
+  ) {
+    let url = try plannedPhysicalDirectory
+    let opening = try DirectoryAccessEvidence.captureOpening(at: url)
+    return (url, opening.ancestry, opening.handle)
   }
 }
 
@@ -646,8 +654,8 @@ final class SharedResource {
   let parent: DirectoryHandle
   let metadata: DirectoryHandle?
   let ancestry: DirectoryAccessEvidence
-  let metadataAccess: FileAccessEvidence?
-  let metadataAncestry: DirectoryAccessEvidence?
+  private let baseAccess: FileAccessEvidence?
+  private let metadataAccess: FileAccessEvidence?
   let authority: NativeRootAuthority
   private let parentValidationKey: ParentValidationKey
   private var lockDescriptor: Int32?
@@ -663,16 +671,37 @@ final class SharedResource {
     guard route.shared else { throw CoreError.invalidState("project route has no shared resource") }
     self.route = NativeTargetRoute.targetRoute(route.root)!
     authority = try route.rootAuthority(store.environment)
-    let url = try authority.physicalDirectory()
+    let url = try authority.plannedPhysicalDirectory
     if let existingRoot, let projectRoot,
-      let anchored = try existingRoot.descendant(at: url, from: projectRoot, create: create)
+      url.path.utf8.elementsEqual(projectRoot.url.path.utf8)
+        || url.path.utf8.starts(with: (projectRoot.url.path + "/").utf8)
     {
+      let opening = try DirectoryAccessEvidence.captureOpening(at: url)
+      guard let anchored = try existingRoot.descendant(at: url, from: projectRoot, create: create)
+      else { throw CoreError.invalidState("shared target escaped the admitted project root") }
       parent = anchored
+      ancestry =
+        try opening.handle == nil ? DirectoryAccessEvidence.capture(at: url) : opening.ancestry
     } else {
-      parent = try DirectoryHandle(at: url, create: create)
+      try existingRoot?.validate()
+      if create {
+        let opening = try DirectoryAccessEvidence.captureCreating(at: url)
+        parent = opening.handle
+        ancestry = opening.ancestry
+      } else {
+        let opening = try DirectoryAccessEvidence.captureOpening(at: url)
+        guard let handle = opening.handle else {
+          throw CoreError.unsafePath("unsafe directory: \(url.path)")
+        }
+        parent = handle
+        ancestry = opening.ancestry
+      }
     }
-    ancestry = try DirectoryAccessEvidence.capture(at: url)
-    identity = SharedResourceIdentity(parent: try parent.objectIdentity, basename: route.basename)
+    let parentIdentity = try parent.objectIdentity
+    guard ancestry.directories.last?.identity == parentIdentity else {
+      throw CoreError.invalidState("shared target parent identity changed")
+    }
+    identity = SharedResourceIdentity(parent: parentIdentity, basename: route.basename)
     parentValidationKey = ParentValidationKey(
       loader: Data(authority.loader.path.utf8),
       descendants: authority.descendants.map { Data($0.utf8) },
@@ -684,22 +713,36 @@ final class SharedResource {
     onReadLocation?(baseURL)
     onReadLocation?(metadataURL)
     onReadLocation?(metadataURL.appendingPathComponent("lock"))
-    func child(_ parent: DirectoryHandle, _ name: String) throws -> DirectoryHandle? {
+    func child(_ parent: DirectoryHandle, _ name: String) throws
+      -> (DirectoryHandle, FileAccessEvidence)?
+    {
+      let handle: DirectoryHandle
       if try parent.info(name) == nil {
         guard create else { return nil }
-        return try parent.createPrivateDirectory(name)
+        handle = try parent.createPrivateDirectory(name)
+      } else {
+        handle = try parent.child(name)
       }
-      let result = try parent.child(name)
-      _ = try FileAccessEvidence.requirePrivate(descriptor: result.descriptor)
-      return result
+      let access = try FileAccessEvidence.read(descriptor: handle.descriptor)
+      try access.requirePrivate()
+      try access.requireNonReplaceableDirectory(
+        descriptor: handle.descriptor, protectingOwner: geteuid())
+      guard try parent.info(name).map(FileObjectIdentity.init) == access.evidence.identity else {
+        throw CoreError.invalidState("shared coordination directory changed")
+      }
+      return (handle, access.evidence)
     }
-    if let base = try child(parent, Self.metadataName) {
-      metadata = try child(base, identity.directoryName)
+    if let (base, access) = try child(parent, Self.metadataName) {
+      baseAccess = access
+      let leaf = try child(base, identity.directoryName)
+      metadata = leaf?.0
+      metadataAccess = leaf?.1
     } else {
+      baseAccess = nil
       metadata = nil
+      metadataAccess = nil
     }
-    metadataAccess = try metadata?.accessEvidence()
-    metadataAncestry = try metadata.map { try DirectoryAccessEvidence.capture(at: $0.url) }
+
   }
 
   func bindLock(_ descriptor: Int32) throws {
@@ -712,7 +755,7 @@ final class SharedResource {
   func validate() throws {
     try validateLock()
     try validateParent()
-    try validateMetadata()
+    try validateMetadataWithValidatedParent()
   }
 
   /// Each pass revalidates the root and every domain's lock and metadata.
@@ -744,64 +787,37 @@ final class SharedResource {
   }
 
   private func validateParent() throws {
-    try ancestry.validate(at: parent.url)
-    guard
-      try DirectoryHandle(at: authority.physicalDirectory()).objectIdentity
-        == identity.parent,
-      try DirectoryHandle(at: parent.url).objectIdentity == identity.parent
-    else {
-      throw CoreError.invalidState("shared target parent identity changed")
-    }
-  }
-
-  private func validateMetadata() throws {
-    if let metadata {
-      try metadataAncestry?.validate(at: metadata.url)
-      let current = try DirectoryHandle(at: metadata.url)
-      guard try current.objectIdentity == metadata.objectIdentity else {
-        throw CoreError.invalidState("shared coordination directory changed")
+    let current = try authority.captureOpening()
+    if current.url.path.utf8.elementsEqual(parent.url.path.utf8) {
+      guard current.ancestry == ancestry else {
+        throw CoreError.invalidState("filesystem access ancestry changed during preparation")
       }
-      _ = try FileAccessEvidence.requirePrivate(descriptor: current.descriptor)
-      try metadataAccess?.validate(descriptor: current.descriptor)
+    } else {
+      // An equivalent loader spelling does not replace the original pathname's evidence.
+      try ancestry.validate(at: parent.url)
     }
+    guard current.handle != nil, current.ancestry.directories.last?.identity == identity.parent
+    else { throw CoreError.invalidState("shared target parent identity changed") }
   }
 
   private func validateMetadataWithValidatedParent() throws {
-    guard let metadata else { return }
+    guard let metadata, let baseAccess, let metadataAccess else { return }
+    let base = try parent.child(Self.metadataName)
     let name = metadata.url.lastPathComponent
-    guard let metadataAccess, let directories = metadataAncestry?.directories,
-      ancestry.directories.count == parent.url.pathComponents.count,
-      directories.count == ancestry.directories.count + 2,
-      directories.dropLast(2).elementsEqual(ancestry.directories),
-      let parentAccess = ancestry.directories.last, parentAccess.identity == identity.parent,
-      let base = try? parent.child(Self.metadataName),
-      let current = try? base.child(name)
-    else {
-      try validateMetadata()
-      return
-    }
-
-    // The pass has checked the physical prefix. Reopen both private entries
-    // for each resource and check the namespace edges using each child's owner.
-    let leafAccess = try current.accessEvidence()
-    let baseAccess = try FileAccessEvidence.requireNonReplaceableDirectory(
-      descriptor: base.descriptor, protectingOwner: leafAccess.owner)
-    let currentParentAccess = try FileAccessEvidence.requireNonReplaceableDirectory(
-      descriptor: parent.descriptor, protectingOwner: baseAccess.owner)
-    let currentLeafAccess = try FileAccessEvidence.requireNonReplaceableDirectory(
+    let current = try base.child(name)
+    let observedBase = try FileAccessEvidence.read(descriptor: base.descriptor)
+    let observedLeaf = try FileAccessEvidence.read(descriptor: current.descriptor)
+    try observedBase.requireNonReplaceableDirectory(
+      descriptor: base.descriptor, protectingOwner: observedLeaf.evidence.owner)
+    try observedLeaf.requireNonReplaceableDirectory(
       descriptor: current.descriptor, protectingOwner: geteuid())
-    guard currentParentAccess == parentAccess,
-      baseAccess == directories[directories.count - 2],
-      leafAccess == directories.last, currentLeafAccess == leafAccess,
+    guard observedBase.evidence == baseAccess, observedLeaf.evidence == metadataAccess,
       try parent.info(Self.metadataName).map(FileObjectIdentity.init) == baseAccess.identity,
-      try base.info(name).map(FileObjectIdentity.init) == leafAccess.identity
+      try base.info(name).map(FileObjectIdentity.init) == metadataAccess.identity
     else {
       throw CoreError.invalidState("filesystem access ancestry changed during preparation")
     }
-    guard try FileAccessEvidence.requirePrivate(descriptor: current.descriptor) == metadataAccess
-    else {
-      throw CoreError.invalidState("filesystem access changed during preparation")
-    }
+    try observedLeaf.requirePrivate()
   }
 
   func reservation() throws -> SharedReservation? {
@@ -924,21 +940,22 @@ struct AbsentSharedRoot {
 
   init?(store: StateStore, route: NativeTargetRoute) throws {
     authority = try route.rootAuthority(store.environment)
-    physical = try authority.physicalDirectory()
-    ancestry = try DirectoryAccessEvidence.capture(at: physical)
-    guard ancestry.directories.count < physical.pathComponents.count else { return nil }
+    let opening = try authority.captureOpening()
+    physical = opening.url
+    ancestry = opening.ancestry
+    guard opening.handle == nil else { return nil }
     self.route = route
   }
 
   func remainsAbsent() throws -> Bool {
-    guard try authority.physicalDirectory().path.utf8.elementsEqual(physical.path.utf8) else {
+    let current = try authority.captureOpening()
+    guard current.url.path.utf8.elementsEqual(physical.path.utf8) else {
       throw CoreError.invalidState("registered native root changed during inspection")
     }
-    let current = try DirectoryAccessEvidence.capture(at: physical)
-    guard current.directories.starts(with: ancestry.directories) else {
+    guard current.ancestry.directories.starts(with: ancestry.directories) else {
       throw CoreError.invalidState("registered native ancestry changed during inspection")
     }
-    return current.directories.count < physical.pathComponents.count
+    return current.handle == nil
   }
 }
 
@@ -960,6 +977,8 @@ final class TransactionLockContext {
   var existingProjectRoot: ExistingProjectRoot?
   var projectRootDirectory: DirectoryHandle?
   private var scopeDirectory: DirectoryHandle?
+  private var scopeIdentity: String?
+  private var scopeDurablyAdmitted = false
   private var scopeDescriptor: Int32?
   private var scopeLockIdentity: FileObjectIdentity?
   private var codexCommandLocks: [Data: CodexHostCommandLock] = [:]
@@ -1020,35 +1039,55 @@ final class TransactionLockContext {
     return try body()
   }
 
-  static func validateHeldScope(_ identity: String) throws {
-    guard let context = Thread.current.threadDictionary[threadKey] as? TransactionLockContext else {
-      return
-    }
+  static func validateHeldScope(_ identity: String, matching directory: DirectoryHandle) throws
+    -> Bool
+  {
+    guard let context = currentForDisplay else { return false }
     try context.validateScope()
-    if let directory = context.scopeDirectory, try directory.identity != identity {
+    guard let bound = context.scopeDirectory else { return false }
+    guard context.scopeIdentity == identity else {
       throw CoreError.invalidState("transaction belongs to another held scope")
     }
+    return try bound === directory || directory.identity == identity
   }
 
-  func bindScope(_ directory: DirectoryHandle, descriptor: Int32) throws {
+  func bindScope(_ directory: DirectoryHandle, descriptor: Int32, durablyAdmitted: Bool = false)
+    throws
+  {
     var info = stat()
     guard fstat(descriptor, &info) == 0,
       try directory.info(".agents.lock").map(FileObjectIdentity.init) == FileObjectIdentity(info)
     else { throw CoreError.invalidState("scope lock changed during admission") }
     scopeDirectory = directory
+    scopeIdentity = try directory.identity
     scopeDescriptor = descriptor
     scopeLockIdentity = FileObjectIdentity(info)
     try validateScope()
+    scopeDurablyAdmitted = writable && durablyAdmitted
+  }
+
+  func durablyAdmittedScope() throws -> DirectoryHandle? {
+    guard scopeDurablyAdmitted else { return nil }
+    try validateScope()
+    return scopeDirectory
   }
 
   func validateScope() throws {
-    try existingProjectRoot?.validate()
     for target in installationAuthorities { try target.validateAuthority() }
+    let project = try existingProjectRoot?.openValidated()
     guard let directory = scopeDirectory else { return }
+    let object = try directory.objectIdentity
+    let current: FileObjectIdentity
+    if let project,
+      project.url.path.utf8.elementsEqual(directory.url.deletingLastPathComponent().path.utf8)
+    {
+      current = try project.child(directory.url.lastPathComponent).objectIdentity
+    } else {
+      current = try DirectoryHandle(at: directory.url).objectIdentity
+    }
     var info = stat()
     guard let descriptor = scopeDescriptor, let identity = scopeLockIdentity,
-      fstat(descriptor, &info) == 0, FileObjectIdentity(info) == identity,
-      try DirectoryHandle(at: directory.url).identity == directory.identity,
+      fstat(descriptor, &info) == 0, FileObjectIdentity(info) == identity, current == object,
       try directory.info(".agents.lock").map(FileObjectIdentity.init) == identity
     else { throw CoreError.invalidState("held transaction scope or lock identity changed") }
   }
@@ -1110,7 +1149,10 @@ final class TransactionLockContext {
       throw CoreError.invalidState("transaction scope identity changed")
     }
     for identity in journal.footprint {
-      let resource = try resource(identity)
+      guard let resource = resourcesByIdentity[identity] else {
+        throw CoreError.invalidState("shared target is outside the held request footprint")
+      }
+      try resource.validate()
       if !journal.finalized { try resource.inspect(journal: journal, scope: journal.scope) }
     }
   }
@@ -1469,11 +1511,9 @@ extension StateStore {
   package func nativeTargetIdentity(for route: NativeTargetRoute) throws -> NativeTargetIdentity? {
     let target = try nativeTarget(for: route)
     let parent = target.url.deletingLastPathComponent()
-    let evidence = try DirectoryAccessEvidence.capture(at: parent)
-    guard evidence.directories.count == parent.pathComponents.count else { return nil }
-    let descriptor = try DirectoryHandle(at: parent)
+    let opening = try DirectoryAccessEvidence.captureOpening(at: parent)
+    guard let descriptor = opening.handle else { return nil }
     let identity = try descriptor.objectIdentity
-    try evidence.validate(at: parent)
     return NativeTargetIdentity(
       device: identity.device, inode: identity.inode,
       kind: UInt32(identity.kind), basename: target.url.lastPathComponent)

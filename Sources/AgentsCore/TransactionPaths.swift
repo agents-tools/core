@@ -36,6 +36,7 @@ struct TransactionPaths {
   ) throws
     -> String
   {
+    let destination = destination.standardizedFileURL
     if let installation,
       installation.scope.path.utf8.elementsEqual(store.directory.path.utf8),
       installation.url.path.utf8.elementsEqual(destination.standardizedFileURL.path.utf8)
@@ -60,13 +61,12 @@ struct TransactionPaths {
     }
     let base =
       store.scope == .project ? store.environment.projectDirectory : store.environment.homeDirectory
-    let physicalState = base.resolvingSymlinksInPath().appendingPathComponent(
-      store.directory.lastPathComponent)
-    let admitted =
-      Array(TransactionLockContext.current(store)?.requestedRoutes ?? [])
-      + (TransactionLockContext.current(store)?.admissions.map(\.route) ?? [])
-    let requested = TransactionLockContext.current(store)?.requestedRoutes ?? []
-    let nativeRoutes = Array(Set(admitted + NativeTargetRoute.allCases)).sorted {
+    let physicalBase = base.resolvingSymlinksInPath()
+    let physicalState = physicalBase.appendingPathComponent(store.directory.lastPathComponent)
+    let context = TransactionLockContext.current(store)
+    let requested = context?.requestedRoutes ?? []
+    let admitted = Set(requested).union(context?.admissions.map(\.route) ?? [])
+    let nativeRoutes = Array(admitted.union(NativeTargetRoute.allCases)).sorted {
       if requested.contains($0) != requested.contains($1) { return requested.contains($0) }
       if $0.shared != $1.shared { return $0.shared }
       if admitted.contains($0) != admitted.contains($1) { return admitted.contains($0) }
@@ -76,14 +76,14 @@ struct TransactionPaths {
       guard destination.lastPathComponent.utf8.elementsEqual(route.basename.utf8) else { continue }
       let registered = try route.physicalDirectory(store.environment)
         .appendingPathComponent(route.basename)
-      guard registered.path.utf8.elementsEqual(destination.standardizedFileURL.path.utf8) else {
+      guard registered.path.utf8.elementsEqual(destination.path.utf8) else {
         continue
       }
       guard route.permits(store.scope) else {
         throw CoreError.unsafePath("native target belongs to another scope")
       }
       let target = try store.nativeTarget(for: route)
-      if target.url.path.utf8.elementsEqual(destination.standardizedFileURL.path.utf8) {
+      if target.url.path.utf8.elementsEqual(destination.path.utf8) {
         if route.shared {
           guard let context = TransactionLockContext.current(store) else {
             throw CoreError.invalidState("shared target requires its held footprint")
@@ -97,7 +97,7 @@ struct TransactionPaths {
     try store.requireProjectNativeAuthority(at: destination)
     if let initialization = skillInitialization,
       initialization.scope.path.utf8.elementsEqual(store.directory.path.utf8),
-      initialization.file.path.utf8.elementsEqual(destination.standardizedFileURL.path.utf8)
+      initialization.file.path.utf8.elementsEqual(destination.path.utf8)
     {
       let path = "skill-authoring/" + initialization.descendants.joined(separator: "/")
       _ = try components(path)
@@ -105,7 +105,7 @@ struct TransactionPaths {
     }
     if store.scope == .project {
       let relative = PathSafety.relativePath(
-        destination.path, to: base.resolvingSymlinksInPath().path)
+        destination.path, to: physicalBase.path)
       if InstructionLocations.isProjectTarget(relative) {
         return "instructions-project/" + relative
       }
@@ -116,7 +116,7 @@ struct TransactionPaths {
       for agent in AgentID.allCases {
         if let file = InstructionLocations.file(
           for: agent, scope: .user, environment: store.environment),
-          InstructionLocations.physical(file) == destination.standardizedFileURL
+          InstructionLocations.physical(file) == destination
         {
           return "instructions-" + agent.rawValue + "/" + file.lastPathComponent
         }
@@ -128,7 +128,7 @@ struct TransactionPaths {
     if legacy || InstructionLocations.isAntigravityLeaf(ruleName),
       try InstructionLocations.antigravityAuthority(store.environment, scope: store.scope)
         .plannedPhysicalDirectory.appendingPathComponent(ruleName).path.utf8
-        .elementsEqual(destination.standardizedFileURL.path.utf8)
+        .elementsEqual(destination.path.utf8)
     {
       _ = try InstructionLocations.antigravityLeaf(ruleName, store: store, legacy: legacy)
       return InstructionLocations.ruleRoot(in: store.scope) + "/" + ruleName
@@ -159,7 +159,7 @@ struct TransactionPaths {
       throw CoreError.unsafePath("unrecorded noncanonical installation target")
     }
     for state in [store.directory.standardizedFileURL, physicalState] {
-      if PathSafety.isContained(destination.standardizedFileURL, in: state) {
+      if PathSafety.isContained(destination, in: state) {
         let path = "state/" + PathSafety.relativePath(destination.path, to: state.path)
         _ = try components(path)
         return path
@@ -172,8 +172,16 @@ struct TransactionPaths {
     _ key: String, create: Bool = false,
     checkpoint: (DirectoryHandle.AncestryStep) throws -> Void = { _ in }
   ) throws -> DirectoryHandle {
+    let context = TransactionLockContext.current(store)
+    if key == "state", let held = try context?.durablyAdmittedScope() {
+      if create {
+        try FileSystem.requireAccess(
+          R_OK | W_OK | X_OK, at: held.url, parent: held.descriptor, name: ".")
+      }
+      return held
+    }
     let url = try rootURL(key)
-    if let context = TransactionLockContext.current(store), let root = context.projectRootDirectory,
+    if let context, let root = context.projectRootDirectory,
       let observation = context.existingProjectRoot,
       let anchored = try observation.descendant(
         at: url, from: root, create: create, checkpoint: checkpoint)
@@ -382,16 +390,10 @@ struct TransactionPaths {
     }
     let ancestry = components.descendants.dropLast()
     for (index, name) in ancestry.enumerated() {
-      if create {
-        let depth = ancestry.count - 1 - index
-        let created = try directory.info(name) == nil
-        if created {
-          try directory.makeDirectory(name) { try checkpoint(.created(depth: depth)) }
-        }
-        try directory.sync()
-        if created { try checkpoint(.synced(depth: depth)) }
-      }
-      directory = try directory.child(name)
+      directory =
+        try create
+        ? directory.admitChild(name, depth: ancestry.count - index - 1, checkpoint: checkpoint)
+        : directory.child(name)
     }
     return directory
   }
@@ -430,9 +432,9 @@ package struct SkillInstallationTarget: Sendable {
   }
 
   func validateAuthority() throws {
-    let parent = try authority.physicalDirectory()
-    guard parent.path.utf8.elementsEqual(url.deletingLastPathComponent().path.utf8),
-      try parentIdentity.map({ try DirectoryHandle(at: parent).objectIdentity == $0 }) ?? true
+    let current = try authority.openPhysicalDirectory()
+    guard current.url.path.utf8.elementsEqual(url.deletingLastPathComponent().path.utf8),
+      try parentIdentity.map({ try current.handle?.objectIdentity == $0 }) ?? true
     else { throw CoreError.invalidState("installation authority changed") }
   }
 }
@@ -468,12 +470,9 @@ package struct SkillInstallationTargetResolver {
   private mutating func parent(root: String, directory: URL) throws -> Parent {
     if let known = parents[root] { return known }
     let authority = NativeRootAuthority(loader: directory, descendants: [])
-    let url = try authority.physicalDirectory()
-    let ancestry = try DirectoryAccessEvidence.capture(at: url)
-    let identity =
-      ancestry.directories.count == url.pathComponents.count
-      ? try DirectoryHandle(at: url).objectIdentity : nil
-    let parent = Parent(url: url, authority: authority, identity: identity)
+    let opening = try authority.openPhysicalDirectory()
+    let parent = Parent(
+      url: opening.url, authority: authority, identity: try opening.handle?.objectIdentity)
     parents[root] = parent
     return parent
   }

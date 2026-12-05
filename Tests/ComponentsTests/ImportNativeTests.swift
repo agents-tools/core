@@ -1,6 +1,7 @@
 import AgentsCore
 import Components
 import Foundation
+import StateTestSupport
 import Testing
 
 struct ImportNativeTests {
@@ -899,8 +900,7 @@ struct ImportNativeTests {
 private final class NativeImportFixture {
   let root: URL
   init() throws {
-    root = FileManager.default.temporaryDirectory.appendingPathComponent(
-      "native-import-" + UUID().uuidString)
+    root = try FixtureDirectory.path(prefix: "native-import-")
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
   }
   deinit { do { try FileManager.default.removeItem(at: root) } catch { Issue.record(error) } }

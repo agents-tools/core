@@ -76,7 +76,8 @@ extension WellKnownSourceTests {
     #expect(legacy[0].files["references/README.md"] == Data("Reference".utf8))
   }
 
-  @Test func fetchesDigestVerifiedTarArchives() throws {
+  @Test(arguments: [false, true])
+  func fetchesDigestVerifiedTarArchives(_ aliased: Bool) throws {
     let archiveRoot = try temporaryDirectory()
     defer { removeTemporaryDirectory(archiveRoot) }
     try """
@@ -93,6 +94,7 @@ extension WellKnownSourceTests {
       encoding: .utf8)
     let outputRoot = try temporaryDirectory()
     defer { removeTemporaryDirectory(outputRoot) }
+    let temporaryBase = try archiveTemporaryBase(in: outputRoot, aliased: aliased)
     let archive = outputRoot.appendingPathComponent("skill.tar.gz")
     try ProcessRunner.run(
       "/usr/bin/env", arguments: ["tar", "-czf", archive.path, "-C", archiveRoot.path, "."])
@@ -117,7 +119,7 @@ extension WellKnownSourceTests {
         """.utf8),
       "https://example.com/.well-known/agent-skills/archive-skill.tar.gz": archiveData,
     ]
-    let provider = WellKnownProvider { url in
+    let provider = WellKnownProvider(temporaryBase: temporaryBase) { url in
       guard let data = responses[url.absoluteString] else {
         throw CoreError.notFound(url.absoluteString)
       }
@@ -128,9 +130,14 @@ extension WellKnownSourceTests {
     #expect(skills.count == 1)
     #expect(skills[0].files["SKILL.md"] != nil)
     #expect(skills[0].files["references/README.md"] == Data("Reference".utf8))
+    #expect(try FileManager.default.contentsOfDirectory(atPath: temporaryBase.path).isEmpty)
   }
 
-  @Test func fetchesDigestVerifiedZipArchives() throws {
+  @Test(arguments: [false, true])
+  func fetchesDigestVerifiedZipArchives(_ aliased: Bool) throws {
+    let outputRoot = try temporaryDirectory()
+    defer { removeTemporaryDirectory(outputRoot) }
+    let temporaryBase = try archiveTemporaryBase(in: outputRoot, aliased: aliased)
     let skill = Data(
       """
       ---
@@ -165,7 +172,7 @@ extension WellKnownSourceTests {
         """.utf8),
       "https://example.com/.well-known/agent-skills/zip-skill.zip": archiveData,
     ]
-    let provider = WellKnownProvider { url in
+    let provider = WellKnownProvider(temporaryBase: temporaryBase) { url in
       guard let data = responses[url.absoluteString] else {
         throw CoreError.notFound(url.absoluteString)
       }
@@ -176,6 +183,16 @@ extension WellKnownSourceTests {
     #expect(skills.count == 1)
     #expect(skills[0].files["SKILL.md"] == skill)
     #expect(skills[0].files["references/README.md"] == reference)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: temporaryBase.path).isEmpty)
+  }
+
+  private func archiveTemporaryBase(in root: URL, aliased: Bool) throws -> URL {
+    let base = root.appendingPathComponent("scratch", isDirectory: true)
+    try FileManager.default.createDirectory(at: base, withIntermediateDirectories: false)
+    guard aliased else { return base }
+    let alias = root.appendingPathComponent("scratch-alias", isDirectory: true)
+    try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: base)
+    return alias
   }
 
   @Test func rejectsSymlinkEntriesInWellKnownArchives() throws {

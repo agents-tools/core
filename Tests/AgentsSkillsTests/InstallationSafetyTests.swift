@@ -20,7 +20,7 @@ struct InstallationSafetyTests {
       AddOptions(
         source: fixture.repo.path, alias: "existing", agents: agents, skillNames: ["Demo Skill"],
         scope: scope, mode: mode, environment: fixture.environment))
-    let other = try SkillFixture()
+    let other = try SkillFixture(sharingSourcesWith: fixture.fakeGit)
     try other.skill("demo-skill", body: "requested owner")
     try other.commit()
     let requestedID = try SourceDeclaration(kind: .local, location: other.repo.path).identity(

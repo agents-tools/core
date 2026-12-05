@@ -69,7 +69,7 @@ struct AntigravityInstructionTests {
     let owner = try #require(deployment.owners.first.flatMap { lock.components[$0] })
     #expect(deployment.owners.count == 1)
     #expect(deployment.expectedHash == "sha256:" + FileHash.sha256Hex(data: output))
-    #expect(owner.revision == (try f.git(["rev-parse", "HEAD"])))
+    #expect(owner.revision == (try f.head()))
     #expect(owner.resources.count == 3)
     #expect(
       owner.resources.allSatisfy { id in
@@ -316,7 +316,7 @@ struct AntigravityInstructionTests {
       "---\ndescription: Managed.\n---\n\n# Managed\n\nPinned contents.\n",
       to: f.repo.appendingPathComponent(memexPath))
     try f.commit()
-    let revision = try f.git(["rev-parse", "HEAD"])
+    let revision = try f.head()
     let legacy = f.environment.homeDirectory.appendingPathComponent(
       ruleDirectory + "/memex-managed.md")
     try f.write(
@@ -352,7 +352,7 @@ struct AntigravityInstructionTests {
 
 extension AntigravityInstructionTests {
   @Test func doctorSeparatesNestedIncludeTamperingFromRuleDrift() throws {
-    let f = try UpdateFixture(scope: .user)
+    let f = try UpdateFixture(scope: .user, source: .realGit)
     try f.write(
       "---\ndescription: A rule.\n---\n\n# Rules\n\n@[first](../includes/first.md)\n",
       to: f.repo.appendingPathComponent("instructions/rules.md"))
@@ -362,7 +362,7 @@ extension AntigravityInstructionTests {
     try f.commit()
     try declare(f, name: "rules")
     _ = try f.apply()
-    let revision = try f.git(["rev-parse", "HEAD"])
+    let revision = try f.head()
     let identity = try SourceDeclaration(kind: .local, location: f.repo.path).identity(
       environment: f.environment)
     let tree = SourceCache(store: f.store).materializedURL(sourceID: identity, revision: revision)
@@ -516,7 +516,7 @@ extension AntigravityInstructionTests {
       to: f.repo.appendingPathComponent("instructions/with-include.md"))
     try f.write("locked included body", to: f.repo.appendingPathComponent("include/body.txt"))
     try f.commit()
-    let revision = try f.git(["rev-parse", "HEAD"])
+    let revision = try f.head()
     let identity = try SourceDeclaration(kind: .local, location: f.repo.path).identity(
       environment: f.environment)
     let pin = SourceCache(store: f.store).materializedURL(sourceID: identity, revision: revision)

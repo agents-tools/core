@@ -23,6 +23,15 @@ extension InstructionOperations {
   public static func add(
     _ options: InstructionAddOptions, beforeApply: ((InstructionUpdateReport) throws -> Void)? = nil
   ) throws -> InstructionAddOutcome {
+    try GitAcquisitionCaptures.withCaptures {
+      try add(options, beforeApply: beforeApply, acquisitions: $0)
+    }
+  }
+
+  private static func add(
+    _ options: InstructionAddOptions, beforeApply: ((InstructionUpdateReport) throws -> Void)?,
+    acquisitions: GitAcquisitionCaptures
+  ) throws -> InstructionAddOutcome {
     let store = StateStore(scope: options.scope, environment: options.environment)
     let organization = try OrganizationPolicySnapshot(store: store)
     try organization.admit()
@@ -64,7 +73,8 @@ extension InstructionOperations {
         }
         try organization.requireSource(
           source, reference: options.alias ?? "instruction source", in: store)
-        available = try inspectSource(source, store: store)
+        available = try inspectSource(
+          source, store: store, acquisitions: acquisitions.freshAdmission())
         next.sources[name] = source
         alias = name
       }
@@ -93,7 +103,7 @@ extension InstructionOperations {
     var delivered = false
     do {
       return try UpdateOperations.withDomainUpdate(
-        request, scope: options.scope, environment: options.environment
+        request, scope: options.scope, environment: options.environment, acquisitions: acquisitions
       ) { prepared in
         delivered = true
         try beforeApply?(prepared.report.instructions)

@@ -6,7 +6,7 @@ import Testing
 
 @Suite("Watch Git lock recovery", .functionalFileSystem)
 struct WatchGitLockTests {
-  @Test(arguments: [false, true], [false, true])
+  @Test(.functionalFileSystem, arguments: [false, true], [false, true])
   func interruptedGitDeletionRecoversWithoutRemovingLiveLocks(_ packed: Bool, _ removing: Bool)
     throws
   {
@@ -36,7 +36,8 @@ struct WatchGitLockTests {
     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: hook.path)
     let ready = fixture.mirror.appendingPathComponent("git-deletion-ready")
     let writer = try stateTestProcess(
-      root: fixture.root, arguments: [removing ? "watch-remove" : "watch-seen", ""])
+      root: fixture.root, arguments: [removing ? "watch-remove" : "watch-seen", ""],
+      functionalSync: true)
     defer {
       // Freeze the scope owner before killing its Git children, so error handling
       // cannot race the assertions about abandoned locks.
@@ -55,7 +56,8 @@ struct WatchGitLockTests {
     ]
     if packed { locks.append(fixture.mirror.appendingPathComponent("packed-refs.new")) }
     for lock in locks { try #require(FileManager.default.fileExists(atPath: lock.path)) }
-    let reader = try stateTestProcess(root: fixture.root, arguments: ["read", ""])
+    let reader = try stateTestProcess(
+      root: fixture.root, arguments: ["read", ""], functionalSync: true)
     defer { terminateProcess(reader) }
     try waitFor(fixture.root.appendingPathComponent("reader-started"), process: reader)
     Thread.sleep(forTimeInterval: 0.05)
@@ -89,7 +91,8 @@ struct WatchGitLockTests {
     }
     for lock in additional { try Data("abandoned".utf8).write(to: lock) }
     let recovery = try stateTestProcess(
-      root: fixture.root, arguments: ["watch-recover", "watch.git-lock.0.0.unlinked"])
+      root: fixture.root, arguments: ["watch-recover", "watch.git-lock.0.0.unlinked"],
+      functionalSync: true)
     try fixture.kill(recovery, at: "watch.git-lock.0.0.unlinked")
     #expect(
       try fixture.recoveredWatch().sources[fixture.id]?.seen

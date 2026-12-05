@@ -10,10 +10,11 @@ final class InstructionFixture {
   let project: URL
   let home: URL
   let repo: URL
+  private let fakeGit: FakeGitSourceBackend?
 
-  init() throws {
-    root = FileManager.default.temporaryDirectory.appendingPathComponent(
-      "instruction-tests-" + UUID().uuidString)
+  init(realGit: Bool = false) throws {
+    fakeGit = realGit ? nil : FakeGitSourceBackend()
+    root = try FixtureDirectory.path(prefix: "instruction-tests-")
     project = root.appendingPathComponent("project")
     home = root.appendingPathComponent("home")
     repo = root.appendingPathComponent("rules")
@@ -30,7 +31,10 @@ final class InstructionFixture {
   deinit { removeTemporaryDirectory(root) }
 
   var environment: RuntimeEnvironment {
-    RuntimeEnvironment(projectDirectory: project, homeDirectory: home, environment: [:])
+    var environment = RuntimeEnvironment(
+      projectDirectory: project, homeDirectory: home, environment: [:])
+    environment.gitSourceOverride = fakeGit
+    return environment
   }
 
   func store(_ scope: InstallScope = .project, environment: RuntimeEnvironment? = nil) -> StateStore
@@ -80,8 +84,17 @@ final class InstructionFixture {
   }
 
   func commit() throws {
-    try git(["add", "."])
-    try git(["-c", "commit.gpgsign=false", "commit", "-m", "fixture"])
+    if let fakeGit {
+      try fakeGit.commit(repo)
+    } else {
+      try git(["add", "."])
+      try git(["-c", "commit.gpgsign=false", "commit", "-m", "fixture"])
+    }
+  }
+
+  func head() throws -> String {
+    if let fakeGit { return try fakeGit.head(repo) }
+    return try git(["rev-parse", "HEAD"])
   }
 
   @discardableResult

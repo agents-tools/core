@@ -10,7 +10,7 @@ import Testing
 @Suite("Producer patch export", .functionalFileSystem)
 struct ProducerPatchTests {
   @Test func appliesReviewedBytesToTheExactRepositoryCommit() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .realGit)
     let package = "nested pack"
     let skill = package + "/skills/demo"
     let path = "assets/café file.md"
@@ -114,7 +114,7 @@ struct ProducerPatchTests {
   }
 
   @Test func comparesOverlappingPackagesBeforeChoosingAnOwner() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .realGit)
     let package = "nested"
     let source = fixture.repo.appendingPathComponent(package + "/skills/shared/SKILL.md")
     let header = "---\nname: shared\ndescription: fixture\n---\n"
@@ -172,7 +172,7 @@ struct ProducerPatchTests {
   }
 
   @Test func usesRecordedOpaqueAndGeneratedPluginResourcePlacements() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .realGit)
     let manifest = ".claude-plugin/plugin.json"
     let resource = "skills/helper/SKILL.md"
     let skillHeader = "---\nname: helper\ndescription: Help\n---\n"
@@ -217,7 +217,7 @@ struct ProducerPatchTests {
   }
 
   @Test func staleAfterSelectionAndPoliciesCannotWrite() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .realGit)
     let base = try fixture.git(["rev-parse", "HEAD"])
     let remote = try seedMirror(fixture, ref: base, location: "https://producer.invalid/team/tool")
     try install(single(remote), in: fixture)
@@ -257,7 +257,7 @@ struct ProducerPatchTests {
   }
 
   @Test func localOnlySkipsReplayButMissingRemoteInputsFail() throws {
-    let local = try UpdateFixture()
+    let local = try UpdateFixture(source: .realGit)
     try local.install(agents: [.codex])
     try FileManager.default.removeItem(at: local.store.cacheDirectory)
     try FileManager.default.removeItem(at: local.repo)
@@ -267,7 +267,7 @@ struct ProducerPatchTests {
     #expect(preview.skipped.allSatisfy { $0.reason == .locallyOwned })
     #expect(try UpdateOperations.exportProducerPatches(preview).directory == nil)
 
-    let remote = try UpdateFixture()
+    let remote = try UpdateFixture(source: .realGit)
     let base = try remote.git(["rev-parse", "HEAD"])
     let declaration = try seedMirror(
       remote, ref: base, location: "https://producer.invalid/team/tool")
@@ -279,7 +279,7 @@ struct ProducerPatchTests {
   }
 
   @Test func pendingResolutionDoesNotInvalidateDeployedEdits() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .realGit)
     let base = try fixture.git(["rev-parse", "HEAD"])
     let remote = try seedMirror(fixture, ref: base, location: "https://producer.invalid/team/tool")
     try install(single(remote), in: fixture)
@@ -302,7 +302,7 @@ struct ProducerPatchTests {
   }
 
   @Test func portableGitClaimsDoNotAttributeARepublishedPath() throws {
-    let producer = try UpdateFixture()
+    let producer = try UpdateFixture(source: .realGit)
     let base = try producer.git(["rev-parse", "HEAD"])
     let remote = try seedMirror(producer, ref: base, location: "https://producer.invalid/team/tool")
     try install(single(remote), in: producer)
@@ -316,7 +316,7 @@ struct ProducerPatchTests {
     #expect(member.sources.contains { $0.kind == .git && $0.revision == base })
     #expect(member.sources.contains { $0.policyOrigin == .missing })
 
-    let consumer = try UpdateFixture()
+    let consumer = try UpdateFixture(source: .realGit)
     let imported = try BundleOperations.previewImport(
       bundle, selections: [.init(componentID: member.id, targets: [.codex])],
       scope: .project, environment: consumer.environment)
@@ -343,7 +343,7 @@ struct ProducerPatchTests {
   }
 
   @Test func detectsEditAndDirectoryReplacementDuringPublication() throws {
-    let fixture = try UpdateFixture(scope: .user)
+    let fixture = try UpdateFixture(scope: .user, source: .realGit)
     let base = try fixture.git(["rev-parse", "HEAD"])
     let remote = try seedMirror(fixture, ref: base, location: "https://producer.invalid/team/tool")
     try install(single(remote), in: fixture)
@@ -389,7 +389,7 @@ struct ProducerPatchTests {
   }
 
   @Test func publicationKeepsCompetitorsAndSafeRetriesReusePriorFiles() throws {
-    let fixture = try UpdateFixture()
+    let fixture = try UpdateFixture(source: .realGit)
     let base = try fixture.git(["rev-parse", "HEAD"])
     let one = try seedMirror(fixture, ref: base, location: "https://one.invalid/team/tool")
     let two = try seedMirror(fixture, ref: base, location: "https://two.invalid/team/tool")

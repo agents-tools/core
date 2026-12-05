@@ -109,7 +109,7 @@ public struct StateStore: Sendable {
     outcome: TransactionOutcome? = nil,
     _ body: () throws -> T
   ) throws -> T {
-    if try openDirectoryIfPresent() == nil, !createIfMissing {
+    if !createIfMissing, try openDirectoryIfPresent() == nil {
       guard TransactionLockContext.current(self)?.resources.isEmpty != false else {
         throw CoreError.invalidState("shared mutation requires a scope journal directory")
       }
@@ -124,34 +124,33 @@ public struct StateStore: Sendable {
       _ = try readLedger()
       _ = try readWatch()
     }
-    func locked(_ body: (Int32) throws -> T) throws -> T {
+    func locked(_ body: (Int32, DirectoryHandle) throws -> T) throws -> T {
+      let parent: DirectoryHandle
       if let context = TransactionLockContext.current(self),
         let root = context.projectRootDirectory
       {
         try context.existingProjectRoot?.validate()
         let name = directory.lastPathComponent
-        if try root.info(name) == nil {
-          try root.makeDirectory(name) {
-            try checkpoint("scope." + FileLock.ancestryCheckpoint(.created(depth: 0)))
-          }
-          try checkpoint("scope." + FileLock.ancestryCheckpoint(.synced(depth: 0)))
+        parent = try root.admitChild(name, depth: 0) { step in
+          try checkpoint("scope." + FileLock.ancestryCheckpoint(step))
         }
-        let parent = try root.child(name)
+        try FileSystem.requireAccess(
+          R_OK | W_OK | X_OK, at: parent.url, parent: parent.descriptor, name: ".")
         try context.existingProjectRoot?.validate()
-        return try FileLock.withDescriptor(
-          in: parent, name: ".agents.lock", checkpoint: { try checkpoint("scope." + $0) }, body)
+      } else {
+        parent = try DirectoryHandle(at: physicalDirectory, create: true) { step in
+          try checkpoint("scope." + FileLock.ancestryCheckpoint(step))
+        }
       }
       return try FileLock.withDescriptor(
-        at: physicalDirectory.appendingPathComponent(".agents.lock"),
-        checkpoint: { try checkpoint("scope." + $0) }, body)
+        in: parent, name: ".agents.lock", checkpoint: { try checkpoint("scope." + $0) },
+        { try body($0, parent) })
     }
-    return try locked { descriptor in
-      guard let context = TransactionLockContext.current(self),
-        let scopeDirectory = try openDirectoryIfPresent()
-      else {
+    return try locked { descriptor, admitted in
+      guard let context = TransactionLockContext.current(self) else {
         throw CoreError.invalidState("missing scope lock admission")
       }
-      try context.bindScope(scopeDirectory, descriptor: descriptor)
+      try context.bindScope(admitted, descriptor: descriptor, durablyAdmitted: true)
       try verifyCoordinationAdmission()
       let recovered = try FileTransaction.recover(
         store: self, outcome: outcome, checkpoint: checkpoint)

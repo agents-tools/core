@@ -361,7 +361,9 @@ struct GitErrorTests {
     #expect(error.description == "Git could not clone https://example.com/source.git.")
   }
 
-  @Test func gitChildrenDisablePromptsAndUseTheEnvironmentForTheirTransport() throws {
+  @Test(.functionalFileSystem) func gitChildrenDisablePromptsAndUseTheEnvironmentForTheirTransport()
+    throws
+  {
     let root = try temporaryDirectory()
     defer { removeTemporaryDirectory(root) }
     let upstream = root.appendingPathComponent("source")
@@ -386,7 +388,7 @@ struct GitErrorTests {
     let config = root.appendingPathComponent("git-global-config")
     try Data().write(to: config)
     let process = try stateTestProcess(
-      root: root, arguments: ["git-environment"],
+      root: root, arguments: ["git-environment"], functionalSync: true,
       environment: [
         "PATH": bin.path + ":" + (ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin"),
         "GIT_TERMINAL_PROMPT": "1", "GCM_INTERACTIVE": "always",

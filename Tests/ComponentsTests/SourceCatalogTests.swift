@@ -195,7 +195,7 @@ struct SourceCatalogTests {
   }
 
   @Test func gitCatalogUsesSelectedCommitAndChangesItsContentEvidence() throws {
-    let fixture = try LinkFixture()
+    let fixture = try LinkFixture(realGit: true)
     try fixture.initialize(fixture.project)
     try fixture.skill("committed", at: fixture.project)
     let first = try fixture.commit(fixture.project)
@@ -213,7 +213,7 @@ struct SourceCatalogTests {
   }
 
   @Test func importedLocalCoordinatesStayRelativeToCapturedSource() throws {
-    let fixture = try LinkFixture()
+    let fixture = try LinkFixture(realGit: true)
     try fixture.skill("local", at: fixture.project.appendingPathComponent("content"))
     try fixture.write(
       "name: package\nversion: '1.0.0'\ndependencies:\n  apm:\n    - path: content\n",
@@ -256,7 +256,7 @@ struct SourceCatalogTests {
 extension SourceCatalogTests {
   @Test(arguments: [false, true])
   func portableManifestRecordsItsOwnAdapterAndMetadata(_ git: Bool) throws {
-    let fixture = try LinkFixture()
+    let fixture = try LinkFixture(realGit: git)
     if git { try fixture.initialize(fixture.project) }
     try fixture.write(
       """

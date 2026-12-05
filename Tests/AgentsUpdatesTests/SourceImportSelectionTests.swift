@@ -1,5 +1,6 @@
 import AgentsCore
 import Foundation
+import StateTestSupport
 import Testing
 
 @testable import AgentsUpdates
@@ -333,8 +334,7 @@ struct SourceImportSelectionTests {
 private final class ImportSelectionFixture {
   let root: URL
   init() throws {
-    root = FileManager.default.temporaryDirectory.appendingPathComponent(
-      "import-selection-" + UUID().uuidString)
+    root = try FixtureDirectory.path(prefix: "import-selection-")
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
   }
   deinit { try? FileManager.default.removeItem(at: root) }
