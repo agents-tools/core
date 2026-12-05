@@ -26,8 +26,20 @@ package final class DirectoryHandle {
     case submit, flush
   }
 
-  @TaskLocal static var ancestryBarrierProbe: (@Sendable (AncestryBarrier, Int32) -> Int32)?
-  @TaskLocal static var ancestryBeforeCreate: (@Sendable (Int32, String) throws -> Void)?
+  struct AncestryObserver: Sendable {
+    let barrier: (@Sendable (AncestryBarrier, Int32) -> Int32)?
+    let beforeCreate: (@Sendable (Int32, String) throws -> Void)?
+
+    init(
+      barrier: (@Sendable (AncestryBarrier, Int32) -> Int32)? = nil,
+      beforeCreate: (@Sendable (Int32, String) throws -> Void)? = nil
+    ) {
+      self.barrier = barrier
+      self.beforeCreate = beforeCreate
+    }
+  }
+
+  @TaskLocal static var ancestryObserver: AncestryObserver?
 
   package static var usesStrictSynchronization: Bool { synchronizationObserver?.barrier == nil }
 
@@ -125,7 +137,7 @@ package final class DirectoryHandle {
             }
           #endif
           try access?.beforeCreation(current)
-          try Self.ancestryBeforeCreate?(current, component)
+          try Self.ancestryObserver?.beforeCreate?(current, component)
           created = mkdirat(current, component, 0o700) == 0
           guard created || errno == EEXIST,
             fstatat(current, component, &info, AT_SYMLINK_NOFOLLOW) == 0
@@ -218,7 +230,7 @@ package final class DirectoryHandle {
 
     private static func ancestryBarrier(_ phase: AncestryBarrier, _ descriptor: Int32) throws {
       let error: Int32
-      if let probe = ancestryBarrierProbe {
+      if let probe = ancestryObserver?.barrier {
         error = probe(phase, descriptor)
       } else {
         let result = phase == .submit ? platform_fsync(descriptor) : platform_full_sync(descriptor)

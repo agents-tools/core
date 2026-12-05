@@ -161,10 +161,10 @@ struct DirectoryHandleTests {
     let root = try temporaryDirectory()
     defer { removeTemporaryDirectory(root) }
     let target = root.appendingPathComponent("winner")
-    let existing = Mutex<stat?>(nil)
+    let existing = AncestryBox<stat?>(nil)
     var steps: [String] = []
-    let result = DirectoryHandle.$ancestryBeforeCreate.withValue(
-      { descriptor, name in
+    let result = DirectoryHandle.$ancestryObserver.withValue(
+      DirectoryHandle.AncestryObserver(beforeCreate: { descriptor, name in
         #expect(name == "winner")
         switch kind {
         case "directory":
@@ -179,7 +179,7 @@ struct DirectoryHandleTests {
         var info = stat()
         try #require(fstatat(descriptor, name, &info, AT_SYMLINK_NOFOLLOW) == 0)
         existing.withLock { $0 = info }
-      },
+      }),
       operation: {
         Result {
           try DirectoryHandle(at: target, create: true) { steps.append($0.name) }
@@ -212,9 +212,9 @@ struct DirectoryHandleTests {
       let systemIdentity = try system.objectIdentity
       let lastParentIdentity = try DirectoryHandle(at: root.deletingLastPathComponent())
         .objectIdentity
-      let events = Mutex<[(DirectoryHandle.AncestryBarrier, FileObjectIdentity, Int32)]>([])
-      try DirectoryHandle.$ancestryBarrierProbe.withValue(
-        { phase, descriptor in
+      let events = AncestryBox<[(DirectoryHandle.AncestryBarrier, FileObjectIdentity, Int32)]>([])
+      try DirectoryHandle.$ancestryObserver.withValue(
+        DirectoryHandle.AncestryObserver(barrier: { phase, descriptor in
           var attributes = stat()
           guard fstat(descriptor, &attributes) == 0 else { return errno }
           let result =
@@ -222,7 +222,7 @@ struct DirectoryHandleTests {
           let error = result == 0 ? 0 : errno
           events.withLock { $0.append((phase, FileObjectIdentity(attributes), error)) }
           return error
-        },
+        }),
         operation: {
           _ = try DirectoryHandle(at: root, create: true)
         })
@@ -245,10 +245,10 @@ struct DirectoryHandleTests {
       let parent = try DirectoryHandle(at: root.deletingLastPathComponent())
       guard platform_apfs_single_store(parent.descriptor) else { return }
       let identity = try parent.objectIdentity
-      let attempts = Mutex<[DirectoryHandle.AncestryBarrier]>([])
+      let attempts = AncestryBox<[DirectoryHandle.AncestryBarrier]>([])
       #expect(throws: CoreError.invalidState("cannot sync filesystem entry: \(EIO)")) {
-        try DirectoryHandle.$ancestryBarrierProbe.withValue(
-          { phase, descriptor in
+        try DirectoryHandle.$ancestryObserver.withValue(
+          DirectoryHandle.AncestryObserver(barrier: { phase, descriptor in
             var attributes = stat()
             guard fstat(descriptor, &attributes) == 0 else { return errno }
             if FileObjectIdentity(attributes) == identity {
@@ -258,7 +258,7 @@ struct DirectoryHandleTests {
             let result =
               phase == .submit ? platform_fsync(descriptor) : platform_full_sync(descriptor)
             return result == 0 ? 0 : errno
-          },
+          }),
           operation: {
             _ = try DirectoryHandle(at: root, create: true)
           })
@@ -266,4 +266,14 @@ struct DirectoryHandleTests {
       #expect(attempts.withLock { $0 } == (failure == .submit ? [.submit] : [.submit, .flush]))
     }
   #endif
+}
+
+private final class AncestryBox<Value: Sendable>: Sendable {
+  private let storage: Mutex<Value>
+
+  init(_ value: Value) { storage = Mutex(value) }
+
+  func withLock<Result: Sendable>(_ body: (inout Value) throws -> Result) rethrows -> Result {
+    try storage.withLock { try body(&$0) }
+  }
 }
