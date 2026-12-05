@@ -153,7 +153,13 @@ extension StateStore {
       guard descriptor >= 0 || errno == ENOENT else {
         throw CoreError.unsafePath("cannot open content audit scope lock")
       }
-      defer { if descriptor >= 0 { close(descriptor) } }
+      var isLocked = false
+      defer {
+        if isLocked {
+          while platform_flock(descriptor, LOCK_UN) != 0 && errno == EINTR {}
+        }
+        if descriptor >= 0 { close(descriptor) }
+      }
       if descriptor >= 0 {
         var info = stat()
         guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
@@ -162,6 +168,7 @@ extension StateStore {
         while platform_flock(descriptor, LOCK_SH) != 0 {
           if errno != EINTR { throw CoreError.invalidState("cannot acquire content audit lock") }
         }
+        isLocked = true
         guard try state.info(lock).map(FileObjectIdentity.init) == FileObjectIdentity(info) else {
           throw CoreError.invalidState("content audit scope lock changed")
         }

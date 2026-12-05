@@ -119,6 +119,7 @@ package enum FileLock {
     private let parent: DirectoryHandle
     private let name: String
     private var isOpen: Bool
+    private var isLocked = false
 
     fileprivate init(_ descriptor: Int32, parent: DirectoryHandle, name: String) {
       self.descriptor = descriptor
@@ -128,6 +129,23 @@ package enum FileLock {
     }
 
     deinit { release() }
+
+    fileprivate func acquire(mode: Int32, checkpoint: (String) throws -> Void) throws {
+      while platform_flock(descriptor, mode | LOCK_NB) != 0 {
+        if errno == EINTR { continue }
+        guard errno == EWOULDBLOCK else {
+          throw CoreError.invalidState("cannot acquire shared coordination lock")
+        }
+        try checkpoint("contended")
+        while platform_flock(descriptor, mode) != 0 {
+          if errno != EINTR {
+            throw CoreError.invalidState("cannot acquire shared coordination lock")
+          }
+        }
+        break
+      }
+      isLocked = true
+    }
 
     func finish() throws {
       if descriptor >= 0 {
@@ -140,6 +158,11 @@ package enum FileLock {
     private func release() {
       guard isOpen else { return }
       isOpen = false
+      if isLocked {
+        isLocked = false
+        // A concurrent fork can retain the open file description until exec.
+        while platform_flock(descriptor, LOCK_UN) != 0 && errno == EINTR {}
+      }
       close(descriptor)
     }
   }
@@ -163,20 +186,7 @@ package enum FileLock {
     guard evidence.identity.kind == S_IFREG else {
       throw CoreError.invalidState("shared coordination lock is not a regular file")
     }
-    let mode = writable ? LOCK_EX : LOCK_SH
-    while platform_flock(descriptor, mode | LOCK_NB) != 0 {
-      if errno == EINTR { continue }
-      guard errno == EWOULDBLOCK else {
-        throw CoreError.invalidState("cannot acquire shared coordination lock")
-      }
-      try checkpoint("contended")
-      while platform_flock(descriptor, mode) != 0 {
-        if errno != EINTR {
-          throw CoreError.invalidState("cannot acquire shared coordination lock")
-        }
-      }
-      break
-    }
+    try acquired.acquire(mode: writable ? LOCK_EX : LOCK_SH, checkpoint: checkpoint)
     guard try parent.info(name).map(FileObjectIdentity.init) == evidence.identity
     else {
       throw CoreError.invalidState("shared coordination lock changed")

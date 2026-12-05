@@ -162,7 +162,8 @@ ssize_t platform_duplex_write(int descriptor, const void *bytes, size_t count) {
 static int duplex_proc_scan_budget(const struct timespec *start) {
   struct timespec now;
   if (clock_gettime(CLOCK_MONOTONIC, &now) < 0) return errno;
-  if ((now.tv_sec - start->tv_sec) * 1000000000LL + now.tv_nsec - start->tv_nsec >= 20000000)
+  time_t seconds = now.tv_sec - start->tv_sec;
+  if (seconds > 1 || seconds * 1000000000LL + now.tv_nsec - start->tv_nsec >= 100000000LL)
     return EAGAIN;
   return 0;
 }
@@ -318,6 +319,7 @@ int platform_duplex_group_quiescent(pid_t pid, bool *quiescent) {
   if (result) { closedir(processes); return result; }
   bool leaderSeen = false;
   size_t entries = 0;
+  unsigned int pass = 1;
   for (;;) {
     if (++entries > 65536) { result = EOVERFLOW; break; }
     result = duplex_proc_scan_budget(&start);
@@ -327,25 +329,41 @@ int platform_duplex_group_quiescent(pid_t pid, bool *quiescent) {
     if (!entry) {
       result = errno;
       if (!result && !leaderSeen) result = ESRCH;
+      if (!result) result = duplex_proc_scan_budget(&start);
       if (!result) *quiescent = true;
       break;
     }
     if (!entry->d_name[0] || strspn(entry->d_name, "0123456789") != strlen(entry->d_name)) continue;
+    errno = 0;
+    long entryPID = strtol(entry->d_name, NULL, 10);
+    if (errno) { result = errno; break; }
+    bool isLeader = entryPID == pid;
     char path[sizeof(entry->d_name) + 6];
     int length = snprintf(path, sizeof(path), "%s/stat", entry->d_name);
     if (length < 0 || (size_t)length >= sizeof(path)) { result = EOVERFLOW; break; }
     int fd = openat(dirfd(processes), path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-    if (fd < 0) { result = errno; break; }
     char stat[4096];
-    result = duplex_proc_read_record(fd, stat, sizeof(stat), &start);
-    close(fd);
+    if (fd < 0) {
+      result = errno;
+    } else {
+      result = duplex_proc_read_record(fd, stat, sizeof(stat), &start);
+      close(fd);
+    }
+    // A vanished process could have been a group member and forked. Discard the pass.
+    if (!isLeader && (result == ENOENT || result == ESRCH) && pass < 8) {
+      pass++;
+      rewinddir(processes);
+      leaderSeen = false;
+      entries = 0;
+      continue;
+    }
     if (result) break;
     char state;
     long group, threads;
     result = duplex_proc_state(stat, &state, &group, &threads);
     if (result) break;
     if (group != pid) continue;
-    if (strtol(entry->d_name, NULL, 10) == pid) leaderSeen = true;
+    if (isLeader) leaderSeen = true;
     // A zombie main thread can still have live workers after pthread_exit.
     // num_threads includes the leader: exactly one zombie task proves no worker.
     if (state != 'Z' || threads != 1) break;

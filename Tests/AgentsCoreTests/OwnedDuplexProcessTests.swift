@@ -1,6 +1,8 @@
 import AgentsCore
 import CPlatform
 import Foundation
+import StateTestSupport
+import Synchronization
 import Testing
 
 struct OwnedDuplexProcessTests {
@@ -31,12 +33,13 @@ struct OwnedDuplexProcessTests {
     #expect(fcntl(first, F_GETFD) == FD_CLOEXEC)
     #expect(fcntl(second, F_GETFD) == FD_CLOEXEC)
 
-    let deadline = ContinuousClock.now + .seconds(5)
-    var exit = process.exitIfFinished()
-    while exit == nil, ContinuousClock.now < deadline {
-      try await Task.sleep(for: .milliseconds(10))
-      exit = process.exitIfFinished()
+    let observedExit = Mutex<OwnedDuplexProcess.Exit?>(nil)
+    _ = await ProcessWait.readiness {
+      guard let exit = process.exitIfFinished() else { return false }
+      observedExit.withLock { $0 = exit }
+      return true
     }
+    let exit = observedExit.withLock { $0 }
     #expect(await process.finish(grace: .zero, terminate: .zero, killWait: .seconds(2)))
     guard case .status(0) = exit else {
       Issue.record("Child did not confirm its descriptor layout: \(String(describing: exit))")
