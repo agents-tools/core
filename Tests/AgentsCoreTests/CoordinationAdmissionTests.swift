@@ -7,6 +7,25 @@ import Testing
 
 @Suite(.functionalFileSystem) struct CoordinationAdmissionTests {
   @Test(arguments: [false, true])
+  func finishUnlocksCoordinationDescriptorWhileDuplicateIsOpen(_ writable: Bool) throws {
+    let root = try temporaryDirectory()
+    defer { removeTemporaryDirectory(root) }
+    let path = root.appendingPathComponent("lock")
+    let contender = open(path.path, O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, 0o600)
+    try #require(contender >= 0)
+    defer { close(contender) }
+    let lock = try FileLock.acquireCoordinationDescriptor(at: path, writable: writable) { _ in }
+    let duplicate = fcntl(lock.descriptor, F_DUPFD_CLOEXEC, 0)
+    try #require(duplicate >= 0)
+    defer { close(duplicate) }
+
+    try #require(platform_flock(contender, LOCK_EX | LOCK_NB) == -1)
+    try #require(errno == EWOULDBLOCK)
+    try lock.finish()
+    #expect(platform_flock(contender, LOCK_EX | LOCK_NB) == 0)
+  }
+
+  @Test(arguments: [false, true])
   func partialSharedAcquisitionRechecksAbsenceAndReleasesLocks(_ outerInspectionFails: Bool)
     throws
   {
