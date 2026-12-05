@@ -141,56 +141,62 @@ struct RetainedLifecycleTests {
       ).count == 1)
   }
 
-  @Test(arguments: [false, true])
-  func userPlacementRestorationAndPartialRemovalSharePhysicalTargets(_ configureClaude: Bool) throws
-  {
+  @Test(arguments: [InstallMode.link, .copy])
+  func restoresAndRemovesUserSkillsIndependently(_ mode: InstallMode) throws {
     let fixture = try SkillFixture()
     try fixture.skill("demo", body: "A")
     try fixture.commit()
-    var environment = fixture.environment
-    let claudeRoot = environment.homeDirectory.appendingPathComponent(
-      configureClaude ? "custom-claude" : ".claude")
-    if configureClaude { environment.environment["CLAUDE_CONFIG_DIR"] = claudeRoot.path }
+    let environment = fixture.environment
     _ = try SkillOperations.add(
       AddOptions(
-        source: fixture.repo.path, agents: AgentRegistry.skillAgents, scope: .user,
-        environment: environment)
-    )
-    let shared = AgentRegistry.canonicalSkillsDirectory(scope: .user, environment: environment)
-      .appendingPathComponent("demo")
-    let codex = fixture.target("demo", scope: .user)
-    let claude = claudeRoot.appendingPathComponent("skills/demo")
-    let antigravity = environment.homeDirectory.appendingPathComponent(".gemini/config/skills/demo")
-    #expect(try fixture.body(shared).contains("A"))
-    #expect(try fixture.body(codex).contains("A"))
-    #expect(try fixture.body(claude).contains("A"))
-    #expect(try fixture.body(antigravity).contains("A"))
-    #expect(
-      !(try FileManager.default.destinationOfSymbolicLink(atPath: shared.path)).hasPrefix("/"))
-    let bytes = try Data(contentsOf: fixture.store(.user).resolvedURL)
-    for target in [shared, codex, claude, antigravity] {
+        source: fixture.repo.path, agents: AgentID.allCases, scope: .user, mode: mode,
+        environment: environment))
+    let shared = environment.homeDirectory.appendingPathComponent(".agents/skills")
+    let targets = AgentID.allCases.map { agent in
+      (
+        agent,
+        AgentRegistry.userSkillsDirectory(for: agent, environment: environment)
+          .appendingPathComponent("demo")
+      )
+    }
+    #expect(Set(targets.map { $0.1.path }).count == AgentID.allCases.count)
+    #expect(!FileManager.default.fileExists(atPath: shared.path))
+    let store = fixture.store(.user)
+    let bytes = try Data(contentsOf: store.resolvedURL)
+    for (_, target) in targets {
+      #expect(try fixture.body(target).contains("A"))
       try FileManager.default.removeItem(at: target)
     }
+
     _ = try SkillOperations.installResolvedReport(scope: .user, environment: environment)
-    #expect(try Data(contentsOf: fixture.store(.user).resolvedURL) == bytes)
-    #expect(try fixture.body(shared).contains("A"))
-    #expect(try fixture.body(codex).contains("A"))
-    #expect(try fixture.body(claude).contains("A"))
-    #expect(try fixture.body(antigravity).contains("A"))
-    _ = try SkillOperations.remove(
-      skillNames: ["demo"], scope: .user, agents: [.codex], environment: environment)
-    #expect(!FileManager.default.fileExists(atPath: codex.path))
-    #expect(FileManager.default.fileExists(atPath: shared.path))
-    #expect(try fixture.store(.user).loadResolved().skills["demo"]?.installs.count == 5)
-    _ = try SkillOperations.remove(
-      skillNames: ["demo"], scope: .user, agents: [.claudeCode], environment: environment)
-    #expect(!FileManager.default.fileExists(atPath: claude.path))
-    #expect(FileManager.default.fileExists(atPath: shared.path))
-    _ = try SkillOperations.remove(skillNames: ["demo"], scope: .user, environment: environment)
+    #expect(try Data(contentsOf: store.resolvedURL) == bytes)
+    for (_, target) in targets {
+      #expect(try fixture.body(target).contains("A"))
+    }
     #expect(!FileManager.default.fileExists(atPath: shared.path))
-    #expect(!FileManager.default.fileExists(atPath: antigravity.path))
-    #expect(try fixture.store(.user).loadResolved().skills.isEmpty)
-    #expect(try SourceCache(store: fixture.store(.user)).existingMaterializedPins().isEmpty)
+
+    try SkillOperations.remove(
+      skillNames: ["demo"], scope: .user, agents: [.cursor], environment: environment)
+    for (agent, target) in targets {
+      if agent == .cursor {
+        #expect(!FileManager.default.fileExists(atPath: target.path))
+      } else {
+        #expect(try fixture.body(target).contains("A"))
+      }
+    }
+    let remaining = try #require(store.loadResolved().skills["demo"])
+    #expect(
+      Set(remaining.installs.keys) == Set(AgentID.allCases.filter { $0 != .cursor }.map(\.rawValue))
+    )
+    #expect(!FileManager.default.fileExists(atPath: shared.path))
+
+    try SkillOperations.remove(skillNames: ["demo"], scope: .user, environment: environment)
+    for (_, target) in targets {
+      #expect(!FileManager.default.fileExists(atPath: target.path))
+    }
+    #expect(!FileManager.default.fileExists(atPath: shared.path))
+    #expect(try store.loadResolved().skills.isEmpty)
+    #expect(try SourceCache(store: store).existingMaterializedPins().isEmpty)
   }
 
   @Test func rejectsRemoteEditAndRestoresDeletedLiveInstallation() throws {

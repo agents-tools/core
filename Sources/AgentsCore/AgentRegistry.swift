@@ -145,8 +145,7 @@ package enum AgentRegistry {
       return projectSkillsDirectory(for: agent, environment: environment).standardizedFileURL.path
         == canonical
     case .user:
-      return agent != .antigravity && agent != .codex
-        && usesUniversalProjectSkillsDirectory(for: agent, environment: environment)
+      return false
     }
   }
 
@@ -160,21 +159,15 @@ package enum AgentRegistry {
   }
 
   package static func skillRootKey(for agent: AgentID, scope: InstallScope) -> String {
-    "skills-" + (scope == .user && agent == .codex ? "codex-private" : agent.rawValue)
+    "skills-" + agent.rawValue
   }
 
   package static func skillRoot(
     _ key: String, scope: InstallScope, environment: RuntimeEnvironment
   ) -> (agent: AgentID, directory: URL)? {
-    if scope == .user && key == "skills-codex-private" {
-      return (.codex, userSkillsDirectory(for: .codex, environment: environment))
-    }
     guard key.hasPrefix("skills-"), let agent = AgentID(rawValue: String(key.dropFirst(7))),
       agent.supportsSkills
     else { return nil }
-    if scope == .user && agent == .codex {
-      return (agent, canonicalSkillsDirectory(scope: scope, environment: environment))
-    }
     return (agent, installSkillsDirectory(for: agent, scope: scope, environment: environment))
   }
 
@@ -263,14 +256,6 @@ package enum AgentRegistry {
   private static func uniqueDirectories(_ directories: [URL]) -> [URL] {
     var seen = Set<String>()
     return directories.filter { seen.insert($0.standardizedFileURL.path).inserted }
-  }
-
-  private static func usesUniversalProjectSkillsDirectory(
-    for agent: AgentID, environment: RuntimeEnvironment
-  ) -> Bool {
-    projectSkillsDirectory(for: agent, environment: environment).standardizedFileURL.path
-      == environment.projectDirectory.appendingPathComponent(".agents/skills")
-      .standardizedFileURL.path
   }
 
 }

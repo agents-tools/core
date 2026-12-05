@@ -63,31 +63,64 @@ struct AgentRegistryTests {
     #expect(
       AgentRegistry.canonicalSkillsDirectory(scope: .user, environment: environment).path
         == home.appendingPathComponent(".agents/skills").path)
-    #expect(
-      !AgentRegistry.usesCanonicalSkillsDirectory(
-        for: .codex, scope: .user, environment: environment))
-    #expect(
-      AgentRegistry.installSkillsDirectory(for: .codex, scope: .user, environment: environment).path
-        == codexHome.appendingPathComponent("skills").path)
-    #expect(
-      AgentRegistry.nativeUserScanDirectories(for: .antigravity, environment: environment).map(
-        \.path)
-        == [
-          home.appendingPathComponent(".gemini/config/skills").path,
-          home.appendingPathComponent(".agents/skills").path,
-        ])
-    #expect(
-      AgentRegistry.usesCanonicalSkillsDirectory(
-        for: .cursor, scope: .user, environment: environment))
-    #expect(
-      AgentRegistry.usesCanonicalSkillsDirectory(
-        for: .geminiCLI, scope: .user, environment: environment))
-    #expect(
-      AgentRegistry.usesCanonicalSkillsDirectory(
-        for: .opencode, scope: .user, environment: environment))
-    #expect(
-      !AgentRegistry.usesCanonicalSkillsDirectory(
-        for: .claudeCode, scope: .user, environment: environment))
   }
 
+  @Test(arguments: [false, true])
+  func resolvesInstallAndScanRootsForEveryAgent(_ useOverrides: Bool) throws {
+    let root = try temporaryDirectory()
+    defer { removeTemporaryDirectory(root) }
+    let project = root.appendingPathComponent("project")
+    let home = root.appendingPathComponent("home")
+    let codexHome = home.appendingPathComponent(useOverrides ? "custom-codex" : ".codex")
+    let claudeHome = home.appendingPathComponent(useOverrides ? "custom-claude" : ".claude")
+    let xdgConfig = home.appendingPathComponent(useOverrides ? "custom-config" : ".config")
+    let environment = RuntimeEnvironment(
+      projectDirectory: project, homeDirectory: home,
+      environment: useOverrides
+        ? [
+          "CODEX_HOME": codexHome.path, "CLAUDE_CONFIG_DIR": claudeHome.path,
+          "XDG_CONFIG_HOME": xdgConfig.path,
+        ] : [:])
+    let privateRoots: [AgentID: URL] = [
+      .codex: codexHome.appendingPathComponent("skills"),
+      .claudeCode: claudeHome.appendingPathComponent("skills"),
+      .cursor: home.appendingPathComponent(".cursor/skills"),
+      .geminiCLI: home.appendingPathComponent(".gemini/skills"),
+      .opencode: xdgConfig.appendingPathComponent("opencode/skills"),
+      .antigravity: home.appendingPathComponent(".gemini/config/skills"),
+    ]
+    for agent in AgentID.allCases {
+      let privateRoot = try #require(privateRoots[agent])
+      let projectRoot = project.appendingPathComponent(
+        agent == .claudeCode ? ".claude/skills" : ".agents/skills")
+      for (scope, root) in [(InstallScope.project, projectRoot), (.user, privateRoot)] {
+        let canonical = scope == .project && agent != .claudeCode
+        #expect(
+          AgentRegistry.usesCanonicalSkillsDirectory(
+            for: agent, scope: scope, environment: environment) == canonical)
+        #expect(
+          AgentRegistry.installSkillsDirectory(for: agent, scope: scope, environment: environment)
+            .path == root.path)
+        let key = AgentRegistry.skillRootKey(for: agent, scope: scope)
+        #expect(key == "skills-" + agent.rawValue)
+        let registered = try #require(
+          AgentRegistry.skillRoot(key, scope: scope, environment: environment))
+        #expect(registered.agent == agent)
+        #expect(registered.directory.path == root.path)
+      }
+
+      let expectedScans =
+        agent == .claudeCode
+        ? [privateRoot] : [privateRoot, home.appendingPathComponent(".agents/skills")]
+      #expect(
+        AgentRegistry.nativeUserScanDirectories(for: agent, environment: environment).map(\.path)
+          == expectedScans.map(\.path))
+    }
+
+    for scope in [InstallScope.project, .user] {
+      #expect(
+        AgentRegistry.skillRoot("skills-codex-private", scope: scope, environment: environment)
+          == nil)
+    }
+  }
 }

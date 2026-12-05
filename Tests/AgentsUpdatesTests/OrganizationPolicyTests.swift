@@ -270,6 +270,22 @@ struct OrganizationPolicyTests {
     #expect(try FileHash.folderHash(fixture.root) == before)
   }
 
+  @Test func userUnmanagedPolicyIncludesSharedSkillsByDefault() throws {
+    let fixture = try UpdateFixture(scope: .user)
+    let path = ".agents/skills/rogue/SKILL.md"
+    try fixture.write(
+      "unmanaged content", to: fixture.environment.homeDirectory.appendingPathComponent(path))
+    let environment = try configured(fixture, "enforcement: block\nunmanaged_files: {action: deny}")
+    let before = try FileHash.folderHash(fixture.root)
+
+    let audit = try OrganizationPolicyOperations.audit(scope: .user, environment: environment)
+    #expect(
+      audit.organization.findings.contains {
+        $0.rule == "workspace-unmanaged" && $0.identity == path && $0.outcome == .block
+      })
+    #expect(try FileHash.folderHash(fixture.root) == before)
+  }
+
   @Test func boundedHTTPSCacheRequiresAnEligibleCompleteChain() throws {
     let fixture = try UpdateFixture(source: .empty)
     let leaf = try #require(URL(string: "https://policy.example/leaf"))

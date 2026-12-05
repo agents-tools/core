@@ -65,8 +65,8 @@ public enum SkillGovernance {
           "host-plugin-" + status.drift.rawValue, agent: status.agent, message: message,
           path: status.locations.first?.path))
     }
-    if scope == .user, selected.contains(.codex) {
-      checks += try legacyCodex(ledger: ledger, store: store)
+    if scope == .user {
+      checks += try sharedUserSkills(ledger: ledger, selected: selected, environment: environment)
     }
 
     let includeInternal = environment.environment["INSTALL_INTERNAL_SKILLS"] == "1"
@@ -117,33 +117,87 @@ public enum SkillGovernance {
       relatedPath: relatedPath, collision: collision)
   }
 
-  private static func legacyCodex(
-    ledger: ResolvedLedger, store: StateStore
+  private static func sharedUserSkills(
+    ledger: ResolvedLedger, selected: Set<AgentID>, environment: RuntimeEnvironment
   ) throws -> [SkillGovernanceCheck] {
-    let roots = store.ledgerRoots(recordedIn: ledger)
-    let skills = ledger.deployments.filter { $0.route == "agents/skill@1" }
-    let owned = try Set(
-      skills.map { record in
-        SkillLifecycle.physicalTarget(try record.target.resolve(roots: roots)).path
+    guard !selected.isEmpty else { return [] }
+    let shared = AgentRegistry.canonicalSkillsDirectory(scope: .user, environment: environment)
+    let sharedPath = shared.standardizedFileURL.path
+    let scanningAgents = Set(
+      AgentID.allCases.filter { agent in
+        AgentRegistry.nativeUserScanDirectories(for: agent, environment: environment)
+          .contains { $0.standardizedFileURL.path == sharedPath }
       })
-    let shared = AgentRegistry.canonicalSkillsDirectory(
-      scope: .user, environment: store.environment)
-    return try skills.filter { $0.target.root == "skills-codex-private" }.sorted {
-      $0.target.path.utf8.lexicographicallyPrecedes($1.target.path.utf8)
-    }.compactMap { privateSkill in
-      let target = try privateSkill.target.resolve(roots: roots)
-      let legacy = SkillLifecycle.physicalTarget(
-        shared.appendingPathComponent(privateSkill.target.path))
-      guard PathSafety.realPath(target.appendingPathComponent("SKILL.md").path) != nil,
-        !owned.contains(legacy.path),
-        (try? FileManager.default.destinationOfSymbolicLink(atPath: legacy.path)) != nil,
-        PathSafety.realPath(legacy.appendingPathComponent("SKILL.md").path) != nil
-      else { return nil }
+    let scanner = AgentID.allCases.first { selected.contains($0) && scanningAgents.contains($0) }
+    let privateRoots = AgentID.allCases.map { agent in
+      let root = AgentRegistry.userSkillsDirectory(for: agent, environment: environment)
+      let physical = PathSafety.realPath(root.path).map { URL(fileURLWithPath: $0) }
+      return (agent: agent, logical: root, physical: physical)
+    }
+    let managed = Dictionary(
+      grouping: ledger.deployments.filter { $0.route == "agents/skill@1" }, by: \.target.path)
+    return try HostPluginDocuments.directory(shared, includingHidden: true).compactMap { entry in
+      let owner: (AgentID, URL)?
+      if let destination = try? FileManager.default.destinationOfSymbolicLink(atPath: entry.path) {
+        let lexical =
+          (destination.hasPrefix("/")
+          ? URL(fileURLWithPath: destination) : shared.appendingPathComponent(destination))
+          .standardizedFileURL
+        if let root = privateRoots.first(where: { PathSafety.isContained(lexical, in: $0.logical) })
+        {
+          owner = (root.agent, lexical)
+        } else {
+          let target =
+            PathSafety.realPath(entry.path).map { URL(fileURLWithPath: $0) }
+            ?? resolvingExistingPrefix(of: lexical)
+          // File URL standardization can rewrite existing and missing paths differently.
+          let components = target.pathComponents
+          owner = privateRoots.first { root in
+            root.physical.map { components.starts(with: $0.pathComponents) } ?? false
+          }.map { ($0.agent, target) }
+        }
+      } else {
+        var isDirectory: ObjCBool = false
+        guard (try? entry.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true,
+          FileManager.default.fileExists(
+            atPath: entry.appendingPathComponent("SKILL.md").path, isDirectory: &isDirectory),
+          !isDirectory.boolValue
+        else { return nil }
+        owner = nil
+      }
+
+      let agent: AgentID
+      if let (host, _) = owner, selected.contains(host) {
+        agent = host
+      } else if let scanner {
+        let recipients = Set((managed[entry.lastPathComponent] ?? []).flatMap(\.recipients))
+          .intersection(selected).intersection(scanningAgents)
+        agent = owner == nil && recipients.count == 1 ? (recipients.first ?? scanner) : scanner
+      } else {
+        return nil
+      }
       return check(
-        "codex-legacy-skill-link", agent: .codex,
+        "shared-user-skill", agent: agent,
         message:
-          "An unmanaged shared link makes Codex skill '\(privateSkill.target.path)' visible outside its private directory.",
-        path: legacy.path, relatedPath: target.path)
+          "Multiple hosts scan ~/.agents/skills/\(entry.lastPathComponent) and may load this skill. Remove the entry or move the skill to the intended host's private skills directory.",
+        path: shared.appendingPathComponent(entry.lastPathComponent).path,
+        relatedPath: owner?.1.path)
+    }
+  }
+
+  private static func resolvingExistingPrefix(of url: URL) -> URL {
+    var prefix = url
+    var remaining: [String] = []
+    while true {
+      if let resolved = PathSafety.realPath(prefix.path) {
+        return remaining.reversed().reduce(URL(fileURLWithPath: resolved)) {
+          $0.appendingPathComponent($1)
+        }
+      }
+      let parent = prefix.deletingLastPathComponent()
+      guard parent.path != prefix.path else { return url }
+      remaining.append(prefix.lastPathComponent)
+      prefix = parent
     }
   }
 

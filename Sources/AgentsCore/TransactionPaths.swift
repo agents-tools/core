@@ -41,6 +41,9 @@ struct TransactionPaths {
       installation.url.path.utf8.elementsEqual(destination.standardizedFileURL.path.utf8)
     {
       try installation.validateAuthority()
+      try requirePrivateSkillRoot(
+        for: installation.agent, logical: installation.authority.logicalDirectory,
+        physical: installation.url.deletingLastPathComponent())
       let canonical = installation.name.utf8.elementsEqual(
         PathSafety.sanitizeName(installation.name).utf8)
       let recorded =
@@ -131,9 +134,7 @@ struct TransactionPaths {
       return InstructionLocations.ruleRoot(in: store.scope) + "/" + ruleName
     }
     var matchingInstallation = false
-    let keys =
-      AgentRegistry.skillAgents.map(\.rawValue)
-      + (store.scope == .user ? ["codex-private"] : [])
+    let keys = AgentRegistry.skillAgents.map(\.rawValue)
     for key in keys {
       guard let (agent, logical) = skillRoot(key) else { continue }
       let physical = logical.resolvingSymlinksInPath()
@@ -141,6 +142,7 @@ struct TransactionPaths {
       if parent.path.utf8.elementsEqual(logical.standardizedFileURL.path.utf8)
         || parent.path.utf8.elementsEqual(physical.path.utf8)
       {
+        try requirePrivateSkillRoot(for: agent, logical: logical, physical: physical)
         matchingInstallation = true
         guard
           try PathSafety.sanitizeName(destination.lastPathComponent)
@@ -221,12 +223,13 @@ struct TransactionPaths {
       let file = InstructionLocations.file(for: agent, scope: .user, environment: store.environment)
     {
       url = file.deletingLastPathComponent().resolvingSymlinksInPath()
-    } else if let (_, directory) = skillRoot(key) {
+    } else if let (agent, directory) = skillRoot(key) {
       // Configured agent containers are trusted inputs. Resolve that boundary once;
       // journal descendants are opened without following links and roots are identity-bound.
       url = try NativeRootAuthority(
         loader: directory, descendants: []
       ).physicalDirectory()
+      try requirePrivateSkillRoot(for: agent, logical: directory, physical: url)
     } else {
       throw CoreError.invalidState("unknown transaction root")
     }
@@ -252,6 +255,25 @@ struct TransactionPaths {
   private func skillRoot(_ journalKey: String) -> (agent: AgentID, directory: URL)? {
     AgentRegistry.skillRoot(
       "skills-" + journalKey, scope: store.scope, environment: store.environment)
+  }
+
+  private func requirePrivateSkillRoot(for agent: AgentID, logical: URL, physical: URL) throws {
+    guard store.scope == .user else { return }
+    func aliases(_ directory: URL) -> Bool {
+      PathSafety.isContained(logical, in: directory)
+        || PathSafety.isContained(physical, in: directory.resolvingSymlinksInPath())
+    }
+    let shared = AgentRegistry.canonicalSkillsDirectory(
+      scope: .user, environment: store.environment)
+    if aliases(shared) {
+      throw CoreError.unsafePath("user skill installation aliases the shared skills directory")
+    }
+    for other in AgentRegistry.skillAgents where other != agent {
+      if aliases(AgentRegistry.userSkillsDirectory(for: other, environment: store.environment)) {
+        throw CoreError.unsafePath(
+          "user skill installation aliases another host's skills directory")
+      }
+    }
   }
 
   /// Only committed exact recipients authorize legacy spellings at the queue boundary.
