@@ -12,24 +12,63 @@ var arguments = CommandLine.arguments
 let functionalSync = arguments.dropFirst().first == "--functional-sync"
 if functionalSync { arguments.remove(at: 1) }
 let positionalArguments = arguments
+// Keep the entry point synchronous so commands that close standard streams do not start
+// background concurrency threads before inspecting or duplicating low descriptors.
 if functionalSync {
-  try await DirectoryHandle.withFunctionalSynchronization {
-    try await run(positionalArguments)
+  try DirectoryHandle.withFunctionalSynchronization {
+    try run(positionalArguments, functionalSync: true)
   }
 } else {
   precondition(DirectoryHandle.usesStrictSynchronization)
-  try await run(positionalArguments)
+  try run(positionalArguments, functionalSync: false)
 }
 
-private func run(_ arguments: [String]) async throws {
+private final class AsyncOutcome: Sendable {
+  private let storage = Mutex<Result<Void, any Error>?>(nil)
+  private let done = DispatchSemaphore(value: 0)
+
+  func finish(_ result: Result<Void, any Error>) {
+    storage.withLock { $0 = result }
+    done.signal()
+  }
+
+  func wait() throws {
+    done.wait()
+    try storage.withLock { $0 }!.get()
+  }
+}
+
+private func runAsync(
+  functionalSync: Bool, _ body: @escaping @Sendable () async throws -> Void
+) throws {
+  let outcome = AsyncOutcome()
+  Task.detached {
+    do {
+      if functionalSync {
+        try await DirectoryHandle.withFunctionalSynchronization(body)
+      } else {
+        try await body()
+      }
+      outcome.finish(.success(()))
+    } catch {
+      outcome.finish(.failure(error))
+    }
+  }
+  try outcome.wait()
+}
+
+private func run(_ arguments: [String], functionalSync: Bool) throws {
   let root = URL(fileURLWithPath: arguments[1])
   if arguments[2] == "codex-host-sync" {
     let environment = RuntimeEnvironment(
       projectDirectory: root.appendingPathComponent("project"),
       homeDirectory: root.appendingPathComponent("home"),
       environment: ["PATH": root.appendingPathComponent("bin").path])
-    let result = try await HostPluginExecutor.sync(apply: true, environment: environment)
-    exit(result.first?.outcome == .installed ? EXIT_SUCCESS : EXIT_FAILURE)
+    try runAsync(functionalSync: functionalSync) {
+      let result = try await HostPluginExecutor.sync(apply: true, environment: environment)
+      exit(result.first?.outcome == .installed ? EXIT_SUCCESS : EXIT_FAILURE)
+    }
+    exit(EXIT_FAILURE)
   }
   let scopeIndex = arguments.firstIndex(of: "--scope")
   let scope: InstallScope =
@@ -392,19 +431,22 @@ private func run(_ arguments: [String]) async throws {
       environment: ["HOME": home.path, "PATH": "/usr/bin:/bin"])
     let killAt = arguments[3]
     let request = UpdateRequest(operation: .edit([.setDefaultAgents([.codex])]))
-    try await LifecycleOperations.$administratorDirectoryForTesting.withValue(admin) {
-      let review = try UpdateOperations.previewLifecycle(
-        request, intent: .install, environment: environment)
-      let attempted = await LifecycleOperations.$transactionCheckpointForTesting.withValue({ step in
-        if step == killAt { _ = kill(getpid(), SIGKILL) }
-      }) {
-        await UpdateOperations.perform(review)
+    try runAsync(functionalSync: functionalSync) {
+      try await LifecycleOperations.$administratorDirectoryForTesting.withValue(admin) {
+        let review = try UpdateOperations.previewLifecycle(
+          request, intent: .install, environment: environment)
+        let attempted = await LifecycleOperations.$transactionCheckpointForTesting.withValue({
+          step in
+          if step == killAt { _ = kill(getpid(), SIGKILL) }
+        }) {
+          await UpdateOperations.perform(review)
+        }
+        switch attempted {
+        case .completed(let operation): _ = try operation.package.result.get()
+        case .alreadyRunning: throw CoreError.invalidState("Synthetic review was already running.")
+        }
+        throw CoreError.invalidState("Synthetic crash checkpoint was not reached.")
       }
-      switch attempted {
-      case .completed(let operation): _ = try operation.package.result.get()
-      case .alreadyRunning: throw CoreError.invalidState("Synthetic review was already running.")
-      }
-      throw CoreError.invalidState("Synthetic crash checkpoint was not reached.")
     }
   } else if arguments[2] == "combined-crash" {
     _ = try UpdateOperations.withPreparedUpdate(
