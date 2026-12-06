@@ -5,6 +5,56 @@ import Synchronization
 package enum HostPluginConfigurationRoute {
   case codex, antigravityProject
 
+  package static let antigravityLocalPluginsPath =
+    ".agents/" + NativeTargetRoute.antigravityLocalPluginsDirectory
+
+  package struct AntigravityBundleCopy: Sendable {
+    package let id: String
+    package let source: URL
+    package let hash: String
+    package let executableFlags: [String: Bool]
+
+    package init(id: String, source: URL, hash: String, executableFlags: [String: Bool]) {
+      self.id = id
+      self.source = source
+      self.hash = hash
+      self.executableFlags = executableFlags
+    }
+  }
+
+  private static func antigravityBundleRoute(id: String) throws -> NativeTargetRoute {
+    try .named(.antigravityLocalPlugin, scope: .project, name: id)
+  }
+
+  package static func plannedAntigravityBundleURL(id: String, store: StateStore) throws -> URL {
+    try store.nativeTarget(for: antigravityBundleRoute(id: id)).url
+  }
+
+  package static func validateAntigravityBundleSpelling(id: String, at url: URL) throws {
+    let parent = try DirectoryAccessEvidence.captureOpening(at: url.deletingLastPathComponent())
+    guard let directory = parent.handle, try directory.info(id) != nil else { return }
+    guard try directory.names().contains(where: { $0.utf8.elementsEqual(id.utf8) }) else {
+      throw CoreError.unsupported(
+        "Antigravity plugin ID '\(id)' aliases an existing local bundle with a different spelling.")
+    }
+  }
+
+  package static func validateAntigravityBundleOverlap(
+    source: URL, project: URL, destination: URL
+  ) throws {
+    guard let sourcePath = PathSafety.realPath(source.path),
+      let projectPath = PathSafety.realPath(project.path)
+    else { throw CoreError.notFound("Antigravity project or plugin bundle") }
+    let target = PathSafety.realPath(destination.path) ?? destination.path
+    guard !PathSafety.isContained(projectPath, in: sourcePath),
+      !PathSafety.isContained(target, in: sourcePath),
+      !PathSafety.isContained(sourcePath, in: target)
+    else {
+      throw CoreError.unsupported(
+        "The external Antigravity bundle overlaps the project or its local copy destination.")
+    }
+  }
+
   private final class CommandDescriptors: Sendable {
     let values: Mutex<[Int32]>
     init(_ descriptors: [Int32]) { values = Mutex(descriptors) }
@@ -126,17 +176,43 @@ package enum HostPluginConfigurationRoute {
 
   package func edit(
     store: StateStore, maximumFileBytes: Int,
+    antigravityCopy: AntigravityBundleCopy? = nil,
     checkpoint: @escaping (String) throws -> Void = { _ in },
     transform: (Data?) throws -> Data?
   ) throws {
     try requireScope(store)
-    try store.withLock(footprint: [route(store.scope)]) {
+    guard antigravityCopy == nil || self == .antigravityProject else {
+      throw CoreError.unsupported("Local bundle copies require Antigravity project settings.")
+    }
+    let bundleRoute = try antigravityCopy.map { try Self.antigravityBundleRoute(id: $0.id) }
+    var footprint: Set<NativeTargetRoute> = [route(store.scope)]
+    if let bundleRoute { footprint.insert(bundleRoute) }
+    try store.withLock(footprint: footprint) {
       let target = try checkedTarget(store, forMutation: true)
       let before = try TargetPrecondition.readingFile(
         target.url, maximumFileBytes: maximumFileBytes)
-      guard let after = try transform(before.bytes), after != before.bytes else { return }
+      let after = try transform(before.bytes)
       let transaction = FileTransaction(store: store, checkpoint: checkpoint)
-      try transaction.replace(target.url, with: .data(after), expecting: before.evidence)
+      if let antigravityCopy, let bundleRoute {
+        let bundle = try store.nativeTarget(for: bundleRoute)
+        try requireProjectAuthority(bundle.url, store: store)
+        let beforeBundle = try TargetPrecondition(bundle.url)
+        try Self.validateAntigravityBundleSpelling(id: antigravityCopy.id, at: bundle.url)
+        try Self.validateAntigravityBundleOverlap(
+          source: antigravityCopy.source, project: store.environment.projectDirectory,
+          destination: bundle.url)
+        try transaction.replace(
+          bundle.url, with: .copy(antigravityCopy.source),
+          expectedHash: antigravityCopy.hash, executableFlags: antigravityCopy.executableFlags,
+          expecting: beforeBundle)
+      }
+      if let after, after != before.bytes {
+        try transaction.replace(target.url, with: .data(after), expecting: before.evidence)
+      } else if antigravityCopy != nil {
+        transaction.requireUnchanged(since: before.evidence)
+      } else {
+        return
+      }
       try transaction.commit()
     }
   }

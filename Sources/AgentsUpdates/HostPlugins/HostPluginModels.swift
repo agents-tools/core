@@ -2,7 +2,7 @@ import AgentsCore
 import Foundation
 
 public enum HostPluginDrift: String, Codable, Sendable {
-  case current, missing, enablement, unsupported, unverified
+  case current, missing, enablement, content, unsupported, unverified
 }
 
 public enum HostPluginOutcome: String, Codable, Sendable {

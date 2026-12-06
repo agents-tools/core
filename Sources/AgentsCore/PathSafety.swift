@@ -95,6 +95,33 @@ public enum PathSafety {
     return true
   }
 
+  /// A copied subtree keeps only relative links that stay inside it, dangling ones included.
+  package static func validateCopyLinks(_ source: URL) throws {
+    let files = FileManager.default
+    guard let root = realPath(source.path) else { throw CoreError.notFound(source.path) }
+    var directory: ObjCBool = false
+    guard files.fileExists(atPath: root, isDirectory: &directory), directory.boolValue else {
+      return
+    }
+    var traversalError: (any Error)?
+    guard
+      let entries = files.enumerator(
+        at: URL(fileURLWithPath: root), includingPropertiesForKeys: [.isSymbolicLinkKey],
+        errorHandler: { _, error in
+          traversalError = error
+          return false
+        })
+    else { throw CoreError.unsafePath("Cannot enumerate copied subtree: \(root)") }
+    for case let entry as URL in entries
+    where try entry.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == true {
+      entries.skipDescendants()
+      guard try linkStaysInside(entry, root: root) else {
+        throw CoreError.unsafePath("copy symlink escapes installed subtree: \(entry.path)")
+      }
+    }
+    if let traversalError { throw traversalError }
+  }
+
   /// A path's components split at `/` bytes, so no Unicode grapheme hides a separator; an
   /// absolute path yields a single nil.
   private static func components(_ path: String) -> [String?] {
@@ -110,9 +137,13 @@ public enum PathSafety {
   }
 
   package static func isContained(_ target: URL, in base: URL) -> Bool {
-    let basePath = base.standardizedFileURL.path
-    let targetPath = target.standardizedFileURL.path
-    return targetPath == basePath || targetPath.hasPrefix(basePath + "/")
+    isContained(target.standardizedFileURL.path, in: base.standardizedFileURL.path)
+  }
+
+  /// Compares resolved path spellings without a Foundation URL round trip.
+  package static func isContained(_ targetPath: String, in basePath: String) -> Bool {
+    let prefix = basePath.hasSuffix("/") ? basePath : basePath + "/"
+    return targetPath.utf8.elementsEqual(basePath.utf8) || targetPath.utf8.starts(with: prefix.utf8)
   }
 
   public static func sanitizeName(_ name: String) -> String {
@@ -132,7 +163,7 @@ public enum PathSafety {
     let baseComponents = URL(fileURLWithPath: base).standardizedFileURL.pathComponents
     var index = 0
     while index < pathComponents.count, index < baseComponents.count,
-      pathComponents[index] == baseComponents[index]
+      pathComponents[index].utf8.elementsEqual(baseComponents[index].utf8)
     {
       index += 1
     }

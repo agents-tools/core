@@ -90,6 +90,8 @@ public enum HostPluginExecutor {
     let preview: HostPluginPreview
     let commands: [Command]
     let edits: [HostPluginConfigurationChange]
+    let bundleCopy: HostPluginConfigurationRoute.AntigravityBundleCopy?
+    let ensuresLocalRegistration: Bool
   }
 
   private static func plan(
@@ -98,7 +100,9 @@ public enum HostPluginExecutor {
     var observed: ObservedHostPlugin?
     func report(
       _ drift: HostPluginDrift, _ reason: String? = nil, commands: [Command] = [],
-      changes: [HostPluginConfigurationChange] = [], edits: [HostPluginConfigurationChange] = []
+      changes: [HostPluginConfigurationChange] = [], edits: [HostPluginConfigurationChange] = [],
+      bundleCopy: HostPluginConfigurationRoute.AntigravityBundleCopy? = nil,
+      ensuresLocalRegistration: Bool = false
     ) -> Plan {
       let status = HostPluginStatus(
         agent: target.agent, scope: target.scope, claudeScope: target.claudeScope,
@@ -109,7 +113,8 @@ public enum HostPluginExecutor {
       return .init(
         preview: .init(
           status: status, commands: commands.map(\.argv), configurationChanges: changes),
-        commands: commands, edits: edits)
+        commands: commands, edits: edits, bundleCopy: bundleCopy,
+        ensuresLocalRegistration: ensuresLocalRegistration)
     }
     if let issue = target.issue { return report(issue.0, issue.1) }
     guard let id = target.id, let enabled = target.enabled else {
@@ -149,11 +154,42 @@ public enum HostPluginExecutor {
         }
       }
 
+      var bundleCopy: HostPluginConfigurationRoute.AntigravityBundleCopy?
+      var projectRegistration: String?
+      var external = false
+      var manifestDisabled = target.manifestDisabled
       if target.agent == .antigravity {
         if target.scope == .project, let bundle = target.bundle {
+          guard let physical = PathSafety.realPath(bundle.path),
+            let root = PathSafety.realPath(locations.project.path)
+          else {
+            return report(.unverified, "The Antigravity project or plugin bundle is unavailable.")
+          }
+          let source = URL(fileURLWithPath: physical)
+          external = !PathSafety.isContained(physical, in: root)
+          let destination =
+            external
+            ? try HostPluginConfigurationRoute.plannedAntigravityBundleURL(id: id, store: store)
+            : source
+          if external {
+            try HostPluginConfigurationRoute.validateAntigravityBundleSpelling(
+              id: id, at: destination)
+            try HostPluginConfigurationRoute.validateAntigravityBundleOverlap(
+              source: source, project: locations.project, destination: destination)
+          }
+          guard
+            let manifest = try HostPluginLocations.antigravityManifest(
+              at: source, boundary: external ? physical : root)
+          else {
+            return report(
+              .unsupported,
+              "The bundle has no readable Antigravity plugin manifest within its allowed root.")
+          }
+          manifestDisabled =
+            try HostPluginDocuments.boolean(manifest.hostValue(["disabled"])) ?? false
           if let registered = observed?.projectBundle {
-            guard let intended = PathSafety.realPath(bundle.path),
-              PathSafety.realPath(registered.path) == intended
+            guard let registeredPath = PathSafety.realPath(registered.path),
+              PathSafety.realPath(destination.path)?.utf8.elementsEqual(registeredPath.utf8) == true
             else {
               return report(
                 .unsupported,
@@ -161,6 +197,18 @@ public enum HostPluginExecutor {
             }
           } else {
             observed?.installed = false
+          }
+          if external {
+            bundleCopy = try antigravityCopy(id: id, source: source, destination: destination)
+            projectRegistration = try locations.antigravityRegistration(
+              for: id, registration: inventory.antigravityRegistration,
+              observed: observed?.projectBundle)
+          } else if observed?.installed != true {
+            projectRegistration =
+              source.lastPathComponent == id
+                && !PathSafety.isContained(bundle, in: locations.project)
+              ? PathSafety.relativePath(source.path, to: root)
+              : PathSafety.relativePath(bundle.path, to: locations.project.path)
           }
         }
         if enabled {
@@ -174,7 +222,7 @@ public enum HostPluginExecutor {
               .unsupported,
               "The Antigravity plugin is excluded by a personal or inherited discovery manifest.")
           }
-          if target.manifestDisabled || observed?.manifestDisabled == true {
+          if manifestDisabled || (bundleCopy == nil && observed?.manifestDisabled == true) {
             return report(.unsupported, "The Antigravity plugin manifest disables the plugin.")
           }
         }
@@ -193,7 +241,9 @@ public enum HostPluginExecutor {
             forMutation: missing)
         }
       }
-      if !missing && !toggle { return report(.current) }
+      if !missing && !toggle && bundleCopy == nil && projectRegistration == nil {
+        return report(.current)
+      }
       var commands: [Command] = []
       var changes: [HostPluginConfigurationChange] = []
       var edits: [HostPluginConfigurationChange] = []
@@ -265,16 +315,12 @@ public enum HostPluginExecutor {
             after: .boolean(enabled))
         }
       case .antigravity:
-        if missing {
-          guard let bundle = target.bundle else {
-            return report(
-              .unsupported,
-              "A project Antigravity plugin needs a local bundle or an existing installation.")
-          }
-          let root = locations.project.path
-          let path =
-            PathSafety.isContained(bundle, in: locations.project)
-            ? PathSafety.relativePath(bundle.path, to: root) : bundle.path
+        if missing && target.bundle == nil {
+          return report(
+            .unsupported,
+            "A project Antigravity plugin needs a local bundle or an existing installation.")
+        }
+        if let path = projectRegistration {
           change(
             locations.antigravityProject, key: ["entries"], before: nil, after: .appendPath(path),
             direct: true)
@@ -290,15 +336,52 @@ public enum HostPluginExecutor {
       default:
         return report(.unsupported, "This agent has no host plugin sync adapter.")
       }
-      let drift: HostPluginDrift =
-        missing
-        ? (observed?.installed == nil ? .unverified : .missing) : .enablement
-      return report(drift, commands: commands, changes: changes, edits: edits)
+      let drift: HostPluginDrift
+      if missing {
+        drift = observed?.installed == nil ? .unverified : .missing
+      } else if bundleCopy != nil {
+        drift = .content
+      } else {
+        drift = projectRegistration != nil ? .missing : .enablement
+      }
+      return report(
+        drift,
+        drift == .content ? "The local Antigravity copy differs from the declared bundle." : nil,
+        commands: commands, changes: changes, edits: edits, bundleCopy: bundleCopy,
+        ensuresLocalRegistration: external && (projectRegistration != nil || bundleCopy != nil))
     } catch CoreError.unsupported(let reason) {
+      return report(.unsupported, reason)
+    } catch CoreError.unsafePath(let reason)
+      where target.agent == .antigravity && target.scope == .project
+    {
       return report(.unsupported, reason)
     } catch {
       return report(.unverified, "Host plugin inventory could not be read.")
     }
+  }
+
+  private static func antigravityCopy(id: String, source: URL, destination: URL) throws
+    -> HostPluginConfigurationRoute.AntigravityBundleCopy?
+  {
+    let files = FileManager.default
+    guard (try? files.destinationOfSymbolicLink(atPath: destination.path)) == nil else {
+      throw CoreError.unsafePath("The local Antigravity bundle destination is a symbolic link.")
+    }
+    let hash = try FileHash.folderHash(source)
+    let flags = try FileHash.executableFlags(source)
+    var directory: ObjCBool = false
+    if files.fileExists(atPath: destination.path, isDirectory: &directory) {
+      guard directory.boolValue else {
+        throw CoreError.unsafePath("The local Antigravity bundle destination is not a directory.")
+      }
+      if try FileHash.folderHash(destination) == hash,
+        try FileHash.executableFlags(destination) == flags
+      {
+        try PathSafety.validateCopyLinks(destination)
+        return nil
+      }
+    }
+    return .init(id: id, source: source, hash: "sha256:" + hash, executableFlags: flags)
   }
 
   private static func sameMarketplace(_ observed: String, as expected: String) -> Bool {
@@ -390,21 +473,30 @@ public enum HostPluginExecutor {
         }
       }
 
-      if !current.edits.isEmpty {
+      if !current.edits.isEmpty || current.bundleCopy != nil {
         guard !edited else {
           return finish(.failed, "Host readback did not confirm the settings edit.")
         }
         edited = true
         do {
-          try edit(target: target, changes: current.edits, environment: locations.environment)
+          let bundleCopy = current.bundleCopy
+          try edit(
+            target: target, changes: current.edits, bundleCopy: bundleCopy,
+            ensuresLocalRegistration: current.ensuresLocalRegistration,
+            environment: locations.environment)
           current = plan(target, locations: locations)
-          if initial.preview.status.installed != true, current.preview.status.installed == true {
+          if current.preview.status.installed == true,
+            initial.preview.status.installed != true || bundleCopy != nil
+          {
             installed = true
           }
           continue
         } catch CoreError.unsupported(let reason) {
           current = plan(target, locations: locations)
           return finish(.unsupported, reason)
+        } catch CoreError.unsafePath(let reason) where target.agent == .antigravity {
+          current = plan(target, locations: locations)
+          return finish(.failed, reason)
         } catch {
           current = plan(target, locations: locations)
           return finish(.failed, "Host plugin settings could not be edited.")
@@ -422,16 +514,31 @@ public enum HostPluginExecutor {
 
   private static func edit(
     target: HostPluginTarget, changes: [HostPluginConfigurationChange],
+    bundleCopy: HostPluginConfigurationRoute.AntigravityBundleCopy?,
+    ensuresLocalRegistration: Bool,
     environment: RuntimeEnvironment
   ) throws {
     let store = StateStore(scope: target.scope, environment: environment)
     let codex = target.agent == .codex
     let route: HostPluginConfigurationRoute = codex ? .codex : .antigravityProject
-    try route.edit(store: store, maximumFileBytes: HostPluginDocuments.maximumBytes) { bytes in
+    try route.edit(
+      store: store, maximumFileBytes: HostPluginDocuments.maximumBytes, antigravityCopy: bundleCopy
+    ) { bytes in
       let document = try HostPluginDocuments.parse(
         bytes ?? Data((codex ? "" : "{}\n").utf8), format: codex ? .toml : .json)
       var edits: [NativeRegionEdit] = []
-      for change in changes {
+      var current = changes
+      if ensuresLocalRegistration, let id = target.id {
+        let locations = HostPluginLocations(environment: environment)
+        current.removeAll { $0.key == ["entries"] }
+        if let path = try locations.antigravityRegistration(for: id, document: document) {
+          current.append(
+            .init(
+              file: locations.antigravityProject, key: ["entries"], before: nil,
+              after: .appendPath(path)))
+        }
+      }
+      for change in current {
         let region = NativeRegion(keys: change.key)
         let existing = try document.read(region)
         let expected = existing.map(NativeExpectedRegion.owned) ?? .absent
@@ -441,11 +548,13 @@ public enum HostPluginExecutor {
           edits.append(.put(region: region, expected: expected, value: .boolean(desired)))
         case .appendPath(let path):
           let entries = try HostPluginDocuments.list(existing?.value)
-          guard
-            try !entries.contains(where: {
+          if !ensuresLocalRegistration,
+            try entries.contains(where: {
               try HostPluginDocuments.fields($0)["path"]?.hostString == path
             })
-          else { continue }
+          {
+            continue
+          }
           let entry = NativeValue.object(["path": .string(path)])
           if existing == nil {
             edits.append(.put(region: region, expected: .absent, value: .array([entry])))

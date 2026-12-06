@@ -483,6 +483,12 @@ bundle exports come from a verified snapshot. Existing registrations are
 reconciled against the host marketplace origin or registered project bundle
 path. Conflicting enablement declarations for one host, scope and plugin ID
 are surfaced before execution.
+Antigravity project discovery only admits bundles that resolve inside the
+project. Sync registers in-project bundles by relative path and copies
+external bundles into `.agents/local-plugins/`, updating `.agents/plugins.json`
+in the same transaction. Read-only inspection reports content or execute-bit
+drift in a local copy. Disabled project plugins use the registry's `exclude`
+list; Antigravity user-scope sync continues to use the host CLI.
 The combined update graph continues to freeze and replay `kind: plugin`
 through its existing resource and transaction path.
 

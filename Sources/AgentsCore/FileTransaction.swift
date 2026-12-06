@@ -75,6 +75,9 @@ package final class FileTransaction {
     var expectation = Expectation(hash: expectedHash, executableFlags: executableFlags)
     switch source {
     case .copy(let url):
+      if NativeTargetRoute.targetRoute(path)?.isAntigravityLocalPlugin == true {
+        try PathSafety.validateCopyLinks(url)
+      }
       expectation = try Self.copyExpectation(url, hash: expectedHash, flags: executableFlags)
     case .link(let url):
       expectation.linkDestination = Self.linkDestination(

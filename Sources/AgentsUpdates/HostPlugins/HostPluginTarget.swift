@@ -171,12 +171,61 @@ struct HostPluginTarget: Sendable {
       let key = [target.agent.rawValue, target.claudeScope?.rawValue ?? target.scope.rawValue, id]
       byPlugin[key, default: []].append(index)
     }
-    for indexes in byPlugin.values
-    where Set(indexes.compactMap { targets[$0].enabled }).count > 1 {
+    let project = PathSafety.realPath(environment.projectDirectory.path)
+    for indexes in byPlugin.values where indexes.count > 1 {
+      let candidates = indexes.map { targets[$0] }
+      let conflict: String
+      if Set(candidates.compactMap(\.enabled)).count > 1 {
+        conflict = "Host plugin declarations specify conflicting enabled states."
+      } else if scope == .project, candidates.first?.agent == .antigravity, let project {
+        let bundles = candidates.compactMap { $0.bundle.flatMap { PathSafety.realPath($0.path) } }
+        guard Set(bundles.map { Data($0.utf8) }).count > 1,
+          bundles.contains(where: { !PathSafety.isContained($0, in: project) })
+        else { continue }
+        conflict =
+          "Antigravity project declarations specify different sources for the same plugin ID."
+      } else {
+        continue
+      }
       for index in indexes {
-        targets[index].issue = (
-          .unsupported, "Host plugin declarations specify conflicting enabled states."
-        )
+        targets[index].issue = (.unsupported, conflict)
+      }
+    }
+    if scope == .project, let project {
+      let destinations = targets.indices.compactMap { index -> (index: Int, url: URL)? in
+        let target = targets[index]
+        guard target.issue == nil, target.agent == .antigravity, let id = target.id,
+          let bundle = target.bundle, let source = PathSafety.realPath(bundle.path),
+          !PathSafety.isContained(source, in: project),
+          let url = try? HostPluginConfigurationRoute.plannedAntigravityBundleURL(
+            id: id, store: store)
+        else { return nil }
+        return (index, url)
+      }
+      if destinations.count > 1, let parent = destinations.first?.url.deletingLastPathComponent() {
+        var existing = parent
+        while PathSafety.realPath(existing.path) == nil, existing.path != "/" {
+          existing.deleteLastPathComponent()
+        }
+        let caseSensitive = try? existing.resourceValues(forKeys: [
+          .volumeSupportsCaseSensitiveNamesKey
+        ])
+        .volumeSupportsCaseSensitiveNames
+        if caseSensitive != true {
+          let byName = Dictionary(grouping: destinations) {
+            $0.url.lastPathComponent.folding(
+              options: [.caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+          }
+          for aliases in byName.values
+          where Set(aliases.map { Data($0.url.lastPathComponent.utf8) }).count > 1 {
+            for entry in aliases {
+              targets[entry.index].issue = (
+                .unsupported,
+                "Antigravity project plugin IDs alias the same local copy destination."
+              )
+            }
+          }
+        }
       }
     }
     return targets
@@ -264,18 +313,31 @@ struct HostPluginTarget: Sendable {
         let bundle = try PathSafety.resolvedChild(base: discovery, subpath: path)
         guard let real = PathSafety.realPath(bundle.path),
           let admitted = PathSafety.realPath(sourceRoot.path),
-          PathSafety.isContained(URL(fileURLWithPath: real), in: URL(fileURLWithPath: admitted))
+          PathSafety.isContained(real, in: admitted)
         else {
           return target(issue: (.unverified, "The contained plugin bundle could not be read."))
         }
         if agent == .antigravity {
-          guard let manifest = try HostPluginLocations.antigravityManifest(at: bundle) else {
-            return target(issue: (.unsupported, "The bundle has no Antigravity plugin manifest."))
-          }
           let id = bundle.lastPathComponent
           guard HostPluginDocuments.safeID(id) else {
             return target(
               issue: (.unsupported, "The Antigravity plugin directory has an invalid name."))
+          }
+          let boundary =
+            scope == .project
+            ? HostPluginLocations.antigravityManifestBoundary(
+              bundle: real, project: environment.projectDirectory)
+            : nil
+          guard
+            let manifest = try HostPluginLocations.antigravityManifest(
+              at: bundle, boundary: boundary)
+          else {
+            return target(
+              id: id,
+              issue: (
+                .unsupported,
+                "The bundle has no readable Antigravity plugin manifest within its allowed root."
+              ))
           }
           let disabled = try HostPluginDocuments.boolean(manifest.hostValue(["disabled"])) ?? false
           return target(id: id, bundle: bundle, manifestDisabled: disabled)
