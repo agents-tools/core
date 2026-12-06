@@ -30,6 +30,22 @@ package enum HostPluginConfigurationRoute {
     try store.nativeTarget(for: antigravityBundleRoute(id: id)).url
   }
 
+  package static func validateAntigravityBundleOverlap(
+    source: URL, project: URL, destination: URL
+  ) throws {
+    guard let sourcePath = PathSafety.realPath(source.path),
+      let projectPath = PathSafety.realPath(project.path)
+    else { throw CoreError.notFound("Antigravity project or plugin bundle") }
+    let target = PathSafety.realPath(destination.path) ?? destination.path
+    guard !PathSafety.isContained(projectPath, in: sourcePath),
+      !PathSafety.isContained(target, in: sourcePath),
+      !PathSafety.isContained(sourcePath, in: target)
+    else {
+      throw CoreError.unsupported(
+        "The external Antigravity bundle overlaps the project or its local copy destination.")
+    }
+  }
+
   private final class CommandDescriptors: Sendable {
     let values: Mutex<[Int32]>
     init(_ descriptors: [Int32]) { values = Mutex(descriptors) }
@@ -171,6 +187,9 @@ package enum HostPluginConfigurationRoute {
       if let antigravityCopy, let bundleRoute {
         let bundle = try store.nativeTarget(for: bundleRoute)
         try requireProjectAuthority(bundle.url, store: store)
+        try Self.validateAntigravityBundleOverlap(
+          source: antigravityCopy.source, project: store.environment.projectDirectory,
+          destination: bundle.url)
         try transaction.replace(
           bundle.url, with: .copy(antigravityCopy.source),
           expectedHash: antigravityCopy.hash, executableFlags: antigravityCopy.executableFlags)

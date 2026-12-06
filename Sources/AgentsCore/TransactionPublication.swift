@@ -187,14 +187,23 @@ extension TransactionSession {
   {
     let checkStagedLinks =
       NativeTargetRoute.targetRoute(journal.entries[index].path)?.isAntigravityLocalPlugin == true
-    if !checkStagedLinks { try Self.validateCopy(source) }
+    if !checkStagedLinks { try PathSafety.validateCopyLinks(source) }
     let origin = source.resolvingSymlinksInPath()
+    if checkStagedLinks {
+      guard let sourcePath = PathSafety.realPath(origin.path),
+        let containerPath = PathSafety.realPath(container.url.path),
+        !PathSafety.isContained(containerPath, in: sourcePath)
+      else {
+        throw CoreError.unsafePath(
+          "The external Antigravity bundle overlaps its staging directory.")
+      }
+    }
     try container.copy(
       name, from: DirectoryHandle(at: origin.deletingLastPathComponent()),
       named: origin.lastPathComponent, syncParent: false
     ) { try emit(.copy(index, $0)) }
     if checkStagedLinks {
-      try Self.validateCopy(container.url.appendingPathComponent(name))
+      try PathSafety.validateCopyLinks(container.url.appendingPathComponent(name))
     }
   }
 
@@ -339,20 +348,4 @@ extension TransactionSession {
     return records
   }
 
-  /// A copied subtree keeps relative links that stay inside it, dangling ones included.
-  static func validateCopy(_ source: URL) throws {
-    guard let root = PathSafety.realPath(source.path),
-      let entries = FileManager.default.enumerator(
-        at: URL(fileURLWithPath: root), includingPropertiesForKeys: [.isSymbolicLinkKey])
-    else { return }
-    for case let entry as URL in entries {
-      if try entry.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == true {
-        entries.skipDescendants()
-        let destination = try FileManager.default.destinationOfSymbolicLink(atPath: entry.path)
-        guard !destination.hasPrefix("/"), try PathSafety.linkStaysInside(entry, root: root) else {
-          throw CoreError.unsafePath("copy symlink escapes installed subtree: \(entry.path)")
-        }
-      }
-    }
-  }
 }
