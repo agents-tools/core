@@ -159,7 +159,7 @@ extension TransactionSession {
       expectation.linkDestination = destination
       try container.link(name, destination: destination, syncParent: false)
     case .copy(let url):
-      try copy(url, named: name, index: index, container: container)
+      try copy(url, named: name, index: index, container: container, expectation: &expectation)
     case .prepared(let produce):
       let work = TransactionSlot.work.name(index)
       let directory = try container.makeDirectory(work, syncParent: false)
@@ -177,19 +177,20 @@ extension TransactionSession {
       }
       expectation = produced
       try emit(.stage(index, .workPrepared))
-      try copy(url, named: name, index: index, container: container)
+      try copy(url, named: name, index: index, container: container, expectation: &expectation)
     }
     return expectation
   }
 
-  private func copy(_ source: URL, named name: String, index: Int, container: DirectoryHandle)
-    throws
-  {
-    let checkStagedLinks =
+  private func copy(
+    _ source: URL, named name: String, index: Int, container: DirectoryHandle,
+    expectation: inout FileTransaction.Expectation
+  ) throws {
+    let isAntigravityBundle =
       NativeTargetRoute.targetRoute(journal.entries[index].path)?.isAntigravityLocalPlugin == true
-    if !checkStagedLinks { try PathSafety.validateCopyLinks(source) }
+    if !isAntigravityBundle { try PathSafety.validateCopyLinks(source) }
     let origin = source.resolvingSymlinksInPath()
-    if checkStagedLinks {
+    if isAntigravityBundle {
       guard let sourcePath = PathSafety.realPath(origin.path),
         let containerPath = PathSafety.realPath(container.url.path),
         !PathSafety.isContained(containerPath, in: sourcePath)
@@ -200,10 +201,11 @@ extension TransactionSession {
     }
     try container.copy(
       name, from: DirectoryHandle(at: origin.deletingLastPathComponent()),
-      named: origin.lastPathComponent, syncParent: false
+      named: origin.lastPathComponent, syncParent: false, readOnlyFiles: isAntigravityBundle
     ) { try emit(.copy(index, $0)) }
-    if checkStagedLinks {
+    if isAntigravityBundle {
       try PathSafety.validateCopyLinks(container.url.appendingPathComponent(name))
+      expectation.mode = expectation.mode.map { $0 | S_IRWXU }
     }
   }
 

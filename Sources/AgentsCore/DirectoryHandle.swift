@@ -939,9 +939,11 @@ package final class DirectoryHandle {
   }
 
   /// Copies through pinned descriptors, including modes, ACLs and extended attributes.
+  /// Read-only file copies keep directories owner-writable for replacement and disposal.
   func copy(
     _ name: String, from source: DirectoryHandle, named original: String,
     prefix: String = "", syncParent: Bool = true, durable: Bool = true,
+    readOnlyFiles: Bool = false,
     checkpoint: (CopyPoint) throws -> Void = { _ in }
   ) throws {
     let path = prefix.isEmpty ? name : prefix + "/" + name
@@ -965,11 +967,12 @@ package final class DirectoryHandle {
       for entry in try origin.names() {
         try destination.copy(
           entry, from: origin, named: entry, prefix: path, syncParent: false, durable: durable,
-          checkpoint: checkpoint
+          readOnlyFiles: readOnlyFiles, checkpoint: checkpoint
         )
       }
+      let mode = readOnlyFiles ? info.st_mode | S_IRWXU : info.st_mode
       try Self.copyMetadata(
-        from: origin.descriptor, to: destination.descriptor, mode: info.st_mode, durable: durable)
+        from: origin.descriptor, to: destination.descriptor, mode: mode, durable: durable)
     case S_IFLNK:
       try link(name, destination: source.readLink(original), syncParent: false)
       try checkpoint(CopyPoint(path: path, step: .linkCreated))
@@ -994,7 +997,8 @@ package final class DirectoryHandle {
       guard platform_copy_data(origin, destination) == 0 else {
         throw CoreError.invalidState("cannot copy file content")
       }
-      try Self.copyMetadata(from: origin, to: destination, mode: info.st_mode, durable: durable)
+      let mode = readOnlyFiles ? info.st_mode & ~0o222 : info.st_mode
+      try Self.copyMetadata(from: origin, to: destination, mode: mode, durable: durable)
     default: throw CoreError.unsafePath("unsupported filesystem entry: \(original)")
     }
     if durable && syncParent { try sync() }
