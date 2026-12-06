@@ -197,7 +197,8 @@ struct HostPluginTarget: Sendable {
         guard target.issue == nil, target.agent == .antigravity, let id = target.id,
           let bundle = target.bundle, let source = PathSafety.realPath(bundle.path),
           !PathSafety.isContained(source, in: project),
-          let url = try? HostPluginConfigurationRoute.antigravityBundleURL(id: id, store: store)
+          let url = try? HostPluginConfigurationRoute.plannedAntigravityBundleURL(
+            id: id, store: store)
         else { return nil }
         return (index, url)
       }

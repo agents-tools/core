@@ -26,13 +26,11 @@ package enum HostPluginConfigurationRoute {
     try .named(.antigravityLocalPlugin, scope: .project, name: id)
   }
 
-  package static func antigravityBundleURL(id: String, store: StateStore) throws -> URL {
-    let url = try store.nativeTarget(for: antigravityBundleRoute(id: id)).url
-    try validateAntigravityBundleSpelling(id: id, at: url)
-    return url
+  package static func plannedAntigravityBundleURL(id: String, store: StateStore) throws -> URL {
+    try store.nativeTarget(for: antigravityBundleRoute(id: id)).url
   }
 
-  private static func validateAntigravityBundleSpelling(id: String, at url: URL) throws {
+  package static func validateAntigravityBundleSpelling(id: String, at url: URL) throws {
     let parent = try DirectoryAccessEvidence.captureOpening(at: url.deletingLastPathComponent())
     guard let directory = parent.handle, try directory.info(id) != nil else { return }
     guard try directory.names().contains(where: { $0.utf8.elementsEqual(id.utf8) }) else {

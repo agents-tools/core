@@ -169,9 +169,11 @@ public enum HostPluginExecutor {
           external = !PathSafety.isContained(physical, in: root)
           let destination =
             external
-            ? try HostPluginConfigurationRoute.antigravityBundleURL(id: id, store: store)
+            ? try HostPluginConfigurationRoute.plannedAntigravityBundleURL(id: id, store: store)
             : source
           if external {
+            try HostPluginConfigurationRoute.validateAntigravityBundleSpelling(
+              id: id, at: destination)
             try HostPluginConfigurationRoute.validateAntigravityBundleOverlap(
               source: source, project: locations.project, destination: destination)
           }

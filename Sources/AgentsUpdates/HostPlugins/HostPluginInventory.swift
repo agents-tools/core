@@ -61,7 +61,7 @@ private struct AntigravityDiscoveryEntry {
 struct AntigravityProjectRegistration {
   fileprivate var entries: [AntigravityDiscoveryEntry] = []
   fileprivate var inheritedCatalog = false
-  fileprivate var admittedIDs: Set<Data> = []
+  fileprivate var admittedPaths: [Data: String] = [:]
 }
 
 struct HostPluginLocations: Sendable {
@@ -99,11 +99,13 @@ struct HostPluginLocations: Sendable {
     if registration.inheritedCatalog || !catalogEntries.isEmpty || !bundleEntries.isEmpty {
       return bundlePath
     }
-    // Opening the whole catalog would also expose siblings that are not registered now.
+    // A direct catalog entry can expose new siblings or shadow bundles discovered by inheritance.
     for candidate in try HostPluginDocuments.directory(catalog) {
       let name = candidate.lastPathComponent
-      if !name.utf8.elementsEqual(id.utf8), !registration.admittedIDs.contains(Data(name.utf8)),
-        Self.admittedAntigravityURL(candidate, projectRoot: projectRoot) != nil,
+      if !name.utf8.elementsEqual(id.utf8),
+        let physical = PathSafety.realPath(candidate.path),
+        PathSafety.isContained(physical, in: projectRoot),
+        registration.admittedPaths[Data(name.utf8)]?.utf8.elementsEqual(physical.utf8) != true,
         Self.isDirectory(candidate)
       {
         return bundlePath
@@ -590,7 +592,11 @@ struct HostPluginLocations: Sendable {
       at: project.appendingPathComponent(".agents/plugins"), projectRoot: root)
     bundles.merge(discovery.bundles) { first, _ in first }
     discovery.bundles = bundles
-    discovery.registration.admittedIDs = Set(bundles.keys.map { Data($0.utf8) })
+    discovery.registration.admittedPaths = Dictionary(
+      uniqueKeysWithValues:
+        bundles.compactMap { id, bundle in
+          PathSafety.realPath(bundle.url.path).map { (Data(id.utf8), $0) }
+        })
     return discovery
   }
 }
