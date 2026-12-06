@@ -178,6 +178,7 @@ package struct NativeTargetRoute: RawRepresentable, Hashable, Codable, Sendable 
     case claudeCommand, claudeAgent, claudeSkillPlugin
     case codexAgent, geminiCommand, geminiAgent, geminiExtension
     case cursorCommand, cursorAgent, cursorLocalPlugin
+    case antigravityLocalPlugin
   }
   package let rawValue: String
   private let fixed: FixedNativeTargetRoute?
@@ -216,6 +217,7 @@ package struct NativeTargetRoute: RawRepresentable, Hashable, Codable, Sendable 
       }),
       member == .claudeCommand || member == .geminiCommand || parts.count == 1,
       !(member == .cursorCommand && scope != .project),
+      !(member == .antigravityLocalPlugin && (scope != .project || name.hasPrefix("."))),
       !([Member.cursorLocalPlugin, .geminiExtension].contains(member) && scope != .user)
     else { throw CoreError.unsafePath("unregistered native member or scope") }
     return Self(member: member, scope: scope, name: name)
@@ -296,8 +298,13 @@ package struct NativeTargetRoute: RawRepresentable, Hashable, Codable, Sendable 
   package var shared: Bool { fixed?.shared ?? (memberScope == .user) }
   var isNamed: Bool { member != nil }
   package var isContainer: Bool {
-    member.map { [.claudeSkillPlugin, .cursorLocalPlugin, .geminiExtension].contains($0) } ?? false
+    member.map {
+      [.claudeSkillPlugin, .cursorLocalPlugin, .geminiExtension, .antigravityLocalPlugin].contains(
+        $0)
+    } ?? false
   }
+  var isAntigravityLocalPlugin: Bool { member == .antigravityLocalPlugin }
+  static let antigravityLocalPluginsDirectory = "local-plugins"
   func permits(_ scope: InstallScope) -> Bool {
     if let memberScope { return memberScope == scope }
     if fixed == .antigravityMCPUser { return scope == .user }
@@ -384,6 +391,11 @@ package struct NativeTargetRoute: RawRepresentable, Hashable, Codable, Sendable 
           environment, validateExistingOverride: validateExistingOverride), descendants: [])
     }
     let recipe = Self.memberRecipe(member!, scope: memberScope!)
+    if isAntigravityLocalPlugin {
+      return .init(
+        loader: environment.projectDirectory,
+        descendants: [".agents"] + recipe.container)
+    }
     return NativeRootAuthority(
       loader: try recipe.base.logicalDirectory(
         environment, validateExistingOverride: validateExistingOverride),
@@ -402,6 +414,7 @@ package struct NativeTargetRoute: RawRepresentable, Hashable, Codable, Sendable 
       base = scope == .project ? .geminiMCPProject : .geminiMCPUser
     case .cursorCommand, .cursorAgent, .cursorLocalPlugin:
       base = scope == .project ? .cursorMCPProject : .cursorMCPUser
+    case .antigravityLocalPlugin: base = .antigravityPluginsProject
     }
     let container: [String]
     switch member {
@@ -410,6 +423,7 @@ package struct NativeTargetRoute: RawRepresentable, Hashable, Codable, Sendable 
     case .claudeSkillPlugin: container = ["skills"]
     case .cursorLocalPlugin: container = ["plugins", "local"]
     case .geminiExtension: container = ["extensions"]
+    case .antigravityLocalPlugin: container = [antigravityLocalPluginsDirectory]
     }
     return (base, container)
   }
@@ -438,6 +452,7 @@ package struct NativeTargetRoute: RawRepresentable, Hashable, Codable, Sendable 
     }
     let members = Member.allCases.filter {
       !($0 == .cursorCommand && scope != .project)
+        && !($0 == .antigravityLocalPlugin && scope != .project)
         && !([Member.cursorLocalPlugin, .geminiExtension].contains($0) && scope != .user)
     }.map { member in
       let recipe = memberRecipe(member, scope: scope)

@@ -171,12 +171,24 @@ struct HostPluginTarget: Sendable {
       let key = [target.agent.rawValue, target.claudeScope?.rawValue ?? target.scope.rawValue, id]
       byPlugin[key, default: []].append(index)
     }
-    for indexes in byPlugin.values
-    where Set(indexes.compactMap { targets[$0].enabled }).count > 1 {
+    let project = environment.projectDirectory.resolvingSymlinksInPath()
+    for indexes in byPlugin.values where indexes.count > 1 {
+      let candidates = indexes.map { targets[$0] }
+      let conflict: String
+      if Set(candidates.compactMap(\.enabled)).count > 1 {
+        conflict = "Host plugin declarations specify conflicting enabled states."
+      } else if scope == .project, candidates.first?.agent == .antigravity {
+        let bundles = Set(candidates.compactMap { $0.bundle?.resolvingSymlinksInPath() })
+        guard bundles.count > 1,
+          bundles.contains(where: { !PathSafety.isContained($0, in: project) })
+        else { continue }
+        conflict =
+          "Antigravity project declarations specify different sources for the same plugin ID."
+      } else {
+        continue
+      }
       for index in indexes {
-        targets[index].issue = (
-          .unsupported, "Host plugin declarations specify conflicting enabled states."
-        )
+        targets[index].issue = (.unsupported, conflict)
       }
     }
     return targets

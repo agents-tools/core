@@ -149,7 +149,7 @@ package struct StatePrecondition: PreparedEvidence {
 }
 
 /// The generation captured by a plan is also the journal's expected preimage.
-package struct TargetPrecondition: Sendable {
+package struct TargetPrecondition: Sendable, PreparedEvidence {
   package let url: URL
   let snapshot: FileSnapshot?
   let size: FileSnapshot.CaptureSize
@@ -273,6 +273,10 @@ package struct TargetPrecondition: Sendable {
     } else {
       try validateSnapshot()
     }
+  }
+
+  package func validate(excludingTargets targets: Set<String>) throws {
+    if !targets.contains(url.path) { try validate() }
   }
 
   func validateSnapshot(parent: DirectoryHandle? = nil) throws {

@@ -185,12 +185,17 @@ extension TransactionSession {
   private func copy(_ source: URL, named name: String, index: Int, container: DirectoryHandle)
     throws
   {
-    try Self.validateCopy(source)
+    let checkStagedLinks =
+      NativeTargetRoute.targetRoute(journal.entries[index].path)?.isAntigravityLocalPlugin == true
+    if !checkStagedLinks { try Self.validateCopy(source) }
     let origin = source.resolvingSymlinksInPath()
     try container.copy(
       name, from: DirectoryHandle(at: origin.deletingLastPathComponent()),
       named: origin.lastPathComponent, syncParent: false
     ) { try emit(.copy(index, $0)) }
+    if checkStagedLinks {
+      try Self.validateCopy(container.url.appendingPathComponent(name))
+    }
   }
 
   private func verify(
@@ -335,7 +340,7 @@ extension TransactionSession {
   }
 
   /// A copied subtree keeps relative links that stay inside it, dangling ones included.
-  private static func validateCopy(_ source: URL) throws {
+  static func validateCopy(_ source: URL) throws {
     guard let root = PathSafety.realPath(source.path),
       let entries = FileManager.default.enumerator(
         at: URL(fileURLWithPath: root), includingPropertiesForKeys: [.isSymbolicLinkKey])

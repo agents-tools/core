@@ -21,6 +21,7 @@ struct HostPluginInventory {
   var declaredMarketplaces: [String: [String?]] = [:]
   var exclusions: [String] = []
   var inheritedExclusions: Set<String> = []
+  var registersLocalPlugins = false
 }
 
 struct HostPluginLocations: Sendable {
@@ -298,24 +299,30 @@ struct HostPluginLocations: Sendable {
     let config = try HostPluginDocuments.read(antigravityUser.appendingPathComponent("config.json"))
     let settings = try HostPluginDocuments.fields(config?.hostValue(["plugins"]))
     var user = try antigravityBundles(at: antigravityUser.appendingPathComponent("plugins"))
-    var discovery = AntigravityDiscoveryTraversal()
+    var personalTraversal = AntigravityDiscoveryTraversal(projectRoot: nil)
     let personal = try antigravityEntries(
       in: antigravityUser.appendingPathComponent("plugins.json"),
-      base: antigravityUser, depth: 0, traversal: &discovery)
+      base: antigravityUser, depth: 0, traversal: &personalTraversal)
     user.merge(personal.bundles) { first, _ in first }
     var project: [String: AntigravityBundle] = [:]
     var exclusions: [String] = []
     var inheritedExclusions = personal.exclusions
-    if scope == .project {
-      project = try antigravityBundles(at: self.project.appendingPathComponent(".agents/plugins"))
+    var registersLocalPlugins = false
+    if scope == .project, let realRoot = PathSafety.realPath(self.project.path) {
+      let projectRoot = URL(fileURLWithPath: realRoot)
+      var projectTraversal = AntigravityDiscoveryTraversal(projectRoot: projectRoot)
+      project = try antigravityBundles(
+        at: self.project.appendingPathComponent(".agents/plugins"), projectRoot: projectRoot)
       let discoveries = try antigravityEntries(
-        in: antigravityProject, base: self.project, depth: 0, traversal: &discovery)
+        in: antigravityProject, base: self.project, depth: 0, traversal: &projectTraversal)
       project.merge(discoveries.bundles) { first, _ in first }
       exclusions = discoveries.ownExclusions
       inheritedExclusions.formUnion(discoveries.inheritedExclusions)
+      registersLocalPlugins = discoveries.registersLocalPlugins
     }
     var result = HostPluginInventory(
-      exclusions: exclusions, inheritedExclusions: inheritedExclusions)
+      exclusions: exclusions, inheritedExclusions: inheritedExclusions,
+      registersLocalPlugins: registersLocalPlugins)
     for id in Set(user.keys).union(project.keys).union(settings.keys).sorted() {
       let global = user[id]
       let local = project[id]
@@ -345,24 +352,45 @@ struct HostPluginLocations: Sendable {
 
   private typealias AntigravityBundle = (name: String, url: URL, disabled: Bool)
 
-  private func antigravityBundles(at root: URL) throws -> [String: AntigravityBundle] {
+  private static func admittedAntigravityURL(_ url: URL, projectRoot: URL?) -> URL? {
+    guard let projectRoot else { return url }
+    guard !url.path.utf8.contains(0), let real = PathSafety.realPath(url.path) else { return nil }
+    let physical = URL(fileURLWithPath: real)
+    guard PathSafety.isContained(physical, in: projectRoot) else { return nil }
+    let standard = url.standardizedFileURL
+    // Keep an admitted alias for its directory ID, unless normalization changes its referent.
+    return standard.path == url.path || PathSafety.realPath(standard.path) == real
+      ? standard : physical
+  }
+
+  private func antigravityBundles(at root: URL, projectRoot: URL? = nil) throws
+    -> [String: AntigravityBundle]
+  {
+    guard let root = Self.admittedAntigravityURL(root, projectRoot: projectRoot) else { return [:] }
     var result: [String: AntigravityBundle] = [:]
-    for url in try HostPluginDocuments.directory(root) where Self.isDirectory(url) {
-      result[url.lastPathComponent] = try antigravityBundle(at: url)
+    for candidate in try HostPluginDocuments.directory(root) {
+      guard let url = Self.admittedAntigravityURL(candidate, projectRoot: projectRoot),
+        Self.isDirectory(url)
+      else { continue }
+      result[url.lastPathComponent] = try antigravityBundle(at: url, projectRoot: projectRoot)
     }
     return result
   }
 
-  private func antigravityBundle(at root: URL) throws -> AntigravityBundle? {
-    guard let manifest = try Self.antigravityManifest(at: root) else { return nil }
+  private func antigravityBundle(at root: URL, projectRoot: URL?) throws -> AntigravityBundle? {
+    guard let manifest = try Self.antigravityManifest(at: root, projectRoot: projectRoot)
+    else { return nil }
     let name = try manifest.hostValue(["name"])?.hostString ?? root.lastPathComponent
     let disabled = try HostPluginDocuments.boolean(manifest.hostValue(["disabled"])) ?? false
     return (name, root, disabled)
   }
 
-  static func antigravityManifest(at root: URL) throws -> NativeDocument? {
+  static func antigravityManifest(at root: URL, projectRoot: URL? = nil) throws -> NativeDocument? {
     for path in [".antigravity-plugin/plugin.json", "plugin.json"] {
-      if let manifest = try HostPluginDocuments.read(root.appendingPathComponent(path)) {
+      if let file = admittedAntigravityURL(
+        root.appendingPathComponent(path), projectRoot: projectRoot),
+        let manifest = try HostPluginDocuments.read(file)
+      {
         return manifest
       }
     }
@@ -373,10 +401,12 @@ struct HostPluginLocations: Sendable {
     var bundles: [String: AntigravityBundle] = [:]
     var ownExclusions: [String] = []
     var inheritedExclusions: Set<String> = []
+    var registersLocalPlugins = false
     var exclusions: Set<String> { inheritedExclusions.union(ownExclusions) }
   }
 
   private struct AntigravityDiscoveryTraversal {
+    let projectRoot: URL?
     var active = Set<String>()
     var read: [[String]: AntigravityDiscoveries] = [:]
   }
@@ -384,22 +414,30 @@ struct HostPluginLocations: Sendable {
   private func antigravityEntries(
     in file: URL, base: URL, depth: Int, traversal: inout AntigravityDiscoveryTraversal
   ) throws -> AntigravityDiscoveries {
+    let projectRoot = traversal.projectRoot
+    guard let file = Self.admittedAntigravityURL(file, projectRoot: projectRoot) else {
+      return .init()
+    }
     guard depth < 16 else {
       throw CoreError.invalidState("plugin discovery inheritance is too deep")
     }
-    let filePath = file.resolvingSymlinksInPath().path
+    let filePath =
+      (projectRoot == nil ? nil : PathSafety.realPath(file.path))
+      ?? file.resolvingSymlinksInPath().path
     let key = [filePath, base.path]
     if let cached = traversal.read[key] { return cached }
     guard traversal.active.insert(filePath).inserted else { return .init() }
     defer { traversal.active.remove(filePath) }
-    guard let manifest = try HostPluginDocuments.read(file) else {
+    let readable = projectRoot == nil ? file : URL(fileURLWithPath: filePath)
+    guard let manifest = try HostPluginDocuments.read(readable) else {
       traversal.read[key] = .init()
       return .init()
     }
     func resolved(_ text: String) -> URL {
-      text.hasPrefix("/")
-        ? URL(fileURLWithPath: text).standardizedFileURL
-        : base.appendingPathComponent(text).standardizedFileURL
+      let path = text.hasPrefix("/") ? text : base.path + "/" + text
+      let url = URL(fileURLWithPath: path)
+      // Check project paths in kernel order, before lexical normalization can hide a symlink.
+      return projectRoot == nil ? url.standardizedFileURL : url
     }
     var result = AntigravityDiscoveries(
       ownExclusions: try HostPluginDocuments.strings(manifest.hostValue(["exclude"])))
@@ -407,9 +445,16 @@ struct HostPluginLocations: Sendable {
       for entry in try HostPluginDocuments.list(manifest.hostValue([key])) {
         let fields = try HostPluginDocuments.fields(entry)
         guard let path = fields["path"]?.hostString, !path.isEmpty else { continue }
-        let source = resolved(path)
         let include = try HostPluginDocuments.strings(fields["include_only"])
         let exclude = try HostPluginDocuments.strings(fields["exclude"])
+        if projectRoot != nil, key == "entries",
+          path == HostPluginConfigurationRoute.antigravityLocalPluginsPath,
+          include.isEmpty, exclude.isEmpty
+        {
+          result.registersLocalPlugins = true
+        }
+        guard let source = Self.admittedAntigravityURL(resolved(path), projectRoot: projectRoot)
+        else { continue }
         let candidates: [String: AntigravityBundle]
         if key == "inherits" {
           let parent = source.deletingLastPathComponent()
@@ -419,10 +464,10 @@ struct HostPluginLocations: Sendable {
             in: source, base: root, depth: depth + 1, traversal: &traversal)
           candidates = inherited.bundles
           result.inheritedExclusions.formUnion(inherited.exclusions)
-        } else if let bundle = try antigravityBundle(at: source) {
+        } else if let bundle = try antigravityBundle(at: source, projectRoot: projectRoot) {
           candidates = [source.lastPathComponent: bundle]
         } else {
-          candidates = try antigravityBundles(at: source)
+          candidates = try antigravityBundles(at: source, projectRoot: projectRoot)
         }
         for (id, bundle) in candidates
         where result.bundles[id] == nil
