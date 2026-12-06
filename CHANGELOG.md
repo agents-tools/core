@@ -6,6 +6,18 @@ publication follows the [release checklist](Documentation/Reference/Release.md).
 
 ## Unreleased
 
+## 0.3.6
+
+### Fixed
+
+- Materialize external Antigravity project plugin bundles into
+  `.agents/local-plugins/<id>` and register them via workspace-relative
+  `.agents/plugins.json` entries so project-scoped plugins stay within the
+  active project root.
+- Clear POSIX write bits (`0o222`) on materialized Antigravity project plugin
+  regular files while keeping directories owner-writable (`0o700`), and detect
+  POSIX mode drift during `hostPlugin` preview and sync.
+
 ## 0.3.5
 
 ### Changed
