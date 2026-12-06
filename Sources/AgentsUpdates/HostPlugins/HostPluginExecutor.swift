@@ -198,8 +198,9 @@ public enum HostPluginExecutor {
           }
           if external {
             bundleCopy = try antigravityCopy(id: id, source: source, destination: destination)
-            projectRegistration = inventory.antigravityRegistration.addition(
-              for: id, in: locations.project, observed: observed?.projectBundle)
+            projectRegistration = try locations.antigravityRegistration(
+              for: id, registration: inventory.antigravityRegistration,
+              observed: observed?.projectBundle)
           } else if observed?.installed != true {
             projectRegistration =
               source.lastPathComponent == id

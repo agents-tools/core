@@ -61,33 +61,56 @@ private struct AntigravityDiscoveryEntry {
 struct AntigravityProjectRegistration {
   fileprivate var entries: [AntigravityDiscoveryEntry] = []
   fileprivate var inheritedCatalog = false
-
-  func addition(for id: String, in project: URL, observed: URL?) -> String? {
-    let catalogPath = HostPluginConfigurationRoute.antigravityLocalPluginsPath
-    let bundlePath = catalogPath + "/" + id
-    let catalog = project.appendingPathComponent(catalogPath)
-    let bundle = project.appendingPathComponent(bundlePath)
-    if let observed, let physical = PathSafety.realPath(observed.path),
-      PathSafety.realPath(bundle.path)?.utf8.elementsEqual(physical.utf8) == true
-    {
-      return nil
-    }
-    let catalogEntries = entries.filter { $0.points(to: catalog, relativeTo: project) }
-    let bundleEntries = entries.filter { $0.points(to: bundle, relativeTo: project) }
-    if catalogEntries.contains(where: { $0.admits(id) })
-      || bundleEntries.contains(where: { $0.admits(id) })
-    {
-      return nil
-    }
-    // A targeted registration does not change discovery for siblings filtered by existing entries.
-    return inheritedCatalog || !catalogEntries.isEmpty || !bundleEntries.isEmpty
-      ? bundlePath : catalogPath
-  }
+  fileprivate var admittedIDs: Set<Data> = []
 }
 
 struct HostPluginLocations: Sendable {
   let environment: RuntimeEnvironment
   var project: URL { environment.projectDirectory }
+
+  func antigravityRegistration(
+    for id: String, registration: AntigravityProjectRegistration, observed: URL?
+  ) throws -> String? {
+    let catalogPath = HostPluginConfigurationRoute.antigravityLocalPluginsPath
+    let bundlePath = catalogPath + "/" + id
+    let catalog = project.appendingPathComponent(catalogPath)
+    let bundle = project.appendingPathComponent(bundlePath)
+    if let observed, observed.lastPathComponent.utf8.elementsEqual(id.utf8),
+      let physical = PathSafety.realPath(observed.path),
+      PathSafety.realPath(bundle.path)?.utf8.elementsEqual(physical.utf8) == true
+    {
+      return nil
+    }
+    guard let projectRoot = PathSafety.realPath(project.path) else {
+      throw CoreError.notFound(project.path)
+    }
+    let catalogEntries = registration.entries.filter { $0.points(to: catalog, relativeTo: project) }
+    let bundleEntries = registration.entries.filter { $0.points(to: bundle, relativeTo: project) }
+    if catalogEntries.contains(where: { $0.admits(id) })
+      || bundleEntries.contains(where: { entry in
+        let url = entry.url(relativeTo: project)
+        let exposed =
+          Self.admittedAntigravityURL(url, projectRoot: projectRoot) ?? url.standardizedFileURL
+        return exposed.lastPathComponent.utf8.elementsEqual(id.utf8) && entry.admits(id)
+      })
+    {
+      return nil
+    }
+    if registration.inheritedCatalog || !catalogEntries.isEmpty || !bundleEntries.isEmpty {
+      return bundlePath
+    }
+    // Opening the whole catalog would also expose siblings that are not registered now.
+    for candidate in try HostPluginDocuments.directory(catalog) {
+      let name = candidate.lastPathComponent
+      if !name.utf8.elementsEqual(id.utf8), !registration.admittedIDs.contains(Data(name.utf8)),
+        Self.admittedAntigravityURL(candidate, projectRoot: projectRoot) != nil,
+        Self.isDirectory(candidate)
+      {
+        return bundlePath
+      }
+    }
+    return catalogPath
+  }
   var codexUser: URL {
     AgentRegistry.userSkillsDirectory(for: .codex, environment: environment)
       .deletingLastPathComponent()
@@ -370,12 +393,8 @@ struct HostPluginLocations: Sendable {
     var inheritedExclusions = personal.exclusions
     var registration = AntigravityProjectRegistration()
     if scope == .project, let projectRoot = PathSafety.realPath(self.project.path) {
-      var projectTraversal = AntigravityDiscoveryTraversal(projectRoot: projectRoot)
-      project = try antigravityBundles(
-        at: self.project.appendingPathComponent(".agents/plugins"), projectRoot: projectRoot)
-      let discoveries = try antigravityEntries(
-        in: antigravityProject, base: self.project, depth: 0, traversal: &projectTraversal)
-      project.merge(discoveries.bundles) { first, _ in first }
+      let discoveries = try antigravityProjectDiscoveries(root: projectRoot)
+      project = discoveries.bundles
       exclusions = discoveries.ownExclusions
       inheritedExclusions.formUnion(discoveries.inheritedExclusions)
       registration = discoveries.registration
@@ -556,11 +575,23 @@ struct HostPluginLocations: Sendable {
     guard let root = PathSafety.realPath(project.path) else {
       throw CoreError.notFound(project.path)
     }
+    let discovery = try antigravityProjectDiscoveries(root: root, document: document)
+    return try antigravityRegistration(
+      for: id, registration: discovery.registration, observed: discovery.bundles[id]?.url)
+  }
+
+  private func antigravityProjectDiscoveries(root: String, document: NativeDocument? = nil) throws
+    -> AntigravityDiscoveries
+  {
     var traversal = AntigravityDiscoveryTraversal(projectRoot: root)
-    let discovery = try antigravityEntries(
+    var discovery = try antigravityEntries(
       in: antigravityProject, base: project, depth: 0, traversal: &traversal, document: document)
-    return discovery.registration.addition(
-      for: id, in: project, observed: discovery.bundles[id]?.url)
+    var bundles = try antigravityBundles(
+      at: project.appendingPathComponent(".agents/plugins"), projectRoot: root)
+    bundles.merge(discovery.bundles) { first, _ in first }
+    discovery.bundles = bundles
+    discovery.registration.admittedIDs = Set(bundles.keys.map { Data($0.utf8) })
+    return discovery
   }
 }
 

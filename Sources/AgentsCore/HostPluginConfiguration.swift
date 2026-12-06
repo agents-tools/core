@@ -27,7 +27,18 @@ package enum HostPluginConfigurationRoute {
   }
 
   package static func antigravityBundleURL(id: String, store: StateStore) throws -> URL {
-    try store.nativeTarget(for: antigravityBundleRoute(id: id)).url
+    let url = try store.nativeTarget(for: antigravityBundleRoute(id: id)).url
+    try validateAntigravityBundleSpelling(id: id, at: url)
+    return url
+  }
+
+  private static func validateAntigravityBundleSpelling(id: String, at url: URL) throws {
+    let parent = try DirectoryAccessEvidence.captureOpening(at: url.deletingLastPathComponent())
+    guard let directory = parent.handle, try directory.info(id) != nil else { return }
+    guard try directory.names().contains(where: { $0.utf8.elementsEqual(id.utf8) }) else {
+      throw CoreError.unsupported(
+        "Antigravity plugin ID '\(id)' aliases an existing local bundle with a different spelling.")
+    }
   }
 
   package static func validateAntigravityBundleOverlap(
@@ -187,12 +198,15 @@ package enum HostPluginConfigurationRoute {
       if let antigravityCopy, let bundleRoute {
         let bundle = try store.nativeTarget(for: bundleRoute)
         try requireProjectAuthority(bundle.url, store: store)
+        let beforeBundle = try TargetPrecondition(bundle.url)
+        try Self.validateAntigravityBundleSpelling(id: antigravityCopy.id, at: bundle.url)
         try Self.validateAntigravityBundleOverlap(
           source: antigravityCopy.source, project: store.environment.projectDirectory,
           destination: bundle.url)
         try transaction.replace(
           bundle.url, with: .copy(antigravityCopy.source),
-          expectedHash: antigravityCopy.hash, executableFlags: antigravityCopy.executableFlags)
+          expectedHash: antigravityCopy.hash, executableFlags: antigravityCopy.executableFlags,
+          expecting: beforeBundle)
       }
       if let after, after != before.bytes {
         try transaction.replace(target.url, with: .data(after), expecting: before.evidence)

@@ -431,6 +431,114 @@ struct HostPluginExecutorTests {
     #expect(await runner.calls.isEmpty)
   }
 
+  @Test func antigravityCaseAliasCannotOverwriteAPreviouslyInstalledBundle() async throws {
+    let fixture = try HostPluginFixture()
+    try fixture.declare(
+      """
+      sources: {pack: {path: ../first}}
+      components:
+        - {kind: hostPlugin, name: first, source: pack, path: Review, agents: [antigravity]}
+      """)
+    let original = #"{"name":"first"}"#
+    try fixture.write(original, at: fixture.root.appendingPathComponent("first/Review/plugin.json"))
+    let runner = RecordingHostRunner { _, _ in .failed }
+    let installed = try await HostPluginExecutor.sync(
+      agents: [.antigravity], apply: true, environment: fixture.environment, runner: runner)
+    #expect(installed.first?.outcome == .installed)
+
+    _ = try fixture.declareExternalAntigravityBundle()
+    let catalog = fixture.project.appendingPathComponent(".agents/local-plugins")
+    let aliases = FileManager.default.fileExists(
+      atPath: catalog.appendingPathComponent("review").path)
+    let before = try FileHash.folderHash(fixture.project)
+    let preview = try HostPluginExecutor.preview(
+      agents: [.antigravity], environment: fixture.environment)
+    let result = try await HostPluginExecutor.sync(
+      agents: [.antigravity], apply: true, environment: fixture.environment, runner: runner)
+    if aliases {
+      #expect(preview.first?.status.drift == .unsupported)
+      #expect(preview.first?.status.diagnostic?.contains("different spelling") == true)
+      #expect(result.first?.outcome == .unsupported)
+      #expect(try FileHash.folderHash(fixture.project) == before)
+    } else {
+      #expect(result.first?.outcome == .installed)
+    }
+    #expect(
+      try String(contentsOf: catalog.appendingPathComponent("Review/plugin.json"), encoding: .utf8)
+        == original)
+    #expect(await runner.calls.isEmpty)
+  }
+
+  @Test(arguments: [
+    #"{"entries":[{"path":".agents/local-plugins/other","exclude":["other"]}]}"#,
+    #"{"entries":[]}"#,
+  ])
+  func antigravityExternalRegistrationDoesNotExposeUnadmittedSibling(_ original: String)
+    async throws
+  {
+    let fixture = try HostPluginFixture()
+    _ = try fixture.declareExternalAntigravityBundle()
+    let native = fixture.project.appendingPathComponent(".agents")
+    let registry = native.appendingPathComponent("plugins.json")
+    try fixture.write("{}", at: native.appendingPathComponent("local-plugins/other/plugin.json"))
+    try fixture.write(original, at: registry)
+    let runner = RecordingHostRunner { _, _ in .failed }
+    let preview = try HostPluginExecutor.preview(
+      agents: [.antigravity], environment: fixture.environment)
+    #expect(
+      preview.first?.configurationChanges.first?.after
+        == .appendPath(".agents/local-plugins/review"))
+    let result = try await HostPluginExecutor.sync(
+      agents: [.antigravity], apply: true, environment: fixture.environment, runner: runner)
+    #expect(result.first?.status.effectiveEnabled == true)
+    #expect(result.first?.status.drift == .current)
+    let inspection = try HostPluginExecutor.inspect(
+      agents: [.antigravity], environment: fixture.environment)
+    #expect(inspection.allSatisfy { $0.pluginId != "other" })
+    let json = try #require(
+      JSONSerialization.jsonObject(with: Data(contentsOf: registry)) as? [String: Any])
+    let entries = try #require(json["entries"] as? [[String: Any]])
+    let before = try #require(
+      JSONSerialization.jsonObject(with: Data(original.utf8)) as? [String: Any])
+    let priorEntries = try #require(before["entries"] as? [[String: Any]])
+    #expect(
+      entries.map { NSDictionary(dictionary: $0) }
+        == (priorEntries + [["path": ".agents/local-plugins/review"]]).map {
+          NSDictionary(dictionary: $0)
+        })
+  }
+
+  @Test func antigravityDirectAliasDoesNotRegisterTheDestinationID() async throws {
+    let fixture = try HostPluginFixture()
+    let source = try fixture.declareExternalAntigravityBundle()
+    let catalog = fixture.project.appendingPathComponent(".agents/local-plugins")
+    let bundle = catalog.appendingPathComponent("review")
+    try FileManager.default.createDirectory(at: catalog, withIntermediateDirectories: true)
+    try FileManager.default.copyItem(at: source, to: bundle)
+    let aliases = fixture.project.appendingPathComponent("aliases")
+    try FileManager.default.createDirectory(at: aliases, withIntermediateDirectories: true)
+    try FileManager.default.createSymbolicLink(
+      at: aliases.appendingPathComponent("short"), withDestinationURL: bundle)
+    let registry = fixture.project.appendingPathComponent(".agents/plugins.json")
+    try fixture.write(#"{"entries":[{"path":"aliases/short"}]}"#, at: registry)
+    let preview = try HostPluginExecutor.preview(
+      agents: [.antigravity], environment: fixture.environment)
+    #expect(preview.first?.status.drift == .missing)
+    #expect(
+      preview.first?.configurationChanges.first?.after
+        == .appendPath(".agents/local-plugins/review"))
+    let runner = RecordingHostRunner { _, _ in .failed }
+    let result = try await HostPluginExecutor.sync(
+      agents: [.antigravity], apply: true, environment: fixture.environment, runner: runner)
+    #expect(result.first?.status.effectiveEnabled == true)
+    #expect(result.first?.status.drift == .current)
+    let json = try #require(
+      JSONSerialization.jsonObject(with: Data(contentsOf: registry)) as? [String: Any])
+    #expect(
+      (json["entries"] as? [[String: String]])?.compactMap { $0["path"] }
+        == ["aliases/short", ".agents/local-plugins/review"])
+  }
+
   @Test(arguments: [
     #""exclude":["other"]"#, #""exclude":["other","review"]"#,
     #""include_only":["kept"]"#,
