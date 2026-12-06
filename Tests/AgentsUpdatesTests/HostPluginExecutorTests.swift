@@ -355,6 +355,47 @@ struct HostPluginExecutorTests {
     #expect(await runner.calls.isEmpty)
   }
 
+  @Test(arguments: ["plugin.json", "scripts/check", ".", "scripts"])
+  func antigravityExternalProjectBundleRefreshesPermissionDrift(_ path: String) async throws {
+    let fixture = try HostPluginFixture()
+    let source = try fixture.declareExternalAntigravityBundle()
+    let script = source.appendingPathComponent("scripts/check")
+    try fixture.write("check", at: script)
+    try #require(chmod(source.appendingPathComponent("plugin.json").path, 0o644) == 0)
+    try #require(chmod(script.path, 0o751) == 0)
+    let destination = fixture.project.appendingPathComponent(".agents/local-plugins/review")
+    let runner = RecordingHostRunner { _, _ in .failed }
+
+    func apply() async throws -> HostPluginSyncResult {
+      try #require(
+        try await HostPluginExecutor.sync(
+          agents: [.antigravity], apply: true, environment: fixture.environment, runner: runner
+        ).first)
+    }
+
+    #expect(try await apply().outcome == .installed)
+    let changed = path == "." ? destination : destination.appendingPathComponent(path)
+    let mode = try posixMode(changed)
+    let isDirectory = path == "." || path == "scripts"
+    defer { if isDirectory { _ = chmod(changed.path, mode) } }
+    let driftedMode = isDirectory ? mode & ~0o200 : mode | 0o200
+    try #require(chmod(changed.path, driftedMode) == 0)
+    #expect(try FileHash.folderHash(source) == FileHash.folderHash(destination))
+    #expect(try FileHash.executableFlags(source) == FileHash.executableFlags(destination))
+
+    let preview = try HostPluginExecutor.preview(
+      agents: [.antigravity], environment: fixture.environment)
+    #expect(preview.first?.status.drift == .content)
+    #expect(try posixMode(changed) == driftedMode)
+    #expect(try await apply().status.drift == .current)
+    #expect(try posixMode(changed) == mode)
+    #expect(try posixMode(destination.appendingPathComponent("plugin.json")) == 0o444)
+    #expect(try posixMode(destination.appendingPathComponent("scripts/check")) == 0o551)
+    let unchanged = try await apply()
+    #expect(unchanged.outcome == .unchanged)
+    #expect(unchanged.status.drift == .current)
+  }
+
   @Test func antigravityProjectContainmentComparesFilesystemSpelling() async throws {
     let fixture = try HostPluginFixture()
     let composed = fixture.root.path + "/caf\u{E9}"

@@ -378,7 +378,9 @@ public enum HostPluginExecutor {
         try FileHash.executableFlags(destination) == flags
       {
         try PathSafety.validateCopyLinks(destination)
-        return nil
+        if try HostPluginConfigurationRoute.antigravityBundleHasManagedModes(at: destination) {
+          return nil
+        }
       }
     }
     return .init(id: id, source: source, hash: "sha256:" + hash, executableFlags: flags)

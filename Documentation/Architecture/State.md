@@ -291,6 +291,9 @@ visible entry. Empty ancestor directories can remain after a failed operation.
 Successful managed directory creation uses mode 0700; files and locks use 0600.
 Final file modes are set explicitly rather than inherited from the process
 umask. Copies preserve their source modes, ACLs and extended attributes.
+Materialized Antigravity project plugin copies clear POSIX write bits (`0o222`)
+on regular files and ensure owner read, write and search mode bits (`0o700`)
+on directories.
 
 Directory permissions, inherited/default ACLs and other filesystem policy must
 allow owner access to newly created entries. Core checks that access without

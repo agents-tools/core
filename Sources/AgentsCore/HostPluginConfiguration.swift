@@ -55,6 +55,31 @@ package enum HostPluginConfigurationRoute {
     }
   }
 
+  package static func antigravityBundleHasManagedModes(at url: URL) throws -> Bool {
+    func matches(_ entry: stat, named name: String, in parent: DirectoryHandle) throws -> Bool {
+      switch entry.st_mode & S_IFMT {
+      case S_IFREG: return entry.st_mode & 0o222 == 0
+      case S_IFLNK: return true
+      case S_IFDIR:
+        guard entry.st_mode & S_IRWXU == S_IRWXU else { return false }
+        let directory = try parent.child(name, matching: entry)
+        for name in try directory.names() {
+          guard let child = try directory.info(name) else { throw CoreError.notFound(name) }
+          guard try matches(child, named: name, in: directory) else { return false }
+        }
+        return true
+      default: throw CoreError.invalidState("unsupported Antigravity bundle entry: " + name)
+      }
+    }
+
+    let parent = try DirectoryHandle(at: url.deletingLastPathComponent())
+    let name = url.lastPathComponent
+    guard let root = try parent.info(name), root.st_mode & S_IFMT == S_IFDIR else {
+      throw CoreError.unsafePath("The local Antigravity bundle destination is not a directory.")
+    }
+    return try matches(root, named: name, in: parent)
+  }
+
   private final class CommandDescriptors: Sendable {
     let values: Mutex<[Int32]>
     init(_ descriptors: [Int32]) { values = Mutex(descriptors) }
