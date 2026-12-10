@@ -8,6 +8,10 @@ publication follows the [release checklist](Documentation/Reference/Release.md).
 
 ### Added
 
+- Install Cursor user instructions in `~/.cursor/rules/` and project
+  instructions as native rules unless shared through `AGENTS.md`. Locked
+  installs preserve legacy Cursor Markdown targets; updates migrate unedited
+  targets and report edits that would leave both outputs active.
 - Sync Cursor user bundles as managed local copies and reconcile Cursor project
   catalog or remote Git plugin settings without invoking Cursor. Observe cached
   marketplace bundles without assuming enablement.

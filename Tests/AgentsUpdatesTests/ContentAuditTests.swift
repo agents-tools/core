@@ -294,22 +294,25 @@ struct ContentAuditTests {
     #expect(!FileManager.default.fileExists(atPath: home.appendingPathComponent(".agents").path))
   }
 
-  @Test(arguments: [InstallScope.project, .user])
-  func antigravityRuleOwnershipUsesTheSelectedScope(_ scope: InstallScope) throws {
+  @Test(arguments: [InstallScope.project, .user], [AgentID.antigravity, .cursor])
+  func ruleOwnershipUsesTheSelectedScope(_ scope: InstallScope, _ agent: AgentID) throws {
     let f = try UpdateFixture(scope: scope, source: .local)
-    try f.install(agents: [.antigravity])
-    let directory = scope == .project ? ".agents/rules" : ".gemini/config/rules"
+    try f.install(agents: [agent])
+    let directory =
+      agent == .cursor
+      ? ".cursor/rules" : scope == .project ? ".agents/rules" : ".gemini/config/rules"
     let root = scope == .project ? f.environment.projectDirectory : f.environment.homeDirectory
-    let handwritten = directory + "/handwritten.md"
-    try f.write("Personal\n", to: root.appendingPathComponent(handwritten))
+    let handwritten = directory + (agent == .cursor ? "/handwritten.mdc" : "/handwritten.md")
+    try f.write("Personal \u{200b}\n", to: root.appendingPathComponent(handwritten))
     let report = ContentAuditOperations.scan(
-      scope: scope, agents: [.antigravity], environment: f.environment)
+      scope: scope, agents: [agent], environment: f.environment)
     let rules = report.targets.filter { $0.path.hasPrefix(directory + "/") }
     let managed = try #require(rules.first { $0.ownership == .managedFile })
     #expect(rules.first { $0.path == handwritten }?.ownership == .untracked)
+    #expect(report.findings.contains { $0.location.path == handwritten && $0.codePoint == 0x200b })
     try f.write("Changed rule\n", to: root.appendingPathComponent(managed.path))
     let changed = ContentAuditOperations.scan(
-      scope: scope, agents: [.antigravity], environment: f.environment)
+      scope: scope, agents: [agent], environment: f.environment)
     #expect(
       changed.findings.contains { $0.reason == .contentDrift && $0.location.path == managed.path })
   }

@@ -2417,8 +2417,12 @@ extension HostPluginExecutorTests {
     async let first = fixture.cursorSync(runner)
     async let second = fixture.cursorSync(runner)
     let results = try await [first, second]
-    #expect(results.filter { $0.outcome == .installed }.count == 1)
-    #expect(results.filter { $0.outcome == .unchanged }.count == 1)
+    #expect(
+      results.filter { $0.outcome == .installed }.count == 1,
+      "outcomes=\(results.map(\.outcome)) diagnostics=\(results.map(\.diagnostic))")
+    #expect(
+      results.filter { $0.outcome == .unchanged }.count == 1,
+      "outcomes=\(results.map(\.outcome)) diagnostics=\(results.map(\.diagnostic))")
     #expect(results.allSatisfy { $0.status.drift == .current })
     #expect(try FileHash.folderHash(fixture.cursorLocal("review")) == FileHash.folderHash(source))
   }

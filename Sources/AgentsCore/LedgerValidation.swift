@@ -285,29 +285,31 @@ extension ResolvedLedger {
         })
       else { throw CoreError.invalidState("deployment has incomplete lowering ownership") }
       try deployment.target.validate()
-      let ruleRoot = [
-        InstructionLocations.antigravityRoot, InstructionLocations.antigravityProjectRoot,
-      ]
-      .contains { $0 == deployment.target.root }
-      if deployment.route == InstructionLocations.antigravityFormat {
-        guard deployment.target.kind == .registered, ruleRoot,
-          InstructionLocations.isAntigravityLeaf(deployment.target.path),
-          ruleLeaves.insert(deployment.target.path).inserted,
-          deployment.recipients == [.antigravity], deployment.ownership == .generated,
+      let ruleRoot = deployment.target.root.flatMap {
+        InstructionLocations.Rule(root: $0, scope: .project)
+          ?? InstructionLocations.Rule(root: $0, scope: .user)
+      }
+      if let rule = InstructionLocations.Rule(rawValue: deployment.route) {
+        guard deployment.target.kind == .registered, ruleRoot == rule,
+          rule.isLeaf(deployment.target.path),
+          ruleLeaves.insert(deployment.route + ":" + deployment.target.path).inserted,
+          deployment.recipients == [rule.agent], deployment.ownership == .generated,
           deployment.owners.count == 1, let owner = components[deployment.owners[0]],
-          owner.kind == "instructions", owner.recipients.contains(.antigravity),
+          owner.kind == "instructions", owner.recipients.contains(rule.agent),
           producers.count == 1, producers[0].deployments == [deployment.id],
-          producers[0].inputs == deployment.owners, producers[0].resources == owner.resources,
+          producers[0].inputs == deployment.owners,
+          producers[0].resources
+            == (rule == .antigravity ? owner.resources : Array(owner.resources.prefix(1))),
           let unit = owner.resources.first.flatMap({ resources[$0] }), unit.source == owner.source,
-          owner.resources.allSatisfy({
+          producers[0].resources.allSatisfy({
             resources[$0]?.entries.first?.kind == .file && resources[$0]?.support.isEmpty == true
           })
-        else { throw CoreError.invalidState("invalid Antigravity rule deployment") }
-      } else if ruleRoot
+        else { throw CoreError.invalidState("invalid \(rule.agent.displayName) rule deployment") }
+      } else if ruleRoot != nil
         || (deployment.recipients.contains(.antigravity)
           && InstructionLocations.isInstructionFormat(deployment.route))
       {
-        throw CoreError.invalidState("Antigravity rule requires its registered format")
+        throw CoreError.invalidState("instruction rules require their registered format")
       }
       guard deployment.target.kind != .authoringRelative else {
         throw CoreError.invalidState("authoring coordinates cannot be deployment targets")

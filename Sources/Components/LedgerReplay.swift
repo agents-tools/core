@@ -80,6 +80,7 @@ package enum LedgerReplay {
     [
       "agents/skill@1": skill,
       AntigravityRuleV1.format: antigravityRule,
+      InstructionLocations.Rule.cursor.rawValue: cursorRule,
       "agents/instructions@1": { try instructions($0, $1, $2, outputBytes: outputBytes) },
       "agents/claude-import@1": { try forwarding($0, $1, $2, outputBytes: outputBytes) },
       "agents/chatgpt@1": { try renderPrompt($0, $1, $2, outputBytes: outputBytes) },
@@ -545,7 +546,7 @@ package enum LedgerReplay {
     }
     let leaf = deployment.target.path
     let scope: InstallScope =
-      deployment.target.root == InstructionLocations.antigravityProjectRoot
+      deployment.target.root == InstructionLocations.Rule.antigravity.root(in: .project)
       ? .project : .user
     let bytes = try AntigravityRuleV1.render(
       FileSystem.read(at: file), path: unit.path, leaf: leaf, scope: scope
@@ -558,6 +559,25 @@ package enum LedgerReplay {
     }
     guard inputs.isEmpty, Instructions.hash(bytes) == deployment.expectedHash else {
       throw CoreError.invalidState("Antigravity rule does not match its locked inputs: " + leaf)
+    }
+    return [.init(name: name, kind: .file, bytes: bytes)]
+  }
+
+  private static func cursorRule(
+    _ lowering: LockedLowering, _ ledger: ResolvedLedger, _ resources: [String: URL]
+  ) throws -> [ReplayedArtifact] {
+    guard let unitID = lowering.resources.first, let unit = ledger.resources[unitID],
+      let file = resources[unitID], let name = lowering.layout.object?["name"]?.text,
+      let deployment = ledger.deployments.first(where: { $0.id == lowering.deployments.first })
+    else { throw CoreError.invalidState("invalid locked Cursor rule") }
+    let scope: InstallScope =
+      deployment.target.root == InstructionLocations.Rule.cursor.root(in: .project)
+      ? .project : .user
+    let bytes = try CursorRuleV1.render(
+      FileSystem.read(at: file), path: unit.path, leaf: deployment.target.path, scope: scope)
+    guard Instructions.hash(bytes) == deployment.expectedHash else {
+      throw CoreError.invalidState(
+        "Cursor rule does not match its locked inputs: " + deployment.target.path)
     }
     return [.init(name: name, kind: .file, bytes: bytes)]
   }

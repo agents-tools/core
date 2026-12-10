@@ -66,10 +66,11 @@ package final class FileTransaction {
   ) throws {
     if let expectedHash { try StateValidation.digest(expectedHash) }
     let (path, evidence, previous) = try request(destination, expecting: expecting)
-    if path.hasPrefix(InstructionLocations.ruleRoot(in: store.scope) + "/") {
-      guard case .data = source,
-        InstructionLocations.isAntigravityLeaf(destination.lastPathComponent)
-      else { throw CoreError.unsafePath("Antigravity replacement requires a generated rule file") }
+    if let rule = InstructionLocations.Rule.allCases.first(where: {
+      path.hasPrefix($0.root(in: store.scope) + "/")
+    }) {
+      guard case .data = source, rule.isLeaf(destination.lastPathComponent)
+      else { throw CoreError.unsafePath("rule replacement requires a generated rule file") }
     }
     var security = previous
     var expectation = Expectation(hash: expectedHash, executableFlags: executableFlags)

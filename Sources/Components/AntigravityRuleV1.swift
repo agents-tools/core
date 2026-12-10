@@ -4,22 +4,11 @@ import Foundation
 
 enum AntigravityRuleV1 {
   static let byteLimit = 24_000
-  static let format = InstructionLocations.antigravityFormat
+  static let format = InstructionLocations.Rule.antigravity.rawValue
   private static let include = try! NSRegularExpression(
     pattern: #"@\[[^\]\r\n]*\]\(([^()\r\n]+)\)"#)
   private static let unresolved = try! NSRegularExpression(
     pattern: #"@\[[^\]\r\n]*\]\("#)
-
-  static func leaf(source: String, path: String) throws -> String {
-    let name = URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
-    let stem = String(
-      name.lowercased().utf8.map {
-        (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 95
-          ? Character(UnicodeScalar($0)) : "-"
-      }.prefix(60))
-    let digest = try ResolvedLedgerCodec.digest([source, path])
-    return "agents-\(stem)-\(digest.dropFirst(7)).md"
-  }
 
   static func render(
     _ unit: Data, path: String, leaf: String, scope: InstallScope, read: (String) throws -> Data
@@ -155,7 +144,7 @@ enum AntigravityRuleV1 {
   static func legacyLeaf(path: String) -> String? {
     guard path.hasPrefix(".agent/instructions/") else { return nil }
     let name = "memex-" + (path as NSString).lastPathComponent
-    return InstructionLocations.isAntigravityLeaf(name, legacy: true) ? name : nil
+    return InstructionLocations.Rule.antigravity.isLeaf(name, legacy: true) ? name : nil
   }
 
   static func legacyBytes(unit: Data, path: String, revision: String) throws -> Data {

@@ -736,11 +736,12 @@ final class SharedResource {
       -> (DirectoryHandle, FileAccessEvidence)?
     {
       let handle: DirectoryHandle
-      if try parent.info(name) == nil {
-        guard create else { return nil }
-        handle = try parent.createPrivateDirectory(name)
-      } else {
+      if create {
+        handle = try parent.openOrCreatePrivateDirectory(name)
+      } else if try parent.info(name) != nil {
         handle = try parent.child(name)
+      } else {
+        return nil
       }
       let access = try FileAccessEvidence.read(descriptor: handle.descriptor)
       try access.requirePrivate()
@@ -1396,9 +1397,7 @@ extension StateStore {
           }
           let url = metadata.url.appendingPathComponent("lock")
           if writable {
-            if try metadata.info("lock") == nil {
-              _ = try metadata.createPrivateFile("lock")
-            }
+            try metadata.ensurePrivateFile("lock")
             _ = try metadata.requirePrivateAccess("lock")
           }
           let lock = try FileLock.acquireCoordinationDescriptor(

@@ -709,7 +709,7 @@ final class UpdatePlan {
       included: request.kinds == nil || request.kinds!.contains(.instructions), store: store,
       stateChanged: instructionArtifacts(previous) != instructionArtifacts(self.next)
         || (change != nil && request.kinds == [.instructions]),
-      conflicts: aggregation.antigravityConflicts)
+      conflicts: aggregation.instructionConflicts)
     let operation: String
     switch request.operation {
     case .update: operation = "update"
