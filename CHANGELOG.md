@@ -6,6 +6,8 @@ publication follows the [release checklist](Documentation/Reference/Release.md).
 
 ## Unreleased
 
+## 0.3.7
+
 ### Added
 
 - Install Cursor user instructions in `~/.cursor/rules/` and project
@@ -17,14 +19,24 @@ publication follows the [release checklist](Documentation/Reference/Release.md).
   marketplace bundles without assuming enablement.
 - Include Cursor local plugin skills and project `.cursor/skills` in skill
   governance. Recognize the `agent` launcher when it resolves to Cursor’s CLI.
-- Preview direct Antigravity project plugin copies as file changes and report
-  successful refreshes as `updated`, distinct from first installations.
+- Preview direct Antigravity project plugin copies as file changes
+  (`HostPluginPreview.fileChanges`) and report successful refreshes as
+  `HostPluginOutcome.updated`, distinct from first installations.
+
+### Changed
+
+- Extend `HostPluginOutcome` with `.updated`, `HostPluginPreview` with
+  `fileChanges`, and `HostPluginConfigurationValue` with `.string` and
+  `.remove`. CLI consumers switching over these public types must handle the
+  new cases and bump host-plugin JSON schemas accordingly.
 
 ### Fixed
 
 - Detect stale local-source Antigravity and Codex user plugin copies and
   Claude Code directory marketplace version drift before host plugin sync.
   Skill governance scans Claude Code's live directory marketplace bundles.
+- Tolerate concurrent creation (`EEXIST`) of private coordination directories
+  and lock files during parallel host-plugin sync.
 
 ## 0.3.6
 
