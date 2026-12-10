@@ -177,13 +177,16 @@ struct HostPluginTarget: Sendable {
       let conflict: String
       if Set(candidates.compactMap(\.enabled)).count > 1 {
         conflict = "Host plugin declarations specify conflicting enabled states."
-      } else if scope == .project, candidates.first?.agent == .antigravity, let project {
+      } else if candidates.first?.agent == .antigravity {
         let bundles = candidates.compactMap { $0.bundle.flatMap { PathSafety.realPath($0.path) } }
         guard Set(bundles.map { Data($0.utf8) }).count > 1,
-          bundles.contains(where: { !PathSafety.isContained($0, in: project) })
+          scope == .user
+            || project.map({ root in
+              bundles.contains { !PathSafety.isContained($0, in: root) }
+            }) == true
         else { continue }
         conflict =
-          "Antigravity project declarations specify different sources for the same plugin ID."
+          "Antigravity \(scope.rawValue) declarations specify different sources for the same plugin ID."
       } else {
         continue
       }
@@ -271,7 +274,8 @@ struct HostPluginTarget: Sendable {
         manifestDisabled: manifestDisabled)
     }
     guard supportedAgents.contains(agent) else {
-      return target(issue: (.unsupported, "This agent has no host plugin sync adapter."))
+      return target(
+        issue: (.unsupported, "agents does not manage \(agent.displayName) plugins in this scope."))
     }
     do {
       switch declaration.selector {
@@ -327,7 +331,7 @@ struct HostPluginTarget: Sendable {
             scope == .project
             ? HostPluginLocations.antigravityManifestBoundary(
               bundle: real, project: environment.projectDirectory)
-            : nil
+            : real
           guard
             let manifest = try HostPluginLocations.antigravityManifest(
               at: bundle, boundary: boundary)
@@ -352,7 +356,7 @@ struct HostPluginTarget: Sendable {
           }
           let matches = try catalog.paths.keys.sorted().filter { id in
             guard let location = try catalog.localBundle(for: id) else { return false }
-            return PathSafety.realPath(location.path) == real
+            return PathSafety.realPath(location.path)?.utf8.elementsEqual(real.utf8) == true
           }
           if matches.count == 1 {
             return target(

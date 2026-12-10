@@ -78,7 +78,7 @@ public enum HostPluginExecutor {
   }
 
   private enum CommandRole: Sendable {
-    case marketplace, validate, install, toggle
+    case marketplace, validate, install, refresh, toggle
   }
 
   private struct Command: Sendable {
@@ -94,6 +94,8 @@ public enum HostPluginExecutor {
     let ensuresLocalRegistration: Bool
   }
 
+  private static let bundleDrift = "The installed plugin does not match its declared bundle."
+
   private static func plan(
     _ target: HostPluginTarget, locations: HostPluginLocations
   ) -> Plan {
@@ -102,6 +104,7 @@ public enum HostPluginExecutor {
       _ drift: HostPluginDrift, _ reason: String? = nil, commands: [Command] = [],
       changes: [HostPluginConfigurationChange] = [], edits: [HostPluginConfigurationChange] = [],
       bundleCopy: HostPluginConfigurationRoute.AntigravityBundleCopy? = nil,
+      fileChanges: [HostPluginFileChange] = [],
       ensuresLocalRegistration: Bool = false
     ) -> Plan {
       let status = HostPluginStatus(
@@ -112,7 +115,8 @@ public enum HostPluginExecutor {
         drift: drift, diagnostic: reason)
       return .init(
         preview: .init(
-          status: status, commands: commands.map(\.argv), configurationChanges: changes),
+          status: status, commands: commands.map(\.argv), configurationChanges: changes,
+          fileChanges: fileChanges),
         commands: commands, edits: edits, bundleCopy: bundleCopy,
         ensuresLocalRegistration: ensuresLocalRegistration)
     }
@@ -155,17 +159,31 @@ public enum HostPluginExecutor {
       }
 
       var bundleCopy: HostPluginConfigurationRoute.AntigravityBundleCopy?
+      var fileChanges: [HostPluginFileChange] = []
       var projectRegistration: String?
+      var refresh: String?
       var external = false
       var manifestDisabled = target.manifestDisabled
       if target.agent == .antigravity {
+        if target.scope == .user, let bundle = target.bundle {
+          let conventional = observed?.conventionalUserBundle
+          let discovery = observed?.discoveredUserBundle
+          let live = samePhysicalPath(discovery, bundle)
+          if discovery != nil, !live, !samePhysicalPath(discovery, conventional) {
+            return report(
+              .unsupported, "A different Antigravity plugin already uses directory name '\(id)'.")
+          }
+          if enabled, !live, let conventional, try vendorCopyDiffers(bundle, from: conventional) {
+            refresh = bundleDrift
+          }
+        }
         if target.scope == .project, let bundle = target.bundle {
           guard let physical = PathSafety.realPath(bundle.path),
             let root = PathSafety.realPath(locations.project.path)
           else {
             return report(.unverified, "The Antigravity project or plugin bundle is unavailable.")
           }
-          let source = URL(fileURLWithPath: physical)
+          let source = URL(fileURLWithPath: physical, isDirectory: true)
           external = !PathSafety.isContained(physical, in: root)
           let destination =
             external
@@ -200,6 +218,10 @@ public enum HostPluginExecutor {
           }
           if external {
             bundleCopy = try antigravityCopy(id: id, source: source, destination: destination)
+            if bundleCopy != nil {
+              let directory = URL(fileURLWithPath: destination.path, isDirectory: true)
+              fileChanges = [.init(action: .copy, source: source, destination: directory)]
+            }
             projectRegistration = try locations.antigravityRegistration(
               for: id, registration: inventory.antigravityRegistration,
               observed: observed?.projectBundle)
@@ -222,18 +244,60 @@ public enum HostPluginExecutor {
               .unsupported,
               "The Antigravity plugin is excluded by a personal or inherited discovery manifest.")
           }
-          if manifestDisabled || (bundleCopy == nil && observed?.manifestDisabled == true) {
+          if manifestDisabled
+            || (bundleCopy == nil && refresh == nil && observed?.manifestDisabled == true)
+          {
             return report(.unsupported, "The Antigravity plugin manifest disables the plugin.")
           }
         }
       }
 
       let missing = observed?.installed != true
+      if let bundle = target.bundle {
+        if missing && (target.agent != .antigravity || target.scope == .user) {
+          _ = try declaredBundleDigest(bundle)
+        } else if !missing && enabled {
+          if target.agent == .codex && target.scope == .user {
+            if observed?.ambiguousCache == true {
+              return report(
+                .unverified,
+                "Multiple cached versions exist for this Codex plugin; freshness could not be verified."
+              )
+            }
+            if let installed = observed?.locations.first,
+              try vendorCopyDiffers(bundle, from: installed)
+            {
+              refresh = bundleDrift
+            }
+          }
+          if target.agent == .claudeCode, let catalog = target.marketplaceName,
+            inventory.claudeMarketplaces[catalog]?.kind == .directory
+          {
+            let manifest = try HostPluginLocations.claudeManifest(at: bundle)
+            let desired =
+              try manifest?.hostValue(["version"])?.pluginVersion
+              ?? inventory.claudeDirectoryCatalogs[catalog]?.versions[id]
+            if let desired {
+              guard observed?.claudeInstallationCount == 1,
+                let installed = observed?.claudeInstalledVersion
+              else {
+                return report(
+                  .unverified, "The installed Claude Code plugin version could not be verified.")
+              }
+              if installed != desired {
+                _ = try declaredBundleDigest(bundle)
+                refresh =
+                  "Installed version \(installed) does not match declared version \(desired)."
+              }
+            }
+          }
+        }
+      }
       let toggle =
         observed?.effective != enabled || observed?.explicit.map { $0 != enabled } == true
       if target.agent == .codex {
         try HostPluginConfigurationRoute.codex.checkReceipt(
-          store: store, forMutation: missing || toggle)
+          store: store, forMutation: missing || refresh != nil || toggle)
         // Codex CLI installation and marketplace registration write user settings.
         if target.scope == .project {
           try HostPluginConfigurationRoute.codex.checkReceipt(
@@ -241,7 +305,7 @@ public enum HostPluginExecutor {
             forMutation: missing)
         }
       }
-      if !missing && !toggle && bundleCopy == nil && projectRegistration == nil {
+      if !missing && !toggle && refresh == nil && bundleCopy == nil && projectRegistration == nil {
         return report(.current)
       }
       var commands: [Command] = []
@@ -263,11 +327,11 @@ public enum HostPluginExecutor {
 
       switch target.agent {
       case .codex:
-        if missing {
+        if missing || refresh != nil {
           if needsMarketplace, let source = target.marketplaceSource {
             command(.marketplace, ["codex", "plugin", "marketplace", "add", source])
           }
-          command(.install, ["codex", "plugin", "add", id, "--json"])
+          command(missing ? .install : .refresh, ["codex", "plugin", "add", id, "--json"])
         }
         if toggle {
           change(
@@ -285,6 +349,9 @@ public enum HostPluginExecutor {
           }
           command(.install, ["claude", "plugin", "install", id] + args)
         }
+        if refresh != nil {
+          command(.refresh, ["claude", "plugin", "update", id] + args)
+        }
         if toggle {
           command(.toggle, ["claude", "plugin", enabled ? "enable" : "disable", id] + args)
           change(
@@ -293,7 +360,7 @@ public enum HostPluginExecutor {
             after: .boolean(enabled))
         }
       case .antigravity where target.scope == .user:
-        if missing {
+        if missing || refresh != nil {
           let selector: String
           if let bundle = target.bundle {
             command(.validate, ["agy", "plugin", "validate", bundle.path])
@@ -304,7 +371,7 @@ public enum HostPluginExecutor {
             return report(
               .unsupported, "Antigravity requires a readable plugin directory or marketplace ID.")
           }
-          command(.install, ["agy", "plugin", "install", selector])
+          command(missing ? .install : .refresh, ["agy", "plugin", "install", selector])
         }
         if toggle {
           command(.toggle, ["agy", "plugin", enabled ? "enable" : "disable", id])
@@ -334,20 +401,22 @@ public enum HostPluginExecutor {
             after: .strings(next), direct: true)
         }
       default:
-        return report(.unsupported, "This agent has no host plugin sync adapter.")
+        return report(
+          .unsupported, "agents does not manage \(target.agent.displayName) plugins in this scope.")
       }
       let drift: HostPluginDrift
       if missing {
         drift = observed?.installed == nil ? .unverified : .missing
-      } else if bundleCopy != nil {
+      } else if refresh != nil || bundleCopy != nil {
         drift = .content
       } else {
         drift = projectRegistration != nil ? .missing : .enablement
       }
       return report(
         drift,
-        drift == .content ? "The local Antigravity copy differs from the declared bundle." : nil,
+        drift == .content ? refresh ?? bundleDrift : nil,
         commands: commands, changes: changes, edits: edits, bundleCopy: bundleCopy,
+        fileChanges: fileChanges,
         ensuresLocalRegistration: external && (projectRegistration != nil || bundleCopy != nil))
     } catch CoreError.unsupported(let reason) {
       return report(.unsupported, reason)
@@ -358,6 +427,37 @@ public enum HostPluginExecutor {
     } catch {
       return report(.unverified, "Host plugin inventory could not be read.")
     }
+  }
+
+  private static func samePhysicalPath(_ lhs: URL?, _ rhs: URL?) -> Bool {
+    guard let lhs, let rhs, let path = PathSafety.realPath(lhs.path) else { return false }
+    return PathSafety.realPath(rhs.path)?.utf8.elementsEqual(path.utf8) == true
+  }
+
+  private static func declaredBundleDigest(_ bundle: URL, physicalPath: String? = nil) throws
+    -> Data
+  {
+    guard let path = physicalPath ?? PathSafety.realPath(bundle.path) else {
+      throw CoreError.notFound(bundle.path)
+    }
+    do {
+      return try HostPluginBundleTree.digest(at: bundle, physicalPath: path)
+    } catch is CancellationError {
+      throw CancellationError()
+    } catch {
+      throw CoreError.unsupported(
+        "The declared plugin bundle could not be read safely. Check for broken, external, or cyclic links."
+      )
+    }
+  }
+
+  private static func vendorCopyDiffers(_ source: URL, from installed: URL) throws -> Bool {
+    guard let sourcePath = PathSafety.realPath(source.path),
+      let installedPath = PathSafety.realPath(installed.path)
+    else { throw CoreError.notFound("declared or installed plugin bundle") }
+    if sourcePath.utf8.elementsEqual(installedPath.utf8) { return false }
+    let desired = try declaredBundleDigest(source, physicalPath: sourcePath)
+    return try HostPluginBundleTree.digest(at: installed, physicalPath: installedPath) != desired
   }
 
   private static func antigravityCopy(id: String, source: URL, destination: URL) throws
@@ -391,7 +491,7 @@ public enum HostPluginExecutor {
       guard observed.hasPrefix("/"), expected.hasPrefix("/"),
         let physical = PathSafety.realPath(observed)
       else { return false }
-      return PathSafety.realPath(expected) == physical
+      return PathSafety.realPath(expected)?.utf8.elementsEqual(physical.utf8) == true
     }
     func origin(_ value: String) -> SourceOrigin? {
       let path = value.split(separator: "/", omittingEmptySubsequences: false)
@@ -409,7 +509,11 @@ public enum HostPluginExecutor {
     var current = initial
     var ran: [[String]] = []
     var edited = false
-    var installed = false
+    var refreshed = false
+    var firstInstalled = false
+    var changedEnablement = false
+    let unexpectedState =
+      "\(target.agent.displayName) did not report the expected plugin state after the change."
     func finish(_ outcome: HostPluginOutcome, _ diagnostic: String? = nil) -> HostPluginSyncResult {
       .init(
         preview: initial.preview, status: current.preview.status, outcome: outcome,
@@ -423,7 +527,7 @@ public enum HostPluginExecutor {
         $0.role != .validate || !ran.contains($0.argv)
       }) {
         guard !ran.contains(command.argv) else {
-          return finish(.failed, "Host readback did not confirm the completed command.")
+          return finish(.failed, unexpectedState)
         }
         let codexStores =
           target.agent == .codex
@@ -466,7 +570,11 @@ public enum HostPluginExecutor {
         }
         switch result {
         case .success:
-          if command.role == .install, current.preview.status.installed == true { installed = true }
+          if command.role == .install, initial.preview.status.installed != true {
+            firstInstalled = true
+          }
+          if command.role == .refresh { refreshed = true }
+          if command.role == .toggle { changedEnablement = true }
           continue
         case .cliUnavailable: return finish(.cliUnavailable)
         case .authRequired: return finish(.authRequired)
@@ -477,21 +585,24 @@ public enum HostPluginExecutor {
 
       if !current.edits.isEmpty || current.bundleCopy != nil {
         guard !edited else {
-          return finish(.failed, "Host readback did not confirm the settings edit.")
+          return finish(.failed, unexpectedState)
         }
         edited = true
         do {
           let bundleCopy = current.bundleCopy
+          let changes = current.edits
+          let registersBundle = changes.contains { $0.key == ["entries"] }
           try edit(
-            target: target, changes: current.edits, bundleCopy: bundleCopy,
+            target: target, changes: changes, bundleCopy: bundleCopy,
             ensuresLocalRegistration: current.ensuresLocalRegistration,
             environment: locations.environment)
           current = plan(target, locations: locations)
-          if current.preview.status.installed == true,
-            initial.preview.status.installed != true || bundleCopy != nil
-          {
-            installed = true
+          if initial.preview.status.installed != true, bundleCopy != nil || registersBundle {
+            firstInstalled = true
+          } else if bundleCopy != nil {
+            refreshed = true
           }
+          if changes.contains(where: { $0.key != ["entries"] }) { changedEnablement = true }
           continue
         } catch CoreError.unsupported(let reason) {
           current = plan(target, locations: locations)
@@ -505,10 +616,11 @@ public enum HostPluginExecutor {
         }
       }
       guard status.drift == .current else {
-        return finish(.failed, "Host readback could not verify the declared plugin state.")
+        return finish(.failed, ran.isEmpty && !edited ? status.diagnostic : unexpectedState)
       }
-      if installed { return finish(.installed) }
-      if edited || !ran.isEmpty { return finish(target.enabled == true ? .enabled : .disabled) }
+      if firstInstalled { return finish(.installed) }
+      if refreshed { return finish(.updated) }
+      if changedEnablement { return finish(target.enabled == true ? .enabled : .disabled) }
       return finish(.unchanged)
     }
     return finish(.failed, "Host plugin synchronization was cancelled.")

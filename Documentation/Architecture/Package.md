@@ -462,8 +462,8 @@ the package catalog does not create update requests.
 
 `HostPluginExecutor.inspect` and `preview` use the runtime's local filesystem
 and NativeDocuments to observe host installations and report exact command
-arguments and settings changes. `sync(apply: true)` executes vendor commands
-outside scope and shared-resource locks. It observes host state after each
+arguments, settings changes, and direct bundle copies. `sync(apply: true)`
+executes vendor commands outside scope and shared-resource locks. It observes host state after each
 command, including failures, timeouts, and cancellation of an in-flight
 command. Cancellation preserves completed results. Codex and Antigravity
 project settings changes use recoverable native file publication. Codex uses
@@ -482,21 +482,36 @@ local checkout, including active exported groups from local producers. Stored
 bundle exports come from a verified snapshot. Existing registrations are
 reconciled against the host marketplace origin or registered project bundle
 path. Conflicting enablement declarations for one host, scope and plugin ID
-are surfaced before execution.
+are surfaced before execution. Freshness of vendor-managed installations is
+checked when the declaration requests enablement:
+
+- Antigravity user registrations that point directly to the declared directory
+  are live. Conventional user copies and single-version Codex user caches are
+  compared with their declared bundles by entry names, types, file bytes, and
+  executable bits. Internal symbolic links are expanded for this comparison;
+  escaping, dangling, and cyclic links in a declared copy source are rejected.
+  Codex project sync does not refresh user caches.
+- Claude Code directory marketplaces use the source plugin manifest version,
+  falling back to the marketplace entry's version. The installed version comes
+  from the exact selected installation row for the scope and project. A
+  same-version directory plugin is live even when its skill files change.
+
 Antigravity project discovery only admits bundles that resolve inside the
 project. Sync registers in-project bundles by relative path and copies
 external bundles into `.agents/local-plugins/`, updating `.agents/plugins.json`
 in the same transaction. Read-only inspection reports content or execute-bit
 drift in a local copy. Disabled project plugins use the registry's `exclude`
-list; Antigravity user-scope sync continues to use the host CLI.
+list. A refresh that reaches the declared state reports `updated` even if it
+also changed enablement; first installations report `installed`.
 The combined update graph continues to freeze and replay `kind: plugin`
 through its existing resource and transaction path.
 
 `SkillGovernance.inspect` compares declared host plugin state with observed
-installation and enablement. In user scope it flags skill directories and
-symlinks in `~/.agents/skills` that can expose skills across hosts. It checks
+installation, freshness and enablement. In user scope it flags skill directories
+and symlinks in `~/.agents/skills` that can expose skills across hosts. It checks
 the merged project and user scan roots
-against effectively enabled plugin skills. Collisions report parsed names and
+against effectively enabled plugin skills, using the live bundle for Claude
+Code directory marketplaces. Collisions report parsed names and
 physical file identity, with host-visible plugin namespaces for Antigravity and
 Claude Code. Its advisory budgets estimate the UTF-8 bytes of
 deduplicated names and descriptions, excluding per-skill framing and host

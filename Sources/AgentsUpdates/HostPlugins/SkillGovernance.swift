@@ -58,11 +58,10 @@ public enum SkillGovernance {
     var budgets: [SkillListingBudget] = []
     let selected = Set(agents ?? AgentID.allCases)
     for status in hostPlugins where status.drift != .current {
-      let message =
-        status.diagnostic ?? "Host plugin '\(status.name)' is \(status.drift.rawValue)."
       checks.append(
         check(
-          "host-plugin-" + status.drift.rawValue, agent: status.agent, message: message,
+          "host-plugin-" + status.drift.rawValue, agent: status.agent,
+          message: status.diagnostic ?? pluginDriftMessage(status),
           path: status.locations.first?.path))
     }
     if scope == .user {
@@ -106,6 +105,19 @@ public enum SkillGovernance {
     return .init(
       checks: checks, hostPlugins: hostPlugins, skillBudgets: budgets.isEmpty ? nil : budgets,
       recoveryPending: false)
+  }
+
+  private static func pluginDriftMessage(_ status: HostPluginStatus) -> String {
+    let plugin = "Host plugin '\(status.name)'"
+    switch status.drift {
+    case .current: return "\(plugin) matches its declaration."
+    case .missing: return "\(plugin) is not installed."
+    case .enablement:
+      return "\(plugin) should be \(status.desiredEnabled == true ? "enabled" : "disabled")."
+    case .content: return "\(plugin) does not match its declared bundle."
+    case .unsupported: return "\(plugin) is not supported in this scope."
+    case .unverified: return "\(plugin) could not be verified."
+    }
   }
 
   private static func check(
@@ -267,7 +279,9 @@ public enum SkillGovernance {
     }
     for plugin in inventory.plugins.values.sorted(by: { $0.id < $1.id })
     where plugin.effective == true {
-      if let location = plugin.locations.first { bundles.append((plugin.name, location, false)) }
+      if let location = plugin.claudeDirectoryBundle ?? plugin.locations.first {
+        bundles.append((plugin.name, location, false))
+      }
     }
     var seen = Set<String>()
     var result: [PluginSkill] = []

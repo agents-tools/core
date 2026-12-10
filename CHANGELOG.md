@@ -6,6 +6,17 @@ publication follows the [release checklist](Documentation/Reference/Release.md).
 
 ## Unreleased
 
+### Added
+
+- Preview direct Antigravity project plugin copies as file changes and report
+  successful refreshes as `updated`, distinct from first installations.
+
+### Fixed
+
+- Detect stale local-source Antigravity and Codex user plugin copies and
+  Claude Code directory marketplace version drift before host plugin sync.
+  Skill governance scans Claude Code's live directory marketplace bundles.
+
 ## 0.3.6
 
 ### Fixed
