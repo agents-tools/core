@@ -102,6 +102,60 @@ struct CursorInstructionTests {
     #expect(!(try update(f)).hasChanges)
   }
 
+  @Test func separateProjectDeclarationsOfTheSameSectionShareAgentsMarkdown() throws {
+    let f = try InstructionFixture()
+    try f.own("shared")
+    try f.write(
+      """
+      version: 1
+      components:
+        - kind: instructions
+          agents: [cursor]
+          sections: [{name: shared}]
+        - kind: instructions
+          agents: [codex]
+          sections: [{name: shared}]
+      """, to: f.store().declarationURL)
+
+    let report = try update(f, apply: true)
+    #expect(report.conflicts.isEmpty)
+    let targets = try f.store().loadResolved().instructions.targets
+    #expect(Set(targets.keys) == ["AGENTS.md"])
+    #expect(Set(targets["AGENTS.md"]?.agents ?? []) == [.cursor, .codex])
+    #expect(try f.text() == generated(["# shared\n\nOriginal"]))
+    #expect(
+      !FileManager.default.fileExists(atPath: f.project.appendingPathComponent(ruleDirectory).path))
+    #expect(!(try update(f)).hasChanges)
+  }
+
+  @Test func separateProjectDeclarationsRejectIncompatibleSharedSectionOrder() throws {
+    let f = try InstructionFixture()
+    try f.own("first")
+    try f.own("second")
+    try f.write(
+      """
+      version: 1
+      components:
+        - kind: instructions
+          agents: [cursor]
+          sections: [{name: first}, {name: second}]
+        - kind: instructions
+          agents: [codex]
+          sections: [{name: second}, {name: first}]
+      """, to: f.store().declarationURL)
+
+    #expect(
+      throws: CoreError.invalidState(
+        "instruction recipients require incompatible shared output: AGENTS.md")
+    ) {
+      try update(f, apply: true)
+    }
+    #expect(
+      !FileManager.default.fileExists(atPath: f.project.appendingPathComponent("AGENTS.md").path))
+    #expect(
+      !FileManager.default.fileExists(atPath: f.project.appendingPathComponent(ruleDirectory).path))
+  }
+
   @Test func userRulesAreAlwaysOnAndRemovalLeavesHandwrittenSiblings() throws {
     let f = try InstructionFixture()
     try f.section("rules", paths: ["Sources/**/*.swift"])
@@ -201,7 +255,12 @@ struct CursorInstructionTests {
     #expect(!FileManager.default.fileExists(atPath: emitted.path))
     if edited {
       try expectBlocked(f, obsolete: markdown, destination: emitted)
+      #expect(try diagnostics(f, at: markdown) == [.drift])
     } else {
+      try expectInterruptedMove(
+        f, obsolete: markdown, destination: emitted,
+        request: .init(
+          kinds: [.instructions]))
       let applied = try update(f, apply: true)
       #expect(
         applied.targets.contains {
@@ -229,11 +288,23 @@ struct CursorInstructionTests {
     #expect(preview.conflicts.isEmpty)
     try expectBlocked(f, obsolete: obsolete, destination: destination, agents: agents)
     try bytes.write(to: obsolete)
-    let lock = try Data(contentsOf: f.store().resolvedURL)
-    var interrupted = false
     var declaration = try f.store().loadDeclaration()
     try declaration.updateInstructions { $0?.agents = agents }
     let request = UpdateRequest(operation: .declaration(declaration), kinds: [.instructions])
+    try expectInterruptedMove(f, obsolete: obsolete, destination: destination, request: request)
+    _ = try InstructionOperations.updateInstalled(
+      agents: agents, environment: f.environment, apply: true)
+    #expect(!FileManager.default.fileExists(atPath: obsolete.path))
+    #expect(FileManager.default.fileExists(atPath: destination.path))
+    #expect(!(try update(f)).hasChanges)
+  }
+
+  private func expectInterruptedMove(
+    _ f: InstructionFixture, obsolete: URL, destination: URL, request: UpdateRequest
+  ) throws {
+    let bytes = try Data(contentsOf: obsolete)
+    let lock = try Data(contentsOf: f.store().resolvedURL)
+    var interrupted = false
     let result = UpdateOperations.perform(
       request, environment: f.environment,
       checkpoint: { step in
@@ -249,11 +320,6 @@ struct CursorInstructionTests {
     #expect(try Data(contentsOf: f.store().resolvedURL) == lock)
     #expect(try Data(contentsOf: obsolete) == bytes)
     #expect(!FileManager.default.fileExists(atPath: destination.path))
-    _ = try InstructionOperations.updateInstalled(
-      agents: agents, environment: f.environment, apply: true)
-    #expect(!FileManager.default.fileExists(atPath: obsolete.path))
-    #expect(FileManager.default.fileExists(atPath: destination.path))
-    #expect(!(try update(f)).hasChanges)
   }
 
   private func update(_ f: InstructionFixture, apply: Bool = false) throws

@@ -13,7 +13,7 @@ extension HostPluginConfigurationRoute {
   }
 
   package struct CursorBundleStatus: Sendable {
-    package enum Change: Sendable { case install, refresh, remove }
+    package enum Change: Sendable { case install, refresh, remove, clearReceipt }
 
     package let destination: URL
     package let installed: Bool
@@ -40,17 +40,52 @@ extension HostPluginConfigurationRoute {
   }
 
   /// Component preparation already holds the scope and native route lock.
+  /// Returns the plugin ID when a stale host-sync receipt exists for an absent or replaced target.
+  @discardableResult
   package static func requireCursorComponentAuthority(
     for target: MaterializationTarget, store: StateStore
-  ) throws {
-    guard NativeTargetRoute.targetRoute(target.path)?.isCursorLocalPlugin == true else { return }
+  ) throws -> String? {
+    guard NativeTargetRoute.targetRoute(target.path)?.isCursorLocalPlugin == true else {
+      return nil
+    }
     let id = target.url.lastPathComponent
+    guard let receipt = try cursorReceipts(in: store).records[id] else { return nil }
     let parent = try DirectoryAccessEvidence.captureOpening(
       at: target.url.deletingLastPathComponent()
     )
     .handle
-    if try parent?.info(id) != nil, try cursorReceipts(in: store).records[id] != nil {
+    if let info = try parent?.info(id), receipt.installed == FileObjectIdentity(info) {
       throw CoreError.unsupported("A hostPlugin declaration owns Cursor plugin directory '\(id)'.")
+    }
+    return id
+  }
+
+  /// Clears stale host-sync receipts in the same transaction that publishes a component target.
+  package static func stageStaleCursorReceiptCleanup(
+    _ ids: Set<String>, in transaction: FileTransaction, store: StateStore
+  ) throws {
+    guard !ids.isEmpty else { return }
+    let (receipts, receiptEvidence) = try cursorReceipts(in: store)
+    var next = receipts
+    for id in ids.sorted() {
+      guard let receipt = next[id] else { continue }
+      let target = try store.nativeTarget(for: cursorBundleRoute(id: id))
+      let parent = try DirectoryAccessEvidence.captureOpening(
+        at: target.url.deletingLastPathComponent()
+      )
+      .handle
+      if let info = try parent?.info(id), receipt.installed == FileObjectIdentity(info) {
+        throw CoreError.unsupported(
+          "A hostPlugin declaration owns Cursor plugin directory '\(id)'.")
+      }
+      next.removeValue(forKey: id)
+    }
+    guard next.count != receipts.count else { return }
+    if next.isEmpty {
+      try transaction.delete(receiptEvidence.url, expecting: receiptEvidence)
+    } else {
+      try transaction.replace(
+        receiptEvidence.url, with: .data(try StateStore.encode(next)), expecting: receiptEvidence)
     }
   }
 
@@ -89,10 +124,6 @@ extension HostPluginConfigurationRoute {
     )
     .handle
     let installed = try parent?.info(id).map(FileObjectIdentity.init)
-    if installed == nil && !enabled {
-      return .init(destination: target.url, installed: false, change: nil)
-    }
-
     let ledger = try store.readLedger()
     guard
       !ledger.deployments.contains(where: {
@@ -101,6 +132,29 @@ extension HostPluginConfigurationRoute {
     else { throw conflict }
     let (receipts, receiptEvidence) = try cursorReceipts(in: store)
     let receipt = receipts[id]
+    func stageReceiptRemoval(in transaction: FileTransaction) throws {
+      var next = receipts
+      next.removeValue(forKey: id)
+      if next.isEmpty {
+        try transaction.delete(receiptEvidence.url, expecting: receiptEvidence)
+      } else {
+        try transaction.replace(
+          receiptEvidence.url, with: .data(try StateStore.encode(next)), expecting: receiptEvidence)
+      }
+    }
+
+    if installed == nil && !enabled {
+      if let transaction, receipt != nil {
+        let destination = try TargetPrecondition(target.url)
+        guard destination.snapshot == nil else { throw conflict }
+        transaction.requireUnchanged(since: destination)
+        try stageReceiptRemoval(in: transaction)
+        try transaction.commit()
+      }
+      return .init(
+        destination: target.url, installed: false, change: receipt == nil ? nil : .clearReceipt)
+    }
+
     if let installed {
       guard installed.isDirectory, receipt?.route == route, receipt?.installed == installed,
         try parent?.names().contains(where: { $0.utf8.elementsEqual(id.utf8) }) == true
@@ -133,16 +187,8 @@ extension HostPluginConfigurationRoute {
         )
       }
       if let transaction {
-        var next = receipts
-        next.removeValue(forKey: id)
         try transaction.delete(target.url, expecting: destination)
-        if next.isEmpty {
-          try transaction.delete(receiptEvidence.url, expecting: receiptEvidence)
-        } else {
-          try transaction.replace(
-            receiptEvidence.url, with: .data(try StateStore.encode(next)),
-            expecting: receiptEvidence)
-        }
+        try stageReceiptRemoval(in: transaction)
         try transaction.commit()
       }
       return .init(destination: target.url, installed: true, change: .remove)

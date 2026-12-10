@@ -379,8 +379,23 @@ package enum DeploymentConstruction {
         agents: [.antigravity], hash: Instructions.hash(bytes), layout: ["name": .init(id)])
     }
     let sharedMarkdownAgents: Set<AgentID> = [.codex, .claudeCode, .opencode]
+    struct MarkdownSectionIdentity: Hashable {
+      let source: String
+      let resource: String
+      let directory: String
+    }
+    func markdownIdentity(_ component: LinkedComponent) -> MarkdownSectionIdentity? {
+      guard case .instruction(let unit, _, _) = component.payload else { return nil }
+      let record = ledger.components[owner(component)]!
+      return .init(
+        source: record.source, resource: record.resources[0], directory: unit.section.directory)
+    }
+    let sharedMarkdownSections = Set(
+      instructions.filter { !$0.recipients.isDisjoint(with: sharedMarkdownAgents) }
+        .compactMap(markdownIdentity))
     func usesCursorRule(_ component: LinkedComponent) -> Bool {
-      store.scope == .user || component.recipients.isDisjoint(with: sharedMarkdownAgents)
+      guard store.scope == .project, let identity = markdownIdentity(component) else { return true }
+      return !sharedMarkdownSections.contains(identity)
     }
     let cursor = InstructionLocations.Rule.cursor
     var cursorOwners: [String: (String, String)] = [:]

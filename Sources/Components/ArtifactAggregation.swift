@@ -65,6 +65,7 @@ package final class ArtifactAggregation: PreparedEvidence {
   private var privateTrees: [(PreparedPrivateMaterialization, [PrivateTreeEntry])] = []
   private var resourceEvidence: [TargetPrecondition] = []
   private var physicalPaths: [NativeTargetIdentity: String] = [:]
+  private var staleCursorHostReceipts: Set<String> = []
 
   package init(
     ledger: ResolvedLedger, previous: ResolvedLedger, artifacts: [ReplayedArtifact],
@@ -858,7 +859,11 @@ package final class ArtifactAggregation: PreparedEvidence {
     changingAccess: Bool
   ) throws {
     guard let target = (next.first ?? old.first)?.target else { return }
-    try HostPluginConfigurationRoute.requireCursorComponentAuthority(for: target, store: store)
+    if let stale = try HostPluginConfigurationRoute.requireCursorComponentAuthority(
+      for: target, store: store), !next.isEmpty
+    {
+      staleCursorHostReceipts.insert(stale)
+    }
     let capture = try TargetPrecondition(target.url).capturingPublicationAccess()
     targets[path] = capture
     fingerprints.append(try capture.displayEvidence(includeContent: false))
@@ -1778,7 +1783,8 @@ package final class ArtifactAggregation: PreparedEvidence {
     for path in Set(next.keys).union(old.keys).sorted() {
       let entry = next[path] ?? old[path]!
       let target = entry.2
-      try HostPluginConfigurationRoute.requireCursorComponentAuthority(for: target, store: store)
+      let staleCursorReceipt = try HostPluginConfigurationRoute.requireCursorComponentAuthority(
+        for: target, store: store)
       let capture = try TargetPrecondition(target.url).capturingPublicationAccess()
       targets[path] = capture
       fingerprints.append(try capture.displayEvidence(includeContent: false))
@@ -1824,6 +1830,7 @@ package final class ArtifactAggregation: PreparedEvidence {
         }
         let symbolic = try symbolicFiles(current.1, target: target)
         if selected {
+          if let staleCursorReceipt { staleCursorHostReceipts.insert(staleCursorReceipt) }
           let tree = workspace.appendingPathComponent(
             "generated-" + FileHash.sha256Hex(data: Data(path.utf8)))
           try FileSystem.createDirectory(at: tree)
@@ -2189,6 +2196,8 @@ package final class ArtifactAggregation: PreparedEvidence {
         try transaction.delete(URL(fileURLWithPath: path), expecting: targets[path])
       }
     }
+    try HostPluginConfigurationRoute.stageStaleCursorReceiptCleanup(
+      staleCursorHostReceipts, in: transaction, store: store)
     for (prepared, entries) in privateTrees {
       try transaction.replacePrivateTree(prepared, entries: entries, provider: provider)
     }

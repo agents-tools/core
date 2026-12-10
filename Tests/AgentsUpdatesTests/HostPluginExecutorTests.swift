@@ -965,30 +965,45 @@ struct HostPluginExecutorTests {
         - {kind: hostPlugin, name: local, source: pack, path: bundle, agents: [antigravity], enabled: false}
       """, scope: .user)
     let local = fixture.project.appendingPathComponent("pack/bundle")
-    try fixture.write(#"{"name":"display-name"}"#, at: local.appendingPathComponent("plugin.json"))
+    let manifest = #"{"name":"display-name"}"#
+    try fixture.write(manifest, at: local.appendingPathComponent("plugin.json"))
+    let preview = try fixture.previewVendor(.antigravity)
+    #expect(
+      preview.commands == [
+        ["agy", "plugin", "validate", local.path],
+        ["agy", "plugin", "install", local.path],
+        ["agy", "plugin", "disable", "bundle"],
+      ])
     let runner = RecordingHostRunner { argv, _ in
       do {
-        switch argv {
-        case ["agy", "plugin", "validate", local.path]: return .success
-        case ["agy", "plugin", "install", local.path]:
-          try fixture.write(
-            #"{"name":"display-name"}"#,
-            at: fixture.home.appendingPathComponent(".gemini/config/plugins/bundle/plugin.json"))
-          return .success
-        case ["agy", "plugin", "disable", "bundle"]:
+        let bundle = URL(fileURLWithPath: argv[3], isDirectory: true)
+        switch argv[2] {
+        case "validate", "install":
+          #expect(
+            try String(contentsOf: bundle.appendingPathComponent("plugin.json"), encoding: .utf8)
+              == manifest)
+          #expect(try posixMode(bundle.deletingLastPathComponent()) == 0o700)
+          if argv[2] == "install" {
+            let installed = fixture.home.appendingPathComponent(
+              ".gemini/config/plugins/bundle/plugin.json")
+            try fixture.write(
+              String(contentsOf: bundle.appendingPathComponent("plugin.json"), encoding: .utf8),
+              at: installed)
+          }
+        case "disable" where argv[3] == "bundle":
           try fixture.write(
             #"{"plugins":{"bundle":{"enabled":false}}}"#,
             at: fixture.home.appendingPathComponent(".gemini/config/config.json"))
-          return .success
         default: return .failed
         }
+        return .success
       } catch { return .failed }
     }
-    let result = try await HostPluginExecutor.sync(
-      scope: .user, apply: true, environment: fixture.environment, runner: runner)
-    #expect(result.first?.outcome == .installed)
-    #expect(result.first?.status.explicitEnabled == false)
-    #expect(result.first?.commandsRun.map { $0[2] } == ["validate", "install", "disable"])
+    let result = try await fixture.syncVendor(.antigravity, runner: runner)
+    #expect(result.outcome == .installed)
+    #expect(result.status.explicitEnabled == false)
+    #expect(await runner.calls == result.commandsRun)
+    try expectStagedAntigravityCommands(result.commandsRun, source: local)
   }
 
   @Test func processRunnerClosesInputClassifiesAuthenticationAndBoundsTimeout() async throws {
@@ -1041,6 +1056,16 @@ private func posixMode(_ url: URL) throws -> mode_t {
   var info = stat()
   try #require(lstat(url.path, &info) == 0)
   return info.st_mode & 0o7777
+}
+
+private func expectStagedAntigravityCommands(_ calls: [[String]], source: URL) throws {
+  try #require(calls.count >= 2 && calls[0].count == 4 && calls[1].count == 4)
+  let staged = URL(fileURLWithPath: calls[0][3], isDirectory: true)
+  #expect(calls[0] == ["agy", "plugin", "validate", staged.path])
+  #expect(calls[1] == ["agy", "plugin", "install", staged.path])
+  #expect(staged.lastPathComponent == source.lastPathComponent)
+  #expect(staged.path != source.path)
+  #expect(!FileManager.default.fileExists(atPath: staged.deletingLastPathComponent().path))
 }
 
 final class HostPluginFixture: Sendable {
@@ -1675,18 +1700,29 @@ extension HostPluginExecutorTests {
     let validate = ["agy", "plugin", "validate", source.path]
     let commands = agent == .codex ? [install] : [validate, install]
     let runner = RecordingHostRunner { argv, _ in
-      if argv == validate { return .success }
-      guard argv == install else { return .failed }
       do {
+        let bundle: URL
+        if agent == .antigravity {
+          guard argv.count == 4, Array(argv.prefix(2)) == ["agy", "plugin"] else {
+            return .failed
+          }
+          bundle = URL(fileURLWithPath: argv[3], isDirectory: true)
+          #expect(try FileHash.folderHash(bundle) == FileHash.folderHash(source))
+          if argv[2] == "validate" { return .success }
+          guard argv[2] == "install" else { return .failed }
+        } else {
+          guard argv == install else { return .failed }
+          bundle = source
+        }
         let version = try String(
-          contentsOf: source.appendingPathComponent(manifest), encoding: .utf8)
+          contentsOf: bundle.appendingPathComponent(manifest), encoding: .utf8)
         let destination = version.contains(#""version":"2""#) ? next : cached
         for path in Set([cached, next]) where FileManager.default.fileExists(atPath: path.path) {
           try FileManager.default.removeItem(at: path)
         }
         try FileManager.default.createDirectory(
           at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try FileManager.default.copyItem(at: source, to: destination)
+        try FileManager.default.copyItem(at: bundle, to: destination)
         if agent == .codex {
           #expect(HostPluginConfigurationRoute.withCodexCommandDescriptors { !$0.isEmpty })
         }
@@ -1715,6 +1751,12 @@ extension HostPluginExecutorTests {
       let result = try await fixture.syncVendor(agent, runner: runner)
       #expect(result.outcome == .updated)
       #expect(result.status.drift == .current)
+      #expect(result.commandsRun.count == commands.count)
+      if agent == .antigravity {
+        try expectStagedAntigravityCommands(result.commandsRun, source: source)
+      } else {
+        #expect(result.commandsRun == commands)
+      }
       #expect(try await fixture.syncVendor(agent, runner: runner).outcome == .unchanged)
     }
 
@@ -1736,7 +1778,7 @@ extension HostPluginExecutorTests {
     try fixture.write(
       #"{"name":"review","version":"2"}"#, at: source.appendingPathComponent(manifest))
     try await expectRefresh()
-    #expect(await runner.calls == Array(repeating: commands, count: 7).flatMap { $0 })
+    #expect(await runner.calls.count == 7 * commands.count)
     #expect(FileManager.default.fileExists(atPath: next.appendingPathComponent(manifest).path))
   }
 
@@ -1747,6 +1789,7 @@ extension HostPluginExecutorTests {
     try fixture.write(
       #"{"name":"review","version":"0"}"#, at: installed.appendingPathComponent("plugin.json"))
     try fixture.write("read", at: source.appendingPathComponent("data/file"))
+    try #require(chmod(source.appendingPathComponent("data/file").path, 0o755) == 0)
     try FileManager.default.createSymbolicLink(
       atPath: source.appendingPathComponent("first").path, withDestinationPath: "data")
     try FileManager.default.createSymbolicLink(
@@ -1755,16 +1798,22 @@ extension HostPluginExecutorTests {
     try FileManager.default.createSymbolicLink(
       atPath: source.appendingPathComponent("file").path, withDestinationPath: "first/file")
     let runner = RecordingHostRunner { argv, _ in
-      if argv[2] == "validate" { return .success }
-      guard argv[2] == "install" else { return .failed }
       do {
-        try FileManager.default.removeItem(at: installed)
-        try FileManager.default.copyItem(at: source, to: installed)
-        for (alias, target) in [("first", "data"), ("second", "data"), ("file", "data/file")] {
-          let path = installed.appendingPathComponent(alias)
-          try FileManager.default.removeItem(at: path)
-          try FileManager.default.copyItem(at: source.appendingPathComponent(target), to: path)
+        let staged = URL(fileURLWithPath: argv[3], isDirectory: true)
+        for path in ["first/file", "second/file", "file"] {
+          #expect(
+            try String(contentsOf: staged.appendingPathComponent(path), encoding: .utf8) == "read")
         }
+        for path in ["first", "second", "file"] {
+          #expect(
+            try staged.appendingPathComponent(path).resourceValues(forKeys: [.isSymbolicLinkKey])
+              .isSymbolicLink == false)
+        }
+        #expect(try posixMode(staged.appendingPathComponent("file")) & 0o111 == 0o111)
+        if argv[2] == "validate" { return .success }
+        guard argv[2] == "install" else { return .failed }
+        try FileManager.default.removeItem(at: installed)
+        try FileManager.default.copyItem(at: staged, to: installed)
         return .success
       } catch {
         Issue.record(error)
@@ -1775,6 +1824,7 @@ extension HostPluginExecutorTests {
     let refreshed = try await fixture.syncVendor(.antigravity, runner: runner)
     #expect(refreshed.outcome == .updated)
     #expect(refreshed.status.drift == .current)
+    try expectStagedAntigravityCommands(refreshed.commandsRun, source: source)
     #expect(try await fixture.syncVendor(.antigravity, runner: runner).outcome == .unchanged)
   }
 
@@ -1796,6 +1846,55 @@ extension HostPluginExecutorTests {
     #expect(await runner.calls.isEmpty)
   }
 
+  @Test func antigravityInstallUsesTheValidatedSnapshotAfterTheSourceChanges() async throws {
+    let fixture = try HostPluginFixture()
+    let source = try fixture.declareVendorBundle(for: .antigravity)
+    let installed = fixture.home.appendingPathComponent(".gemini/config/plugins/review")
+    let payload = source.appendingPathComponent("payload")
+    let outside = fixture.root.appendingPathComponent("outside")
+    try fixture.write("admitted", at: payload)
+    try fixture.write("outside", at: outside)
+    let runner = RecordingHostRunner { argv, _ in
+      do {
+        let staged = URL(fileURLWithPath: argv[3], isDirectory: true)
+        let file = staged.appendingPathComponent("payload")
+        #expect(try String(contentsOf: file, encoding: .utf8) == "admitted")
+        #expect(try file.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false)
+        if argv[2] == "validate" { return .success }
+        guard argv[2] == "install" else { return .failed }
+        try FileManager.default.createDirectory(
+          at: installed.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: staged, to: installed)
+        return .success
+      } catch {
+        Issue.record(error)
+        return .failed
+      }
+    }
+
+    let edited = Mutex(false)
+    let result = try await HostPluginExecutor.$beforeCommandReadbackForTesting.withValue(
+      {
+        edited.withLock { changed in
+          guard !changed else { return }
+          do {
+            try FileManager.default.removeItem(at: payload)
+            try FileManager.default.createSymbolicLink(at: payload, withDestinationURL: outside)
+            changed = true
+          } catch { Issue.record(error) }
+        }
+      }, operation: { try await fixture.syncVendor(.antigravity, runner: runner) })
+
+    #expect(edited.withLock { $0 })
+    #expect(result.outcome == .installed)
+    #expect(result.commandsRun.map { $0[2] } == ["validate", "install"])
+    try expectStagedAntigravityCommands(result.commandsRun, source: source)
+    #expect(
+      try String(contentsOf: installed.appendingPathComponent("payload"), encoding: .utf8)
+        == "admitted")
+    #expect(try fixture.previewVendor(.antigravity).status.drift == .unsupported)
+  }
+
   @Test func antigravityReplacesStaleManifestDisablementBeforeEnabling() async throws {
     let fixture = try HostPluginFixture()
     let source = try fixture.declareVendorBundle(for: .antigravity)
@@ -1812,7 +1911,7 @@ extension HostPluginExecutorTests {
         case "validate": break
         case "install":
           try FileManager.default.removeItem(at: installed)
-          try FileManager.default.copyItem(at: source, to: installed)
+          try FileManager.default.copyItem(at: URL(fileURLWithPath: argv[3]), to: installed)
         case "enable":
           try fixture.write(
             #"{"plugins":{"review":{"enabled":true}}}"#,
@@ -1829,6 +1928,7 @@ extension HostPluginExecutorTests {
     #expect(result.outcome == .updated)
     #expect(result.status.effectiveEnabled == true)
     #expect(result.commandsRun.map { $0[2] } == ["validate", "install", "enable"])
+    try expectStagedAntigravityCommands(result.commandsRun, source: source)
   }
 
   @Test(arguments: ["live", "foreign", "conventional"])
@@ -1889,7 +1989,7 @@ extension HostPluginExecutorTests {
   @Test(arguments: [false, true])
   func successfulAntigravityCommandWithoutConvergenceFails(_ installed: Bool) async throws {
     let fixture = try HostPluginFixture()
-    _ = try fixture.declareVendorBundle(for: .antigravity)
+    let source = try fixture.declareVendorBundle(for: .antigravity)
     if installed {
       try fixture.write(
         #"{"name":"review","version":"0"}"#,
@@ -1900,6 +2000,7 @@ extension HostPluginExecutorTests {
     #expect(result.outcome == .failed)
     #expect(result.status.drift == (installed ? .content : .missing))
     #expect(result.commandsRun.map { $0[2] } == ["validate", "install"])
+    try expectStagedAntigravityCommands(result.commandsRun, source: source)
     #expect(
       result.diagnostic == "Antigravity did not report the expected plugin state after the change.")
   }
@@ -1977,6 +2078,35 @@ extension HostPluginExecutorTests {
     _ = try fixture.declareVendorBundle(for: .codex, enabled: false)
     #expect(try await fixture.syncVendor(.codex, runner: runner).outcome == .unchanged)
     #expect(await runner.calls.isEmpty)
+  }
+
+  @Test func codexDoesNotInstallFromAmbiguousCacheWithoutPluginSettings() async throws {
+    let fixture = try HostPluginFixture()
+    let source = try fixture.declareVendorBundle(for: .codex)
+    let config = fixture.home.appendingPathComponent(".codex/config.toml")
+    let settings = """
+      [marketplaces.work]
+      source_type = "local"
+      source = "\(source.deletingLastPathComponent().path)"
+      """
+    try fixture.write(settings, at: config)
+    for version in [1, 2] {
+      try fixture.codexBundle("work/review/\(version)")
+    }
+
+    let preview = try fixture.previewVendor(.codex)
+    #expect(preview.status.installed == nil)
+    #expect(preview.status.drift == .unverified)
+    #expect(
+      preview.status.diagnostic
+        == "Multiple cached versions exist for this Codex plugin; freshness could not be verified.")
+    #expect(preview.commands.isEmpty && preview.configurationChanges.isEmpty)
+    let runner = RecordingHostRunner { _, _ in .failed }
+    let result = try await fixture.syncVendor(.codex, runner: runner)
+    #expect(result.status.drift == .unverified)
+    #expect(result.commandsRun.isEmpty)
+    #expect(await runner.calls.isEmpty)
+    #expect(try String(contentsOf: config, encoding: .utf8) == settings)
   }
 
   @Test func codexUserTreatsACacheAliasOfTheDeclaredBundleAsLive() async throws {
@@ -2410,6 +2540,139 @@ extension HostPluginExecutorTests {
     #expect(await runner.calls.isEmpty)
   }
 
+  @Test func staleCursorHostReceiptDoesNotClaimAComponentInstallation() async throws {
+    let fixture = try HostPluginFixture()
+    let source = try fixture.declareCursorBundle()
+    let runner = RecordingHostRunner { _, _ in .failed }
+    #expect(try await fixture.cursorSync(runner).outcome == .installed)
+    let destination = fixture.cursorLocal("review")
+    #expect(FileManager.default.fileExists(atPath: fixture.cursorReceipt.path))
+    try FileManager.default.removeItem(at: destination)
+
+    let component = """
+      components:
+        - {kind: plugin, name: review, mode: native, source: ".", path: bundle, agents: [cursor]}
+      """
+    func applyComponents() throws {
+      _ = try UpdateOperations.withPreparedUpdate(scope: .user, environment: fixture.environment) {
+        try $0.apply()
+      }
+    }
+    try fixture.declare(component, scope: .user)
+    try applyComponents()
+    #expect(!FileManager.default.fileExists(atPath: fixture.cursorReceipt.path))
+
+    let installedHash = try FileHash.folderHash(destination)
+    for enabled in [true, false] {
+      _ = try fixture.declareCursorBundle(enabled: enabled)
+      #expect(try await fixture.cursorSync(runner).outcome == .unsupported)
+      #expect(try FileHash.folderHash(destination) == installedHash)
+    }
+
+    try fixture.declare(component, scope: .user)
+    try fixture.write("updated", at: source.appendingPathComponent("payload"))
+    try applyComponents()
+    #expect(
+      try String(contentsOf: destination.appendingPathComponent("payload"), encoding: .utf8)
+        == "updated")
+    try fixture.declare("components: []", scope: .user)
+    try applyComponents()
+    #expect(!FileManager.default.fileExists(atPath: destination.path))
+    #expect(await runner.calls.isEmpty)
+  }
+
+  @Test func targetedGeneratedPluginUpdatePreservesUnselectedCursorHostReceipt() async throws {
+    let fixture = try HostPluginFixture()
+    let userRoot = fixture.home.appendingPathComponent(".agents")
+    let alphaSource = userRoot.appendingPathComponent("alpha")
+    let betaSource = userRoot.appendingPathComponent("beta")
+    try fixture.write(
+      #"{"name":"alpha"}"#, at: alphaSource.appendingPathComponent(".cursor-plugin/plugin.json"))
+    try fixture.write("alpha v1\n", at: alphaSource.appendingPathComponent("commands/a.md"))
+    try fixture.write(
+      #"{"name":"beta"}"#, at: betaSource.appendingPathComponent(".cursor-plugin/plugin.json"))
+    try fixture.write("beta v1\n", at: betaSource.appendingPathComponent("commands/b.md"))
+
+    try fixture.declare(
+      """
+      components:
+        - {kind: plugin, name: alpha, source: ".", path: alpha, agents: [cursor]}
+        - {kind: plugin, name: beta, source: ".", path: beta, agents: [cursor]}
+      """, scope: .user)
+    _ = try UpdateOperations.withPreparedUpdate(scope: .user, environment: fixture.environment) {
+      try $0.apply()
+    }
+    let alphaDestination = fixture.cursorLocal("alpha")
+    try FileManager.default.removeItem(at: alphaDestination)
+    // Plant a stale host-sync receipt for the now-absent alpha plugin by syncing a third name,
+    // then rewriting the receipt key to alpha (simulating an older deleted host-sync copy).
+    let runner = RecordingHostRunner { _, _ in .failed }
+    let gammaSource = userRoot.appendingPathComponent("gamma")
+    try fixture.write(
+      #"{"name":"gamma"}"#, at: gammaSource.appendingPathComponent(".cursor-plugin/plugin.json"))
+    try fixture.declare(
+      """
+      components:
+        - {kind: hostPlugin, name: gamma, source: ".", path: gamma, agents: [cursor]}
+      """, scope: .user)
+    #expect(try await fixture.cursorSync(runner).outcome == .installed)
+    let rawReceipt = try String(contentsOf: fixture.cursorReceipt, encoding: .utf8)
+      .replacingOccurrences(of: "gamma", with: "alpha")
+    try fixture.write(rawReceipt, at: fixture.cursorReceipt)
+    try FileManager.default.removeItem(at: fixture.cursorLocal("gamma"))
+    let receiptBefore = try Data(contentsOf: fixture.cursorReceipt)
+
+    try fixture.declare(
+      """
+      components:
+        - {kind: plugin, name: alpha, source: ".", path: alpha, agents: [cursor]}
+        - {kind: plugin, name: beta, source: ".", path: beta, agents: [cursor]}
+      """, scope: .user)
+    try fixture.write("beta v2\n", at: betaSource.appendingPathComponent("commands/b.md"))
+    _ = try UpdateOperations.withPreparedUpdate(
+      UpdateRequest(kinds: [.plugin], names: ["beta"]), scope: .user,
+      environment: fixture.environment
+    ) {
+      try $0.apply()
+    }
+    #expect(
+      try String(
+        contentsOf: fixture.cursorLocal("beta").appendingPathComponent("commands/b.md"),
+        encoding: .utf8) == "beta v2\n")
+    #expect(!FileManager.default.fileExists(atPath: alphaDestination.path))
+    #expect(try Data(contentsOf: fixture.cursorReceipt) == receiptBefore)
+    #expect(await runner.calls.isEmpty)
+  }
+
+  @Test func disablingAnAbsentCursorBundleClearsItsStaleReceiptOnApply() async throws {
+    let fixture = try HostPluginFixture()
+    let source = try fixture.declareCursorBundle()
+    let runner = RecordingHostRunner { _, _ in .failed }
+    #expect(try await fixture.cursorSync(runner).outcome == .installed)
+    let destination = fixture.cursorLocal("review")
+    try FileManager.default.removeItem(at: destination)
+    _ = try fixture.declareCursorBundle(enabled: false)
+    let receipt = try Data(contentsOf: fixture.cursorReceipt)
+    let preview = try fixture.cursorPreview()
+    #expect(preview.status.drift == .current && preview.fileChanges.isEmpty)
+    #expect(try Data(contentsOf: fixture.cursorReceipt) == receipt)
+
+    struct InjectedFailure: Error {}
+    let store = StateStore(scope: .user, environment: fixture.environment)
+    #expect(throws: InjectedFailure.self) {
+      try HostPluginConfigurationRoute.syncCursorBundle(
+        id: "review", source: source, enabled: false, store: store
+      ) { checkpoint in
+        if checkpoint == "publication.commitValidated" { throw InjectedFailure() }
+      }
+    }
+    #expect(try Data(contentsOf: fixture.cursorReceipt) == receipt)
+    #expect(try await fixture.cursorSync(runner).outcome == .unchanged)
+    #expect(!FileManager.default.fileExists(atPath: fixture.cursorReceipt.path))
+    #expect(!FileManager.default.fileExists(atPath: destination.path))
+    #expect(await runner.calls.isEmpty)
+  }
+
   @Test func cursorConcurrentSyncPublishesTheLocalBundleOnlyOnce() async throws {
     let fixture = try HostPluginFixture()
     let source = try fixture.declareCursorBundle()
@@ -2452,11 +2715,13 @@ extension HostPluginExecutorTests {
   func cursorLocalConflictsAreReportedBeforeAnyCopy(_ caseAlias: Bool) async throws {
     let fixture = try HostPluginFixture()
     if caseAlias {
-      let caseSensitive = try fixture.home.resourceValues(forKeys: [
-        .volumeSupportsCaseSensitiveNamesKey
-      ])
-      .volumeSupportsCaseSensitiveNames
-      guard caseSensitive != true else { return }
+      // Default macOS APFS aliases these names; a case-sensitive volume has distinct destinations.
+      let probe = fixture.home.appendingPathComponent("case-probe")
+      try fixture.write("probe", at: probe)
+      let aliases = FileManager.default.fileExists(
+        atPath: fixture.home.appendingPathComponent("CASE-PROBE").path)
+      try FileManager.default.removeItem(at: probe)
+      guard aliases else { return }
     }
     for (path, id) in [("one", "review"), ("two", caseAlias ? "Review" : "review")] {
       try fixture.write(
@@ -2480,6 +2745,9 @@ extension HostPluginExecutorTests {
         $0.diagnostic?.contains(caseAlias ? "alias the same" : "different sources") == true
       })
     #expect(!FileManager.default.fileExists(atPath: fixture.cursorLocal("review").path))
+    #expect(!FileManager.default.fileExists(atPath: fixture.cursorLocal("Review").path))
+    #expect(!FileManager.default.fileExists(atPath: fixture.cursorReceipt.path))
+    #expect(await runner.calls.isEmpty)
   }
 
   @Test func cursorManifestAndMarketplacePrecedence() throws {

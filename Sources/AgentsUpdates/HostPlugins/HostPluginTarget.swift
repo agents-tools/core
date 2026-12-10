@@ -11,6 +11,7 @@ struct HostPluginTarget: Sendable {
   let claudeScope: ClaudePluginScope?
   let id: String?
   let bundle: URL?
+  let antigravityUserBundlePath: String?
   let marketplaceName: String?
   let marketplaceSource: String?
   var issue: (HostPluginDrift, String)?
@@ -140,7 +141,8 @@ struct HostPluginTarget: Sendable {
           targets.append(
             .init(
               name: label, selector: nil, enabled: nil, agent: agent, scope: scope,
-              claudeScope: nil, id: nil, bundle: nil, marketplaceName: nil,
+              claudeScope: nil, id: nil, bundle: nil, antigravityUserBundlePath: nil,
+              marketplaceName: nil,
               marketplaceSource: nil,
               issue: (
                 .unsupported,
@@ -277,13 +279,15 @@ struct HostPluginTarget: Sendable {
     let claudeScope: ClaudePluginScope? =
       agent == .claudeCode ? declaration.claudeScope ?? (scope == .user ? .user : .project) : nil
     func target(
-      id: String? = nil, bundle: URL? = nil, marketplaceName: String? = nil,
+      id: String? = nil, bundle: URL? = nil, antigravityUserBundlePath: String? = nil,
+      marketplaceName: String? = nil,
       marketplaceSource: String? = nil, issue: (HostPluginDrift, String)? = nil,
       manifestDisabled: Bool = false, cursorGit: CursorPluginGitSource? = nil
     ) -> Self {
       .init(
         name: declaration.name, selector: declaration.selector, enabled: declaration.enabled,
         agent: agent, scope: scope, claudeScope: claudeScope, id: id, bundle: bundle,
+        antigravityUserBundlePath: antigravityUserBundlePath,
         marketplaceName: marketplaceName, marketplaceSource: marketplaceSource, issue: issue,
         manifestDisabled: manifestDisabled, cursorGit: cursorGit)
     }
@@ -412,7 +416,9 @@ struct HostPluginTarget: Sendable {
               ))
           }
           let disabled = try HostPluginDocuments.boolean(manifest.hostValue(["disabled"])) ?? false
-          return target(id: id, bundle: bundle, manifestDisabled: disabled)
+          return target(
+            id: id, bundle: bundle, antigravityUserBundlePath: scope == .user ? real : nil,
+            manifestDisabled: disabled)
         }
         let manifest =
           agent == .codex
