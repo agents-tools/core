@@ -109,6 +109,16 @@ struct AgentRegistryTests {
         #expect(registered.directory.path == root.path)
       }
 
+      let additionalProjectScans: [URL]
+      switch agent {
+      case .cursor: additionalProjectScans = [project.appendingPathComponent(".cursor/skills")]
+      case .geminiCLI: additionalProjectScans = [project.appendingPathComponent(".gemini/skills")]
+      default: additionalProjectScans = []
+      }
+      #expect(
+        AgentRegistry.projectScanDirectories(for: agent, environment: environment).map(\.path)
+          == ([projectRoot] + additionalProjectScans).map(\.path))
+
       let expectedScans =
         agent == .claudeCode
         ? [privateRoot] : [privateRoot, home.appendingPathComponent(".agents/skills")]

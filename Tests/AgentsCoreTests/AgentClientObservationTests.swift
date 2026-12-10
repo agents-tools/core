@@ -5,6 +5,48 @@ import StateTestSupport
 import Testing
 
 struct AgentClientObservationTests {
+  @Test func cursorAgentAliasRequiresTheResolvedCursorInstallation() throws {
+    let root = try FixtureDirectory.path()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let unrelated = root.appendingPathComponent("unrelated/agent")
+    let executable = root.appendingPathComponent("cursor-agent/versions/3.33/cursor-agent")
+    for path in [unrelated, executable] {
+      try FileManager.default.createDirectory(
+        at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try Data("#!/bin/sh\nexit 0\n".utf8).write(to: path)
+      try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path.path)
+    }
+    let bin = root.appendingPathComponent(".local/bin")
+    try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+    var environment = RuntimeEnvironment(
+      projectDirectory: root, homeDirectory: root,
+      environment: [
+        "PATH": unrelated.deletingLastPathComponent().path + ":" + bin.path
+      ])
+    let command = try #require(
+      AgentRegistry.clientCommands(for: .cursor).first { $0.name == "agent" })
+    #expect(command.role == "agentCLI")
+    let unrelatedOnly = AgentClientObservation.command(
+      command, coverage: ClientPathCoverage(environment: environment))
+    #expect(unrelatedOnly.state == .notFound)
+    let link = bin.appendingPathComponent("agent")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: executable)
+    let cursor = AgentClientObservation.command(
+      command, coverage: ClientPathCoverage(environment: environment))
+    #expect(cursor.state == .present)
+    #expect(cursor.location?.path == link.path)
+    #expect(cursor.resolvedLocation?.path == executable.resolvingSymlinksInPath().path)
+
+    try FileManager.default.removeItem(at: link)
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: unrelated)
+    environment.environment["PATH"] = bin.path
+    #expect(
+      AgentClientObservation.command(
+        command, coverage: ClientPathCoverage(environment: environment)
+      )
+      .state == .notFound)
+  }
+
   @Test func metadataReadsOrdinarySymlinksAndKeepsVersionAndBuildSeparate() throws {
     let root = try FixtureDirectory.path()
     defer { try? FileManager.default.removeItem(at: root) }

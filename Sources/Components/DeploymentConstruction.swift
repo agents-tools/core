@@ -355,8 +355,9 @@ package enum DeploymentConstruction {
       guard case .instruction(let unit, _, _) = component.payload else { continue }
       let key = owner(component)
       let record = ledger.components[key]!
-      let leaf = try AntigravityRuleV1.leaf(source: component.snapshot.source, path: unit.path)
-      _ = try InstructionLocations.antigravityLeaf(leaf, store: store)
+      let leaf = try InstructionLocations.Rule.antigravity.generatedLeaf(
+        source: component.snapshot.source, path: unit.path)
+      _ = try InstructionLocations.Rule.antigravity.file(leaf, store: store)
       if let (priorSource, priorUnit) = ruleOwners[leaf] {
         guard priorSource == record.source, priorUnit == record.resources[0] else {
           throw AntigravityRuleV1.failure(leaf, "incompatible selections share this rule")
@@ -373,12 +374,58 @@ package enum DeploymentConstruction {
       add(
         id: id, format: AntigravityRuleV1.format, inputs: [key], resources: record.resources,
         location: .init(
-          kind: .registered, root: InstructionLocations.ruleRoot(in: store.scope), path: leaf),
+          kind: .registered, root: InstructionLocations.Rule.antigravity.root(in: store.scope),
+          path: leaf),
         agents: [.antigravity], hash: Instructions.hash(bytes), layout: ["name": .init(id)])
     }
-    for agent in AgentID.allCases
-    where agent != .antigravity && agent.supportsInstructions(in: store.scope) {
-      let selected = instructions.filter { $0.recipients.contains(agent) }
+    let sharedMarkdownAgents: Set<AgentID> = [.codex, .claudeCode, .opencode]
+    struct MarkdownSectionIdentity: Hashable {
+      let source: String
+      let resource: String
+      let directory: String
+    }
+    func markdownIdentity(_ component: LinkedComponent) -> MarkdownSectionIdentity? {
+      guard case .instruction(let unit, _, _) = component.payload else { return nil }
+      let record = ledger.components[owner(component)]!
+      return .init(
+        source: record.source, resource: record.resources[0], directory: unit.section.directory)
+    }
+    let sharedMarkdownSections = Set(
+      instructions.filter { !$0.recipients.isDisjoint(with: sharedMarkdownAgents) }
+        .compactMap(markdownIdentity))
+    func usesCursorRule(_ component: LinkedComponent) -> Bool {
+      guard store.scope == .project, let identity = markdownIdentity(component) else { return true }
+      return !sharedMarkdownSections.contains(identity)
+    }
+    let cursor = InstructionLocations.Rule.cursor
+    var cursorOwners: [String: (String, String)] = [:]
+    for component in instructions
+    where component.recipients.contains(.cursor) && usesCursorRule(component) {
+      guard case .instruction(let unit, _, _) = component.payload else { continue }
+      let key = owner(component)
+      let record = ledger.components[key]!
+      let resource = record.resources[0]
+      let leaf = try cursor.generatedLeaf(source: component.snapshot.source, path: unit.path)
+      _ = try cursor.file(leaf, store: store)
+      if let previous = cursorOwners[leaf] {
+        guard previous == (record.source, resource) else {
+          throw CoreError.invalidState("incompatible selections share Cursor rule \(leaf)")
+        }
+        continue
+      }
+      cursorOwners[leaf] = (record.source, resource)
+      let bytes = try CursorRuleV1.render(
+        unit.bytes, path: unit.path, leaf: leaf, scope: store.scope)
+      let id = "cursor:" + leaf
+      add(
+        id: id, format: cursor.rawValue, inputs: [key], resources: [resource],
+        location: .init(kind: .registered, root: cursor.root(in: store.scope), path: leaf),
+        agents: [.cursor], hash: Instructions.hash(bytes), layout: ["name": .init(id)])
+    }
+    for agent in AgentID.allCases where agent != .antigravity {
+      let selected = instructions.filter {
+        $0.recipients.contains(agent) && (agent != .cursor || !usesCursorRule($0))
+      }
       let sections = selected.compactMap { component in
         if case .instruction(let unit, _, _) = component.payload { return unit.section }
         return nil

@@ -19,6 +19,7 @@ enum FixedNativeTargetRoute: String, Codable, Sendable, CaseIterable {
   case openCodeMCPUserJSON = "opencode.mcp.user.json"
   case openCodeMCPUserJSONC = "opencode.mcp.user.jsonc"
 
+  case cursorSettingsProject = "cursor.settings.project"
   case claudeSettingsProject = "claude.settings.project"
   case claudeSettingsUser = "claude.settings.user"
   case codexHooksProject = "codex.hooks.project"
@@ -57,7 +58,7 @@ enum FixedNativeTargetRoute: String, Codable, Sendable, CaseIterable {
   var metadata: String { root == Self.globalRoot ? Self.metadataRoot : root + "-metadata" }
   var basename: String {
     switch self {
-    case .claudeSettingsProject, .claudeSettingsUser: "settings.json"
+    case .claudeSettingsProject, .claudeSettingsUser, .cursorSettingsProject: "settings.json"
     case .codexHooksProject, .codexHooksUser, .cursorHooksProject, .cursorHooksUser: "hooks.json"
     case .antigravityHooksProject, .antigravityHooksUser: "hooks.json"
     case .antigravityPluginsProject: "plugins.json"
@@ -113,7 +114,8 @@ enum FixedNativeTargetRoute: String, Codable, Sendable, CaseIterable {
     case .codexHooksUser:
       return try Self.codexMCPUser.logicalDirectory(
         environment, validateExistingOverride: validateExistingOverride)
-    case .cursorHooksProject: return try Self.cursorMCPProject.logicalDirectory(environment)
+    case .cursorHooksProject, .cursorSettingsProject:
+      return try Self.cursorMCPProject.logicalDirectory(environment)
     case .cursorHooksUser: return try Self.cursorMCPUser.logicalDirectory(environment)
     case .geminiIgnoreProject, .cursorIgnoreProject:
       return try Self.absoluteDirectory(environment.projectDirectory)
@@ -277,6 +279,7 @@ package struct NativeTargetRoute: RawRepresentable, Hashable, Codable, Sendable 
   package static let claudeSettingsUser = Self(.claudeSettingsUser)
   package static let codexHooksProject = Self(.codexHooksProject)
   package static let codexHooksUser = Self(.codexHooksUser)
+  package static let cursorSettingsProject = Self(.cursorSettingsProject)
   package static let cursorHooksProject = Self(.cursorHooksProject)
   package static let cursorHooksUser = Self(.cursorHooksUser)
   package static let geminiIgnoreProject = Self(.geminiIgnoreProject)
@@ -303,6 +306,7 @@ package struct NativeTargetRoute: RawRepresentable, Hashable, Codable, Sendable 
         $0)
     } ?? false
   }
+  var isCursorLocalPlugin: Bool { member == .cursorLocalPlugin }
   var isAntigravityLocalPlugin: Bool { member == .antigravityLocalPlugin }
   static let antigravityLocalPluginsDirectory = "local-plugins"
   func permits(_ scope: InstallScope) -> Bool {
@@ -732,11 +736,12 @@ final class SharedResource {
       -> (DirectoryHandle, FileAccessEvidence)?
     {
       let handle: DirectoryHandle
-      if try parent.info(name) == nil {
-        guard create else { return nil }
-        handle = try parent.createPrivateDirectory(name)
-      } else {
+      if create {
+        handle = try parent.openOrCreatePrivateDirectory(name)
+      } else if try parent.info(name) != nil {
         handle = try parent.child(name)
+      } else {
+        return nil
       }
       let access = try FileAccessEvidence.read(descriptor: handle.descriptor)
       try access.requirePrivate()
@@ -1392,9 +1397,7 @@ extension StateStore {
           }
           let url = metadata.url.appendingPathComponent("lock")
           if writable {
-            if try metadata.info("lock") == nil {
-              _ = try metadata.createPrivateFile("lock")
-            }
+            try metadata.ensurePrivateFile("lock")
             _ = try metadata.requirePrivateAccess("lock")
           }
           let lock = try FileLock.acquireCoordinationDescriptor(

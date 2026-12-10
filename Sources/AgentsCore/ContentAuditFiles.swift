@@ -202,8 +202,8 @@ extension StateStore {
     let root: URL?
     if key == "project", scope == .project {
       root = environment.projectDirectory
-    } else if key == InstructionLocations.ruleRoot(in: scope) {
-      root = InstructionLocations.antigravityAuthority(environment, scope: scope).logicalDirectory
+    } else if let rule = InstructionLocations.Rule(root: key, scope: scope) {
+      root = rule.authority(environment, scope: scope).logicalDirectory
     } else if let skill = AgentRegistry.skillRoot(key, scope: scope, environment: environment) {
       root = skill.directory
     } else if key.hasPrefix("instructions-"),

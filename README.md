@@ -271,8 +271,10 @@ by bare name. `InstructionOperations` generates whole target files from them:
 
 A combined Markdown target is a notice line followed by the sections in declared order. A section
 with `paths` gets a line naming its patterns and, in project scope, is written
-to the `AGENTS.md` of the directory the patterns share. Codex, Claude Code,
-Cursor and OpenCode share project `AGENTS.md`. Gemini CLI uses `GEMINI.md`.
+to the `AGENTS.md` of the directory the patterns share. Codex, Claude Code
+and OpenCode share project `AGENTS.md`. Cursor uses it for sections shared
+with those agents, and native `.cursor/rules/*.mdc` files for its other project
+sections. User Cursor rules live in `~/.cursor/rules/`. Gemini CLI uses `GEMINI.md`.
 Claude project
 files receive only a managed import when forwarding is needed. User locations
 honor `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and `XDG_CONFIG_HOME`; Codex and Claude

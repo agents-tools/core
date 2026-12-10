@@ -123,15 +123,14 @@ struct TransactionPaths {
       }
     }
     let ruleName = destination.lastPathComponent
-    let legacy =
-      store.scope == .user && InstructionLocations.isAntigravityLeaf(ruleName, legacy: true)
-    if legacy || InstructionLocations.isAntigravityLeaf(ruleName),
-      try InstructionLocations.antigravityAuthority(store.environment, scope: store.scope)
-        .plannedPhysicalDirectory.appendingPathComponent(ruleName).path.utf8
+    for rule in InstructionLocations.Rule.allCases where rule.admits(ruleName, scope: store.scope) {
+      let authority = rule.authority(store.environment, scope: store.scope)
+      if try authority.plannedPhysicalDirectory.appendingPathComponent(ruleName).path.utf8
         .elementsEqual(destination.path.utf8)
-    {
-      _ = try InstructionLocations.antigravityLeaf(ruleName, store: store, legacy: legacy)
-      return InstructionLocations.ruleRoot(in: store.scope) + "/" + ruleName
+      {
+        _ = try authority.physicalDirectory()
+        return rule.root(in: store.scope) + "/" + ruleName
+      }
     }
     var matchingInstallation = false
     let keys = AgentRegistry.skillAgents.map(\.rawValue)
@@ -223,9 +222,8 @@ struct TransactionPaths {
       store.scope == .project
     {
       url = store.environment.projectDirectory.resolvingSymlinksInPath()
-    } else if key == InstructionLocations.ruleRoot(in: store.scope) {
-      url = try InstructionLocations.antigravityAuthority(store.environment, scope: store.scope)
-        .physicalDirectory()
+    } else if let rule = InstructionLocations.Rule(root: key, scope: store.scope) {
+      url = try rule.authority(store.environment, scope: store.scope).physicalDirectory()
     } else if key.hasPrefix("instructions-"), store.scope == .user,
       let agent = AgentID(rawValue: String(key.dropFirst("instructions-".count))),
       let file = InstructionLocations.file(for: agent, scope: .user, environment: store.environment)
@@ -249,9 +247,8 @@ struct TransactionPaths {
     for key in keys {
       if let route = NativeTargetRoute.targetRoute(key), !route.shared {
         result[key] = try route.rootAuthority(store.environment)
-      } else if key == InstructionLocations.ruleRoot(in: store.scope) {
-        result[key] = InstructionLocations.antigravityAuthority(
-          store.environment, scope: store.scope)
+      } else if let rule = InstructionLocations.Rule(root: key, scope: store.scope) {
+        result[key] = rule.authority(store.environment, scope: store.scope)
       } else if let (_, directory) = skillRoot(key) {
         result[key] = NativeRootAuthority(
           loader: directory, descendants: [])
@@ -328,7 +325,9 @@ struct TransactionPaths {
         descendants.count == 1
         && (StateStore.stateFileNames.contains(descendants[0])
           || descendants[0] == StateStore.sourcePolicyFileName
-          || descendants[0] == StateStore.marketplaceDirectoryFileName)
+          || descendants[0] == StateStore.marketplaceDirectoryFileName
+          || (store.scope == .user
+            && descendants[0] == HostPluginConfigurationRoute.cursorReceiptsFileName))
       let cache =
         descendants.first == "cache" && descendants.count >= 3
         && ((descendants[1] == "materialized" && (3...4).contains(descendants.count))
@@ -358,12 +357,9 @@ struct TransactionPaths {
       guard isAuthoringFile(descendants) else {
         throw CoreError.unsafePath("invalid instruction authoring path")
       }
-    } else if key == InstructionLocations.ruleRoot(in: store.scope) {
-      guard descendants.count == 1,
-        InstructionLocations.isAntigravityLeaf(descendants[0])
-          || (store.scope == .user
-            && InstructionLocations.isAntigravityLeaf(descendants[0], legacy: true))
-      else { throw CoreError.unsafePath("unregistered Antigravity rule") }
+    } else if let rule = InstructionLocations.Rule(root: key, scope: store.scope) {
+      guard descendants.count == 1, rule.admits(descendants[0], scope: store.scope)
+      else { throw CoreError.unsafePath("unregistered \(rule.agent.displayName) rule") }
     } else if key.hasPrefix("instructions-"), store.scope == .user,
       let agent = AgentID(rawValue: String(key.dropFirst("instructions-".count))),
       let file = InstructionLocations.file(for: agent, scope: .user, environment: store.environment)

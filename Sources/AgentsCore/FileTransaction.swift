@@ -33,9 +33,9 @@ package final class FileTransaction {
     let security: TransactionSecurity
     let privateData: (() throws -> PrivateMaterializationResult)?
     var privateTree: PrivateTree? = nil
-    var deferredLedger: (() throws -> Data?)? = nil
+    var deferredData: ((TransactionSession) throws -> Data?)? = nil
     var installs: Bool {
-      source != nil || deferredLedger != nil || security.replacement == .privateMaterialization
+      source != nil || deferredData != nil || security.replacement == .privateMaterialization
     }
   }
   private let store: StateStore
@@ -66,10 +66,11 @@ package final class FileTransaction {
   ) throws {
     if let expectedHash { try StateValidation.digest(expectedHash) }
     let (path, evidence, previous) = try request(destination, expecting: expecting)
-    if path.hasPrefix(InstructionLocations.ruleRoot(in: store.scope) + "/") {
-      guard case .data = source,
-        InstructionLocations.isAntigravityLeaf(destination.lastPathComponent)
-      else { throw CoreError.unsafePath("Antigravity replacement requires a generated rule file") }
+    if let rule = InstructionLocations.Rule.allCases.first(where: {
+      path.hasPrefix($0.root(in: store.scope) + "/")
+    }) {
+      guard case .data = source, rule.isLeaf(destination.lastPathComponent)
+      else { throw CoreError.unsafePath("rule replacement requires a generated rule file") }
     }
     var security = previous
     var expectation = Expectation(hash: expectedHash, executableFlags: executableFlags)
@@ -391,7 +392,27 @@ package final class FileTransaction {
     requests.append(
       .init(
         path: path, evidence: evidence, source: nil, expectation: .init(), security: security,
-        privateData: nil, deferredLedger: replacement))
+        privateData: nil, deferredData: { _ in try replacement() }))
+  }
+
+  /// The sidecar names the sealed directory inode, not the source inode or a later path lookup.
+  func stageCursorPluginReceipt(
+    at receipt: TargetPrecondition, for bundle: MaterializationTarget,
+    producing bytes: @escaping (FileObjectIdentity, String) throws -> Data
+  ) throws {
+    let (path, evidence, security) = try request(receipt.url, expecting: receipt)
+    guard !security.isPrivate,
+      let index = requests.firstIndex(where: { $0.path == bundle.path && $0.installs })
+    else { throw CoreError.invalidState("Cursor plugin receipt requires its staged bundle") }
+    requests.append(
+      .init(
+        path: path, evidence: evidence, source: nil, expectation: .init(),
+        security: security, privateData: nil,
+        deferredData: { session in
+          guard let staged = session.journal.entries[index].staged, staged.identity.isDirectory
+          else { throw CoreError.invalidState("Cursor plugin directory was not staged") }
+          return try bytes(staged.identity, staged.digest)
+        }))
   }
 
   private func validateUnchanged() throws {
@@ -555,8 +576,8 @@ package final class FileTransaction {
       }
       for (index, request) in requests.enumerated() {
         session.preimageSizes[index] = request.evidence.size
-        if let replacement = request.deferredLedger {
-          if let bytes = try replacement() {
+        if let replacement = request.deferredData {
+          if let bytes = try replacement(session) {
             try session.stage(index, source: .data(bytes), expectation: request.expectation)
           } else {
             guard request.evidence.snapshot?.isRegular == true else {

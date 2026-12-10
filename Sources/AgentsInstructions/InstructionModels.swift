@@ -62,6 +62,7 @@ public enum InstructionError: Error, Sendable, Equatable, CustomStringConvertibl
   case invalidLinks([InstructionLinkProblem])
   case unownedTargets([String])
   case antigravityConflicts([String])
+  case cursorConflicts([String])
   case ownChanged(name: String)
   case emptyPrompt
 
@@ -90,7 +91,7 @@ public enum InstructionError: Error, Sendable, Equatable, CustomStringConvertibl
     case .unownedTargets(let targets):
       return
         "Files that agents did not generate are in the way: \(targets.joined(separator: ", "))."
-    case .antigravityConflicts(let messages):
+    case .antigravityConflicts(let messages), .cursorConflicts(let messages):
       return messages.joined(separator: "\n")
     case .ownChanged(let name):
       return "Own instructions file '\(name)' changed since the lock."

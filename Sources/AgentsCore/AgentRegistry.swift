@@ -27,8 +27,10 @@ public enum AgentID: String, Codable, CaseIterable, Sendable {
 
   public var supportsSkills: Bool { true }
 
+  /// Cursor discovers user rules through HOME as an ancestor of the project. Open a new
+  /// Cursor session or reload it to pick up changes to those rules.
   public func supportsInstructions(in scope: InstallScope) -> Bool {
-    scope == .project || self != .cursor
+    true
   }
 
   public static func parse(_ raw: String) throws -> AgentID {
@@ -237,7 +239,9 @@ package enum AgentRegistry {
     switch agent {
     case .geminiCLI:
       additional = [environment.projectDirectory.appendingPathComponent(".gemini/skills")]
-    case .codex, .claudeCode, .cursor, .opencode, .antigravity:
+    case .cursor:
+      additional = [environment.projectDirectory.appendingPathComponent(".cursor/skills")]
+    case .codex, .claudeCode, .opencode, .antigravity:
       additional = []
     }
     return uniqueDirectories([primary] + additional)
@@ -265,6 +269,10 @@ extension AgentRegistry {
   package struct ClientCommand: Sendable {
     package let name: String
     package let role: String
+
+    func matches(resolvedExecutable: URL) -> Bool {
+      name != "agent" || resolvedExecutable.pathComponents.contains("cursor-agent")
+    }
   }
 
   package static func clientCommands(for agent: AgentID) -> [ClientCommand] {
@@ -278,6 +286,7 @@ extension AgentRegistry {
       [
         .init(name: "cursor", role: "editorLauncher"),
         .init(name: "cursor-agent", role: "agentCLI"),
+        .init(name: "agent", role: "agentCLI"),
       ]
     }
   }

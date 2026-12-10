@@ -29,7 +29,9 @@ package final class ArtifactAggregation: PreparedEvidence {
   package private(set) var ledger: ResolvedLedger
   package private(set) var changes: [AggregatedChange] = []
   package private(set) var fingerprints: [String] = []
-  package private(set) var antigravityConflicts: [String] = []
+  private var antigravityConflicts: [String] = []
+  private var cursorConflicts: [String] = []
+  package var instructionConflicts: [String] { antigravityConflicts + cursorConflicts }
   package private(set) var instructionDecisionLocations: [URL] = []
   package private(set) var needsRetainedArtifactPublication = false
   package var hasDeferredLedgerEvidence: Bool { !nativePrivateWrites.isEmpty }
@@ -63,6 +65,7 @@ package final class ArtifactAggregation: PreparedEvidence {
   private var privateTrees: [(PreparedPrivateMaterialization, [PrivateTreeEntry])] = []
   private var resourceEvidence: [TargetPrecondition] = []
   private var physicalPaths: [NativeTargetIdentity: String] = [:]
+  private var staleCursorHostReceipts: Set<String> = []
 
   package init(
     ledger: ResolvedLedger, previous: ResolvedLedger, artifacts: [ReplayedArtifact],
@@ -296,12 +299,18 @@ package final class ArtifactAggregation: PreparedEvidence {
           let after = try InstructionCompatibility.obsolete(deployment, before: before)
           if before != after {
             if let after { writes[path] = .data(after) } else { deletes.insert(path) }
+          } else if before != nil,
+            try replacesCursorInstruction(deployment, previous: previous)
+          {
+            cursorConflicts.append(
+              "Edited instructions would remain active after moving the Cursor rule: " + path)
           }
           changes.append(
             .init(
               deployment: deployment, url: url, before: before, after: after,
               changed: before != after, native: false,
-              instructionForeign: deployment.route == AntigravityRuleV1.format ? false : nil))
+              instructionForeign: InstructionLocations.Rule(rawValue: deployment.route) == nil
+                ? nil : false))
         }
         continue
       }
@@ -415,12 +424,15 @@ package final class ArtifactAggregation: PreparedEvidence {
             deployment: deployment, url: url, before: nil, after: nil,
             changed: changed, native: false,
             afterLink: { if case .link(let url) = source { url } else { nil } }()))
-      } else if deployment.route == AntigravityRuleV1.format {
+      } else if let rule = InstructionLocations.Rule(rawValue: deployment.route) {
         guard let bytes = artifact.bytes else {
-          throw CoreError.invalidState("missing rendered Antigravity rule")
+          throw CoreError.invalidState("missing rendered \(rule.agent.displayName) rule")
         }
-        try prepareAntigravity(
-          deployment, lowering: first.2, at: url, bytes: bytes, previouslyManaged: !old.isEmpty)
+        let evidence = try prepareRule(
+          rule, deployment: deployment, at: url, bytes: bytes, previouslyManaged: !old.isEmpty)
+        if rule == .antigravity {
+          try prepareMemexMigration(deployment, lowering: first.2, ruleEvidence: evidence)
+        }
       } else {
         let before = try TargetPrecondition.readingFile(url).bytes
         var after = artifact.bytes
@@ -449,24 +461,60 @@ package final class ArtifactAggregation: PreparedEvidence {
     try validate()
   }
 
-  private func prepareAntigravity(
-    _ deployment: LedgerDeployment, lowering: LockedLowering, at url: URL, bytes: Data,
+  private func replacesCursorInstruction(_ obsolete: LedgerDeployment, previous: ResolvedLedger)
+    throws -> Bool
+  {
+    guard store.scope == .project else { return false }
+    let cursor = InstructionLocations.Rule.cursor.rawValue
+    func isAgentsMarkdown(_ deployment: LedgerDeployment) -> Bool {
+      deployment.route == "agents/instructions@1"
+        && (deployment.target.path as NSString).lastPathComponent == "AGENTS.md"
+    }
+    guard obsolete.route == cursor || isAgentsMarkdown(obsolete) else { return false }
+
+    // Routing or revision changes can change owner and resource IDs without changing the section.
+    func sections(_ deployment: LedgerDeployment, in ledger: ResolvedLedger) throws -> Set<[String]>
+    {
+      try Set(
+        deployment.owners.compactMap { id in
+          guard let owner = ledger.components[id],
+            let path = owner.resources.first.flatMap({ ledger.resources[$0]?.path })
+          else { return nil }
+          return try [ledger.sourceIdentity(owner.source, roots: roots), path]
+        })
+    }
+    let oldSections = try sections(obsolete, in: previous)
+    return try ledger.deployments.contains { replacement in
+      let movesToOtherFormat =
+        obsolete.route == cursor ? isAgentsMarkdown(replacement) : replacement.route == cursor
+      return try movesToOtherFormat
+        && !oldSections.isDisjoint(with: sections(replacement, in: ledger))
+    }
+  }
+
+  private func prepareRule(
+    _ rule: InstructionLocations.Rule, deployment: LedgerDeployment, at url: URL, bytes: Data,
     previouslyManaged: Bool
-  ) throws {
+  ) throws -> TargetPrecondition {
     let current = try TargetPrecondition.readingFile(url)
     let evidence = try current.evidence.capturingPublicationAccess()
+    let agent = rule.agent.displayName
     guard targets[url.path]?.sameGeneration(as: evidence) == true else {
-      throw CoreError.invalidState("Antigravity rule changed during preparation: " + url.path)
+      throw CoreError.invalidState("\(agent) rule changed during preparation: " + url.path)
     }
     let foreign =
       current.bytes.map {
         $0 != bytes
           && (!previouslyManaged
-            || !InstructionCompatibility.ownsAntigravityRule(
-              $0, leaf: url.lastPathComponent, scope: store.scope))
+            || !InstructionCompatibility.ownsRule(
+              rule, $0, leaf: url.lastPathComponent, scope: store.scope))
       } ?? false
     if foreign {
-      antigravityConflicts.append("Unmanaged content at Antigravity rule destination: " + url.path)
+      let conflict = "Unmanaged content at \(agent) rule destination: " + url.path
+      switch rule {
+      case .antigravity: antigravityConflicts.append(conflict)
+      case .cursor: cursorConflicts.append(conflict)
+      }
     } else if current.bytes != bytes {
       writes[url.path] = .data(bytes)
     }
@@ -474,16 +522,21 @@ package final class ArtifactAggregation: PreparedEvidence {
       .init(
         deployment: deployment, url: url, before: current.bytes, after: bytes,
         changed: current.bytes != bytes, native: false, instructionForeign: foreign))
+    return evidence
+  }
 
+  private func prepareMemexMigration(
+    _ deployment: LedgerDeployment, lowering: LockedLowering, ruleEvidence: TargetPrecondition
+  ) throws {
     guard store.scope == .user,
       let unitID = lowering.resources.first, let unit = ledger.resources[unitID],
       let leaf = AntigravityRuleV1.legacyLeaf(path: unit.path), let file = resources[unitID]
     else { return }
-    let legacy = try InstructionLocations.antigravityLeaf(leaf, store: store, legacy: true)
+    let legacy = try InstructionLocations.Rule.antigravity.file(leaf, store: store, legacy: true)
     instructionDecisionLocations.append(legacy)
     let installed = try TargetPrecondition.readingFile(legacy)
     let legacyEvidence = try installed.evidence.capturingPublicationAccess()
-    fingerprints.append(try evidence.generationEvidence())
+    fingerprints.append(try ruleEvidence.generationEvidence())
     fingerprints.append(try legacyEvidence.displayEvidence(includeContent: true))
     fingerprints.append(try legacyEvidence.generationEvidence())
     if targets.updateValue(legacyEvidence, forKey: legacy.path) != nil, installed.bytes != nil {
@@ -512,11 +565,11 @@ package final class ArtifactAggregation: PreparedEvidence {
   }
 
   private func installationURL(_ deployment: LedgerDeployment) throws -> URL {
-    if deployment.route == AntigravityRuleV1.format {
-      guard deployment.target.root == InstructionLocations.ruleRoot(in: store.scope) else {
-        throw CoreError.invalidState("Antigravity rule belongs to another scope")
+    if let rule = InstructionLocations.Rule(rawValue: deployment.route) {
+      guard deployment.target.root == rule.root(in: store.scope) else {
+        throw CoreError.invalidState("\(rule.agent.displayName) rule belongs to another scope")
       }
-      return try InstructionLocations.antigravityLeaf(deployment.target.path, store: store)
+      return try rule.file(deployment.target.path, store: store)
     }
     guard deployment.route == "agents/skill@1" else {
       return InstructionLocations.physical(try deployment.target.resolve(roots: roots))
@@ -806,6 +859,11 @@ package final class ArtifactAggregation: PreparedEvidence {
     changingAccess: Bool
   ) throws {
     guard let target = (next.first ?? old.first)?.target else { return }
+    if let stale = try HostPluginConfigurationRoute.requireCursorComponentAuthority(
+      for: target, store: store), !next.isEmpty
+    {
+      staleCursorHostReceipts.insert(stale)
+    }
     let capture = try TargetPrecondition(target.url).capturingPublicationAccess()
     targets[path] = capture
     fingerprints.append(try capture.displayEvidence(includeContent: false))
@@ -1725,6 +1783,8 @@ package final class ArtifactAggregation: PreparedEvidence {
     for path in Set(next.keys).union(old.keys).sorted() {
       let entry = next[path] ?? old[path]!
       let target = entry.2
+      let staleCursorReceipt = try HostPluginConfigurationRoute.requireCursorComponentAuthority(
+        for: target, store: store)
       let capture = try TargetPrecondition(target.url).capturingPublicationAccess()
       targets[path] = capture
       fingerprints.append(try capture.displayEvidence(includeContent: false))
@@ -1770,6 +1830,7 @@ package final class ArtifactAggregation: PreparedEvidence {
         }
         let symbolic = try symbolicFiles(current.1, target: target)
         if selected {
+          if let staleCursorReceipt { staleCursorHostReceipts.insert(staleCursorReceipt) }
           let tree = workspace.appendingPathComponent(
             "generated-" + FileHash.sha256Hex(data: Data(path.utf8)))
           try FileSystem.createDirectory(at: tree)
@@ -2036,7 +2097,9 @@ package final class ArtifactAggregation: PreparedEvidence {
       try access.validate()
     }
     for change in changes
-    where change.deployment.route == "agents/instructions@1"
+    where
+      (change.deployment.route == "agents/instructions@1"
+      || change.deployment.route == InstructionLocations.Rule.cursor.rawValue)
       && ledger.deployments.contains(where: { $0.id == change.deployment.id })
     {
       if let bytes = change.after {
@@ -2066,6 +2129,9 @@ package final class ArtifactAggregation: PreparedEvidence {
     try requireSkillOwnership()
     guard antigravityConflicts.isEmpty else {
       throw InstructionError.antigravityConflicts(antigravityConflicts.sorted())
+    }
+    guard cursorConflicts.isEmpty else {
+      throw InstructionError.cursorConflicts(cursorConflicts.sorted())
     }
     guard replace || unownedInstructions.isEmpty else {
       throw InstructionError.unownedTargets(unownedInstructions.sorted())
@@ -2130,6 +2196,8 @@ package final class ArtifactAggregation: PreparedEvidence {
         try transaction.delete(URL(fileURLWithPath: path), expecting: targets[path])
       }
     }
+    try HostPluginConfigurationRoute.stageStaleCursorReceiptCleanup(
+      staleCursorHostReceipts, in: transaction, store: store)
     for (prepared, entries) in privateTrees {
       try transaction.replacePrivateTree(prepared, entries: entries, provider: provider)
     }
@@ -2242,19 +2310,20 @@ extension ArtifactAggregation {
     roots admittedRoots: [String: URL]? = nil, permitReplay: Bool = true
   ) throws -> (status: String, diagnostic: String?) {
     let roots = admittedRoots ?? store.ledgerRoots
-    if deployment.route == AntigravityRuleV1.format {
+    if let rule = InstructionLocations.Rule(rawValue: deployment.route) {
+      let agent = rule.agent.displayName
       do {
-        guard deployment.target.root == InstructionLocations.ruleRoot(in: store.scope) else {
-          return ("unverified", "Antigravity rule belongs to another scope")
+        guard deployment.target.root == rule.root(in: store.scope) else {
+          return ("unverified", "\(agent) rule belongs to another scope")
         }
-        let url = try InstructionLocations.antigravityLeaf(deployment.target.path, store: store)
+        let url = try rule.file(deployment.target.path, store: store)
         guard let bytes = try TargetPrecondition.readingFile(url).bytes else {
-          return ("missing", "managed Antigravity rule is missing")
+          return ("missing", "managed \(agent) rule is missing")
         }
         return Instructions.hash(bytes) == deployment.expectedHash
-          ? ("current", nil) : ("drifted", "managed Antigravity rule differs from its lock")
+          ? ("current", nil) : ("drifted", "managed \(agent) rule differs from its lock")
       } catch {
-        return ("unverified", "Antigravity rule could not be inspected at its registered path")
+        return ("unverified", "\(agent) rule could not be inspected at its registered path")
       }
     }
     let url = try deployment.target.resolve(roots: roots)

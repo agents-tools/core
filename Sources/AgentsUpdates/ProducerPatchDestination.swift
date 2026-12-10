@@ -190,7 +190,7 @@ extension ProducerPatchInputs {
         try? $0.location.get()
       }
     }
-    result += roots[InstructionLocations.ruleRoot(in: store.scope)].map { [$0] } ?? []
+    result += InstructionLocations.Rule.allCases.compactMap { roots[$0.root(in: store.scope)] }
     result += try ledger.deployments.map { try $0.target.resolve(roots: roots) }
     result += sourcePolicy.readDependencies.map(\.url) + organization.readDependencies.map(\.url)
     result += try declared.sourceDeclarations.compactMap { entry in

@@ -1,6 +1,7 @@
 import AgentsCore
 import AgentsSkills
 import Foundation
+import NativeDocuments
 
 public struct SkillGovernanceCheck: Codable, Equatable, Sendable {
   public let id: String
@@ -58,11 +59,10 @@ public enum SkillGovernance {
     var budgets: [SkillListingBudget] = []
     let selected = Set(agents ?? AgentID.allCases)
     for status in hostPlugins where status.drift != .current {
-      let message =
-        status.diagnostic ?? "Host plugin '\(status.name)' is \(status.drift.rawValue)."
       checks.append(
         check(
-          "host-plugin-" + status.drift.rawValue, agent: status.agent, message: message,
+          "host-plugin-" + status.drift.rawValue, agent: status.agent,
+          message: status.diagnostic ?? pluginDriftMessage(status),
           path: status.locations.first?.path))
     }
     if scope == .user {
@@ -106,6 +106,19 @@ public enum SkillGovernance {
     return .init(
       checks: checks, hostPlugins: hostPlugins, skillBudgets: budgets.isEmpty ? nil : budgets,
       recoveryPending: false)
+  }
+
+  private static func pluginDriftMessage(_ status: HostPluginStatus) -> String {
+    let plugin = "Host plugin '\(status.name)'"
+    switch status.drift {
+    case .current: return "\(plugin) matches its declaration."
+    case .missing: return "\(plugin) is not installed."
+    case .enablement:
+      return "\(plugin) should be \(status.desiredEnabled == true ? "enabled" : "disabled")."
+    case .content: return "\(plugin) does not match its declared bundle."
+    case .unsupported: return "\(plugin) is not supported in this scope."
+    case .unverified: return "\(plugin) could not be verified."
+    }
   }
 
   private static func check(
@@ -242,7 +255,8 @@ public enum SkillGovernance {
   private static func pluginSkills(
     agent: AgentID, locations: HostPluginLocations, includeInternal: Bool
   ) throws -> [PluginSkill] {
-    let inventory = try locations.inventory(agent: agent, scope: .project)
+    let inventory = try locations.inventory(
+      agent: agent, scope: agent == .cursor ? .user : .project)
     var bundles: [(namespace: String, root: URL, opaqueClaude: Bool)] = []
     if agent == .claudeCode {
       let environment = locations.environment
@@ -267,28 +281,38 @@ public enum SkillGovernance {
     }
     for plugin in inventory.plugins.values.sorted(by: { $0.id < $1.id })
     where plugin.effective == true {
-      if let location = plugin.locations.first { bundles.append((plugin.name, location, false)) }
+      if let location = plugin.claudeDirectoryBundle ?? plugin.locations.first {
+        bundles.append((plugin.name, location, false))
+      }
     }
     var seen = Set<String>()
     var result: [PluginSkill] = []
     for bundle in bundles {
-      var skills = try SkillOperations.governanceSkills(
-        in: bundle.root.appendingPathComponent("skills"), includeInternal: includeInternal)
-      if agent == .claudeCode {
-        let manifest = try HostPluginDocuments.read(
+      let manifest: NativeDocument?
+      switch agent {
+      case .claudeCode:
+        manifest = try HostPluginDocuments.read(
           bundle.root.appendingPathComponent(".claude-plugin/plugin.json"))
-        let value = try manifest?.hostValue(["skills"])
-        let paths = try value?.hostString.map { [$0] } ?? HostPluginDocuments.strings(value)
-        for path in paths {
-          let root = try PathSafety.resolvedChild(base: bundle.root, subpath: path)
-          if let skill = try SkillOperations.parseGovernanceSkill(
-            at: root, includeInternal: includeInternal)
-          {
-            skills.append(skill)
-          } else {
-            skills += try SkillOperations.governanceSkills(
-              in: root, includeInternal: includeInternal)
-          }
+      case .cursor:
+        manifest = try HostPluginLocations.cursorManifest(at: bundle.root)
+      default:
+        manifest = nil
+      }
+      let value = try manifest?.hostValue(["skills"])
+      let custom = try value?.hostString.map { [$0] } ?? HostPluginDocuments.strings(value)
+      var skills =
+        agent == .cursor && value != nil
+        ? []
+        : try SkillOperations.governanceSkills(
+          in: bundle.root.appendingPathComponent("skills"), includeInternal: includeInternal)
+      for path in custom {
+        let root = try PathSafety.resolvedChild(base: bundle.root, subpath: path)
+        if let skill = try SkillOperations.parseGovernanceSkill(
+          at: root, includeInternal: includeInternal)
+        {
+          skills.append(skill)
+        } else {
+          skills += try SkillOperations.governanceSkills(in: root, includeInternal: includeInternal)
         }
       }
       for skill in skills {

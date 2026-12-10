@@ -12,6 +12,19 @@ struct ObservedHostPlugin {
   var globalDisabled = false
   var projectBundle: URL?
   var manifestDisabled = false
+  var conventionalUserBundle: URL?
+  var discoveredUserBundle: URL?
+  var ambiguousCache = false
+  var claudeInstallationCount = 0
+  var claudeInstalledVersion: String?
+  var claudeDirectoryBundle: URL?
+}
+
+struct ClaudeMarketplaceRegistration {
+  enum Kind { case directory, file, remote, unknown }
+
+  let kind: Kind
+  let origin: String?
 }
 
 struct HostPluginInventory {
@@ -19,6 +32,8 @@ struct HostPluginInventory {
   /// A record with an unknown origin still reserves the host's marketplace name.
   var marketplaces: [String: [String?]] = [:]
   var declaredMarketplaces: [String: [String?]] = [:]
+  var claudeMarketplaces: [String: ClaudeMarketplaceRegistration] = [:]
+  var claudeDirectoryCatalogs: [String: HostMarketplace] = [:]
   var exclusions: [String] = []
   var inheritedExclusions: Set<String> = []
   var antigravityRegistration = AntigravityProjectRegistration()
@@ -147,6 +162,7 @@ struct HostPluginLocations: Sendable {
       return try claude(
         claudeScope ?? (scope == .user ? .user : .project), scope: scope,
         verifyMarketplace: verifyMarketplace)
+    case .cursor: return try cursorInventory(scope)
     case .antigravity: return try antigravity(scope)
     default: return .init()
     }
@@ -172,7 +188,7 @@ struct HostPluginLocations: Sendable {
           (type == "local" || type == "git") && fields["ref_name"] == nil ? origin : nil)
       }
     }
-    var cache: [String: URL] = [:]
+    var cache: [String: (bundle: URL, ambiguous: Bool)] = [:]
     let cacheRoot = codexUser.appendingPathComponent("plugins/cache")
     for marketplace in try HostPluginDocuments.directory(cacheRoot)
     where Self.isDirectory(marketplace) {
@@ -181,9 +197,14 @@ struct HostPluginLocations: Sendable {
           $0.lastPathComponent.compare($1.lastPathComponent, options: [.numeric, .literal])
             == .orderedDescending
         }
-        if let bundle = try versions.first(where: { try Self.isDirectory($0) && isCodexBundle($0) })
-        {
-          cache[plugin.lastPathComponent + "@" + marketplace.lastPathComponent] = bundle
+        let id = plugin.lastPathComponent + "@" + marketplace.lastPathComponent
+        for bundle in versions
+        where Self.isDirectory(bundle) && (try? isCodexBundle(bundle)) == true {
+          if let first = cache[id] {
+            cache[id] = (first.bundle, true)
+            break
+          }
+          cache[id] = (bundle, false)
         }
       }
     }
@@ -206,14 +227,14 @@ struct HostPluginLocations: Sendable {
       let project = try HostPluginDocuments.fields(localEntries[id])
       let globalToggle = try HostPluginDocuments.boolean(global["enabled"])
       let projectToggle = try HostPluginDocuments.boolean(project["enabled"])
-      let bundle = catalogBundles[id] ?? cache[id]
+      let bundle = catalogBundles[id] ?? cache[id]?.bundle
       let configured = globalEntries[id] != nil || localEntries[id] != nil
       let installed: Bool? = bundle == nil ? (configured ? nil : false) : (configured ? true : nil)
       result.plugins[id] = .init(
         id: id, name: String(id.split(separator: "@").first ?? Substring(id)),
         installed: installed, explicit: scope == .user ? globalToggle : projectToggle,
         effective: installed == true ? (projectToggle ?? globalToggle ?? true) : nil,
-        locations: bundle.map { [$0] } ?? [])
+        locations: bundle.map { [$0] } ?? [], ambiguousCache: cache[id]?.ambiguous == true)
     }
     return result
   }
@@ -248,7 +269,8 @@ struct HostPluginLocations: Sendable {
         let declared = try HostPluginDocuments.fields(
           document?.hostValue(["extraKnownMarketplaces"]))
         for (name, value) in declared {
-          try result.declaredMarketplaces[name, default: []].append(claudeMarketplaceOrigin(value))
+          try result.declaredMarketplaces[name, default: []].append(
+            claudeMarketplace(value).origin)
         }
       }
     }
@@ -256,49 +278,77 @@ struct HostPluginLocations: Sendable {
       claudeUser.appendingPathComponent("plugins/known_marketplaces.json"))
     let registrations = try HostPluginDocuments.fields(market?.hostValue([]))
     for (name, value) in registrations {
-      try result.marketplaces[name, default: []].append(claudeMarketplaceOrigin(value))
+      let registration = try claudeMarketplace(value)
+      result.claudeMarketplaces[name] = registration
+      result.marketplaces[name, default: []].append(registration.origin)
     }
+    let physicalProject = PathSafety.realPath(project.path)
     var catalogEntries: [String: [String: NativeValue]] = [:]
-    func marketplaceDefault(for id: String) throws -> Bool? {
+    var readDirectoryCatalogs = Set<String>()
+    func marketplace(for id: String) -> String? {
       let parts = id.split(separator: "@", omittingEmptySubsequences: false)
       guard parts.count == 2, HostPluginDocuments.safeID(String(parts[1])) else { return nil }
-      let name = String(parts[1])
+      return String(parts[1])
+    }
+    func marketplaceDefault(for id: String) throws -> Bool? {
+      guard let name = marketplace(for: id) else { return nil }
       if catalogEntries[name] == nil {
         catalogEntries[name] = try claudeCatalogEntries(
           name: name, registration: registrations[name])
       }
-      return try HostPluginDocuments.boolean(catalogEntries[name]?[String(parts[0])])
+      let pluginName = String(id.dropLast(name.count + 1))
+      return try HostPluginDocuments.boolean(catalogEntries[name]?[pluginName])
     }
     let ids = settings.values.reduce(into: Set(entries.keys)) { $0.formUnion($1.keys) }
     for id in ids.sorted() {
       let installations = try HostPluginDocuments.list(entries[id]).map {
         try HostPluginDocuments.fields($0)
-      }.compactMap { entry -> (ClaudePluginScope, URL?)? in
+      }.compactMap { entry -> (scope: ClaudePluginScope, path: URL?, version: String?)? in
         guard let name = entry["scope"]?.hostString, let level = ClaudePluginScope(rawValue: name),
           scopes.contains(level)
         else { return nil }
-        if level != .user, let root = entry["projectPath"]?.hostString,
-          URL(fileURLWithPath: root).resolvingSymlinksInPath().path
-            != project.resolvingSymlinksInPath().path
-        {
-          return nil
+        if level != .user {
+          guard let root = entry["projectPath"]?.hostString, root.hasPrefix("/"),
+            !root.utf8.contains(0), let physical = PathSafety.realPath(root),
+            physicalProject?.utf8.elementsEqual(physical.utf8) == true
+          else { return nil }
         }
-        let path = entry["installPath"]?.hostString
-        let url = path.flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : nil }
-        return (level, url)
+        let url = entry["installPath"]?.hostString.flatMap { path -> URL? in
+          guard path.hasPrefix("/"), !path.utf8.contains(0),
+            PathSafety.realPath(path) != nil
+          else { return nil }
+          let url = URL(fileURLWithPath: path)
+          return Self.isDirectory(url) ? url : nil
+        }
+        return (level, url, entry["version"]?.pluginVersion)
       }
-      let selected = installations.filter { $0.0 == selection }
+      let selected = installations.filter { $0.scope == selection }
       let locations = scopes.reversed().flatMap { level in
-        installations.filter { $0.0 == level }.compactMap(\.1).sorted { $0.path < $1.path }
-      }.filter(Self.isDirectory)
+        installations.filter { $0.scope == level }.compactMap(\.path).sorted { $0.path < $1.path }
+      }
+      var liveBundle: URL?
+      if let name = marketplace(for: id),
+        let registration = result.claudeMarketplaces[name], registration.kind == .directory,
+        let origin = registration.origin
+      {
+        if readDirectoryCatalogs.insert(name).inserted {
+          let catalog = try HostMarketplace.read(
+            at: URL(fileURLWithPath: origin), manifest: Self.claudeMarketplaceManifest)
+          if catalog?.name == name { result.claudeDirectoryCatalogs[name] = catalog }
+        }
+        if let directory = try result.claudeDirectoryCatalogs[name]?.localBundle(for: id),
+          Self.isDirectory(directory)
+        {
+          liveBundle = directory
+        }
+      }
       let explicit = try HostPluginDocuments.boolean(settings[selection]?[id])
       let configured = try scopes.reversed().lazy.compactMap {
         try HostPluginDocuments.boolean(settings[$0]?[id])
       }.first
-      let installed =
-        selected.isEmpty ? false : selected.contains { $0.1.map(Self.isDirectory) == true }
-      let manifest = try locations.first.flatMap {
-        try HostPluginDocuments.read($0.appendingPathComponent(".claude-plugin/plugin.json"))
+      let installed = selected.contains { $0.path != nil }
+      let manifest = try (liveBundle ?? locations.first).flatMap {
+        try Self.claudeManifest(at: $0)
       }
       let name =
         try manifest?.hostValue(["name"])?.hostString
@@ -308,38 +358,61 @@ struct HostPluginLocations: Sendable {
         ? nil
         : configured ?? marketplaceDefault(for: id)
           ?? HostPluginDocuments.boolean(manifest?.hostValue(["defaultEnabled"])) ?? true
+      let selectedRow = selected.count == 1 ? selected.first : nil
+      let selectedVersion =
+        selectedRow?.version
+        ?? selectedRow?.path.flatMap { path in
+          try? Self.claudeManifest(at: path)?.hostValue(["version"])?.pluginVersion
+        }
       result.plugins[id] = .init(
         id: id, name: name, installed: installed, explicit: explicit, effective: effective,
-        locations: locations)
+        locations: locations, claudeInstallationCount: selected.count,
+        claudeInstalledVersion: selectedVersion,
+        claudeDirectoryBundle: liveBundle)
     }
     return result
   }
 
-  private func claudeMarketplaceOrigin(_ record: NativeValue) throws -> String? {
+  static func claudeManifest(at bundle: URL) throws -> NativeDocument? {
+    guard let root = PathSafety.realPath(bundle.path),
+      let path = PathSafety.realPath(
+        bundle.appendingPathComponent(".claude-plugin/plugin.json").path),
+      PathSafety.isContained(path, in: root)
+    else { return nil }
+    return try HostPluginDocuments.read(URL(fileURLWithPath: path))
+  }
+
+  private func claudeMarketplace(_ record: NativeValue) throws -> ClaudeMarketplaceRegistration {
     let fields = try HostPluginDocuments.fields(record)
     let source = try HostPluginDocuments.fields(fields["source"])
     switch source["source"]?.hostString {
     case "directory":
-      return source["path"]?.hostString.flatMap { $0.hasPrefix("/") ? $0 : nil }
+      return .init(
+        kind: .directory,
+        origin: source["path"]?.hostString.flatMap {
+          $0.hasPrefix("/") && !$0.utf8.contains(0) ? $0 : nil
+        })
     case "file":
-      guard let path = source["path"]?.hostString, path.hasPrefix("/") else { return nil }
+      guard let path = source["path"]?.hostString, path.hasPrefix("/"), !path.utf8.contains(0)
+      else { return .init(kind: .file, origin: nil) }
       let file = URL(fileURLWithPath: path)
       guard file.lastPathComponent == "marketplace.json",
         file.deletingLastPathComponent().lastPathComponent == ".claude-plugin"
-      else { return nil }
-      return file.deletingLastPathComponent().deletingLastPathComponent().path
+      else { return .init(kind: .file, origin: nil) }
+      return .init(
+        kind: .file, origin: file.deletingLastPathComponent().deletingLastPathComponent().path)
     case "git", "github":
       // The declaration's repository selector denotes the default catalog.
       if let path = source["path"] {
         guard let path = path.hostString, !path.contains("\\"),
           (try? PathSafety.sanitizeSubpath(path)) == Self.claudeMarketplaceManifest
-        else { return nil }
+        else { return .init(kind: .remote, origin: nil) }
       }
       let locator = source["source"]?.hostString == "github" ? "repo" : "url"
-      return source["ref"] == nil ? source[locator]?.hostString : nil
+      return .init(kind: .remote, origin: source["ref"] == nil ? source[locator]?.hostString : nil)
     case "url":
-      return source["ref"] == nil ? source["url"]?.hostString : nil
-    default: return nil
+      return .init(kind: .remote, origin: source["ref"] == nil ? source["url"]?.hostString : nil)
+    default: return .init(kind: .unknown, origin: nil)
     }
   }
 
@@ -354,7 +427,7 @@ struct HostPluginLocations: Sendable {
       file = URL(fileURLWithPath: path)
     } else {
       let installed = fields["installLocation"]?.hostString
-      let location = installed ?? (type == "directory" ? source["path"]?.hostString : nil)
+      let location = type == "directory" ? source["path"]?.hostString : installed
       if let location, !location.hasPrefix("/") { return [:] }
       let root =
         location.map { URL(fileURLWithPath: $0) }
@@ -384,12 +457,12 @@ struct HostPluginLocations: Sendable {
   private func antigravity(_ scope: InstallScope) throws -> HostPluginInventory {
     let config = try HostPluginDocuments.read(antigravityUser.appendingPathComponent("config.json"))
     let settings = try HostPluginDocuments.fields(config?.hostValue(["plugins"]))
-    var user = try antigravityBundles(at: antigravityUser.appendingPathComponent("plugins"))
+    let conventional = try antigravityBundles(at: antigravityUser.appendingPathComponent("plugins"))
     var personalTraversal = AntigravityDiscoveryTraversal(projectRoot: nil)
     let personal = try antigravityEntries(
       in: antigravityUser.appendingPathComponent("plugins.json"),
       base: antigravityUser, depth: 0, traversal: &personalTraversal)
-    user.merge(personal.bundles) { first, _ in first }
+    let user = personal.bundles.merging(conventional) { discovered, _ in discovered }
     var project: [String: AntigravityBundle] = [:]
     var exclusions: [String] = []
     var inheritedExclusions = personal.exclusions
@@ -420,7 +493,9 @@ struct HostPluginLocations: Sendable {
         locations: bundle.map { [$0.url] } ?? [],
         globalDisabled: globalDisabled,
         projectBundle: local?.url,
-        manifestDisabled: disabled)
+        manifestDisabled: disabled,
+        conventionalUserBundle: conventional[id]?.url,
+        discoveredUserBundle: personal.bundles[id]?.url)
     }
     return result
   }
@@ -605,6 +680,7 @@ struct HostMarketplace {
   let root: URL
   let name: String
   let paths: [String: URL]
+  let versions: [String: String]
 
   static func read(at root: URL, manifest: String) throws -> Self? {
     let file = try PathSafety.resolvedChild(base: root, subpath: manifest)
@@ -615,6 +691,7 @@ struct HostMarketplace {
     let pluginRoot = try document.hostValue(["metadata", "pluginRoot"])?.hostString
     let base = try PathSafety.resolvedChild(base: root, subpath: pluginRoot ?? ".")
     var paths: [String: URL] = [:]
+    var versions: [String: String] = [:]
     for entry in try HostPluginDocuments.list(document.hostValue(["plugins"])) {
       let fields = try HostPluginDocuments.fields(entry)
       guard let plugin = fields["name"]?.hostString, HostPluginDocuments.safeID(plugin),
@@ -631,17 +708,19 @@ struct HostMarketplace {
       }
       guard let path, !path.isEmpty, !path.contains("://") else { continue }
       let directory = try PathSafety.resolvedChild(base: base, subpath: path)
-      guard paths.updateValue(directory, forKey: plugin + "@" + name) == nil else {
+      let id = plugin + "@" + name
+      guard paths.updateValue(directory, forKey: id) == nil else {
         throw CoreError.invalidState("marketplace contains duplicate plugin IDs")
       }
+      versions[id] = fields["version"]?.pluginVersion
     }
-    return .init(root: root, name: name, paths: paths)
+    return .init(root: root, name: name, paths: paths, versions: versions)
   }
 
   func localBundle(for id: String) throws -> URL? {
     guard let path = paths[id], let rootPath = PathSafety.realPath(root.path),
       let real = PathSafety.realPath(path.path),
-      PathSafety.isContained(URL(fileURLWithPath: real), in: URL(fileURLWithPath: rootPath))
+      PathSafety.isContained(real, in: rootPath)
     else { return nil }
     return path
   }

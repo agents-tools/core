@@ -67,7 +67,7 @@ remain shared across kinds.
 | --- | --- | --- |
 | Codex | `$CODEX_HOME/AGENTS.md`, default `~/.codex/AGENTS.md` | `AGENTS.md` |
 | Claude Code | `$CLAUDE_CONFIG_DIR/CLAUDE.md`, default `~/.claude/CLAUDE.md` | `AGENTS.md`, plus forwarding when needed |
-| Cursor | No file | `AGENTS.md` |
+| Cursor | `~/.cursor/rules/agents-<stem>-<hash>.mdc` | `AGENTS.md` for shared sections; otherwise `.cursor/rules/agents-<stem>-<hash>.mdc` |
 | OpenCode | `$XDG_CONFIG_HOME/opencode/AGENTS.md`, default `~/.config/opencode/AGENTS.md` | `AGENTS.md` |
 | Gemini CLI | `~/.gemini/GEMINI.md` | `GEMINI.md` |
 | Antigravity | `~/.gemini/config/rules/<rule>.md` | `.agents/rules/<rule>.md` |
@@ -120,6 +120,39 @@ Ancestor files are reported and never modified. Claude Code reads a nested
 `AGENTS.md` only while no Claude file exists at the project root or in that
 directory, unless that directory's Claude file imports it; nested Claude files
 are not modified, and doctor reports one that hides a generated target.
+
+## Cursor Rules
+
+User scope writes one native `.mdc` rule per selected section. Cursor finds
+`~/.cursor/rules/` by traversing the project's ancestor directories, so these
+rules apply to projects under `$HOME`. Start a new Cursor session or reload it
+to pick up changes.
+
+In project scope, a section selected for Cursor and at least one of Codex,
+Claude Code or OpenCode goes only into the shared `AGENTS.md`. Other sections
+selected for Cursor go into `.cursor/rules/` and are excluded from Cursor's
+`AGENTS.md` output. This lets a project use both targets without loading the same
+section twice. Sections can still produce output for other recipients, such as
+`GEMINI.md` for Gemini CLI.
+
+A native rule carries its description on one line and its own ownership marker.
+Project sections with `paths` set `alwaysApply: false` and emit a YAML block list:
+
+```yaml
+globs:
+  - "Sources/**/*.swift"
+```
+
+Cursor's line parser treats a flow list as a string. Unscoped project rules
+and all user rules set `alwaysApply: true` and omit `globs`.
+
+The lock records `agents/cursor-rule@1` for native rules. Install and doctor
+honor the recorded format, including older Cursor-only `AGENTS.md` deployments.
+When an update moves a section between `AGENTS.md` and `.mdc`, it publishes the
+replacement and removes an unmodified obsolete target in the same transaction.
+If the obsolete target was edited, the update blocks and leaves both the file
+and its lock entry in place. Handwritten sibling rules are not replaced or
+removed. Doctor reports missing rules, lost ownership markers and content drift.
 
 ## Antigravity Rules
 
@@ -219,7 +252,7 @@ while `changed` compares file bytes. `InstructionUpdateReport.hasChanges` is the
 consumer's update predicate: it compares the planned declaration and lock, target
 bytes, and a missing lock with targets. This includes section ordering and pins,
 target recipients and prompt pins even when rendered bytes are identical.
-A recipient change such as Codex to Cursor is reported even when both use the
+A recipient change such as Codex to OpenCode is reported even when both use the
 same unchanged `AGENTS.md`.
 The optional throwing `beforeApply` callback runs before replacements so a
 consumer can show differences or cancel. Target bytes are checked again after
@@ -234,7 +267,7 @@ See [Updates](Updates.md) for selection, prepared handles and exact restore.
 Mutations hold the scope writer lock and use the durable journal for instruction
 files, forwarding files, declaration, ledger, materializations and cache pruning. The journal has fixed project instruction paths,
 nested project `AGENTS.md` and `GEMINI.md` paths, configured user instruction
-roots, the registered Antigravity rule leaves and new top-level named Markdown
+roots, the registered Antigravity and Cursor rule leaves and new top-level named Markdown
 files in `.agent/instructions/`.
 Initialization uses the project's state lock and journal without creating a
 declaration or resolved file.

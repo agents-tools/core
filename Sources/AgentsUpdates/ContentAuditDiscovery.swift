@@ -98,7 +98,7 @@ struct ContentAuditProfile: Sendable {
         for: agent, scope: scope, environment: environment)
       {
         if role == "instructions.rules" {
-          addDirectory(url, .suffix(".md"))
+          addDirectory(url, .suffix(agent == .cursor ? ".mdc" : ".md"))
         } else {
           addFile(url)
         }
@@ -135,7 +135,6 @@ struct ContentAuditProfile: Sendable {
           nestedInstructions.formUnion(["AGENTS.md", "CLAUDE.md"])
         }
       case .cursor:
-        addDirectory(directory.appendingPathComponent("rules"), .suffix(".mdc"))
         addDirectory(
           registered("cursorAgent") ?? directory.appendingPathComponent("agents"),
           .suffix(".md"))

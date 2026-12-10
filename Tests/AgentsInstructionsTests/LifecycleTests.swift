@@ -16,12 +16,12 @@ struct InstructionLifecycleTests {
     let lock = try Data(contentsOf: fixture.store().resolvedURL)
     let declaration = try Data(contentsOf: fixture.store().declarationURL)
     let preview = try InstructionOperations.updateInstalled(
-      agents: [.cursor], environment: fixture.environment)
+      agents: [.opencode], environment: fixture.environment)
     let target = try #require(preview.targets.first)
     #expect(preview.targets.count == 1)
     #expect(target.target == "AGENTS.md")
     #expect(target.beforeAgents == [.codex])
-    #expect(target.afterAgents == [.cursor])
+    #expect(target.afterAgents == [.opencode])
     #expect(target.agentsChanged)
     #expect(!target.changed)
     #expect(preview.sections.isEmpty && preview.changedPrompts.isEmpty && !preview.lockMissing)
@@ -29,20 +29,20 @@ struct InstructionLifecycleTests {
     #expect(try Data(contentsOf: fixture.store().resolvedURL) == lock)
     #expect(try Data(contentsOf: fixture.store().declarationURL) == declaration)
     _ = try InstructionOperations.updateInstalled(
-      agents: [.cursor], environment: fixture.environment, apply: true
+      agents: [.opencode], environment: fixture.environment, apply: true
     ) { report in
       #expect(report == preview)
     }
     #expect(try fixture.bytes() == bytes)
     #expect(
-      try fixture.store().loadResolved().instructions.targets["AGENTS.md"]?.agents == [.cursor])
-    #expect(try fixture.store().loadDeclaration().instructions?.agents == [.cursor])
+      try fixture.store().loadResolved().instructions.targets["AGENTS.md"]?.agents == [.opencode])
+    #expect(try fixture.store().loadDeclaration().instructions?.agents == [.opencode])
     let unchanged = try InstructionOperations.updateInstalled(environment: fixture.environment)
     #expect(!unchanged.hasChanges)
     #expect(unchanged.targets.allSatisfy { !$0.changed && !$0.agentsChanged })
   }
 
-  @Test func sectionOrderChangesAreReportedWithoutPhysicalTargets() throws {
+  @Test func sectionOrderChangesAreReportedWithoutPhysicalChanges() throws {
     let fixture = try InstructionFixture()
     try fixture.section("one")
     try fixture.section("two")
@@ -53,7 +53,8 @@ struct InstructionLifecycleTests {
     try store.save(declaration: declaration, ledger: store.loadLedger())
     let report = try InstructionOperations.updateInstalled(
       scope: .user, environment: fixture.environment)
-    #expect(report.sections.isEmpty && report.targets.isEmpty && report.changedPrompts.isEmpty)
+    #expect(report.sections.isEmpty && report.changedPrompts.isEmpty)
+    #expect(report.targets.count == 2 && report.targets.allSatisfy { !$0.changed })
     #expect(report.hasChanges)
     _ = try InstructionOperations.updateInstalled(
       scope: .user, environment: fixture.environment, apply: true)
@@ -180,8 +181,9 @@ struct InstructionLifecycleTests {
       scope: .user, agents: AgentID.allCases.filter { $0.supportsInstructions(in: .user) },
       environment: runtime)
     let lock = try fixture.store(.user, environment: runtime).loadResolved()
-    #expect(lock.instructions.targets.count == 4)
+    #expect(lock.instructions.targets.count == 5)
     #expect(lock.instructions.targets.values.contains { $0.agents == [.antigravity] })
+    #expect(lock.instructions.targets.values.contains { $0.agents == [.cursor] })
     let common = try #require(
       lock.instructions.targets[config.appendingPathComponent("opencode/AGENTS.md").path])
     #expect(Set(common.agents) == [.codex, .opencode])

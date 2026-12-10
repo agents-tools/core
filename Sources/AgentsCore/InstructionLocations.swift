@@ -2,44 +2,74 @@ import Foundation
 
 /// Registered agent instruction destinations shared by lifecycle planning and journal validation.
 package enum InstructionLocations {
-  package static let antigravityRoot = "instructions-antigravity"
-  package static let antigravityFormat = "agents/antigravity-rule@1"
+  package enum Rule: String, CaseIterable {
+    case antigravity = "agents/antigravity-rule@1"
+    case cursor = "agents/cursor-rule@1"
 
-  package static let antigravityProjectRoot = "instructions-antigravity-project"
+    package var agent: AgentID { self == .antigravity ? .antigravity : .cursor }
+    private var fileExtension: String { self == .antigravity ? "md" : "mdc" }
 
-  package static func ruleRoot(in scope: InstallScope) -> String {
-    scope == .project ? antigravityProjectRoot : antigravityRoot
-  }
-
-  static func antigravityAuthority(
-    _ environment: RuntimeEnvironment, scope: InstallScope
-  ) -> NativeRootAuthority {
-    switch scope {
-    case .project: .init(loader: environment.projectDirectory, descendants: [".agents", "rules"])
-    case .user:
-      .init(loader: environment.homeDirectory, descendants: [".gemini", "config", "rules"])
+    package func root(in scope: InstallScope) -> String {
+      "instructions-" + agent.rawValue + (scope == .project ? "-project" : "")
     }
-  }
 
-  package static func isAntigravityLeaf(_ name: String, legacy: Bool = false) -> Bool {
-    let pattern =
-      legacy
-      ? #"^memex-[a-z0-9][a-z0-9_-]{0,159}\.md\z"# : #"^agents-[a-z0-9_-]{1,60}-[a-f0-9]{64}\.md\z"#
-    return name.range(of: pattern, options: .regularExpression) != nil
-  }
-
-  package static func antigravityLeaf(_ name: String, store: StateStore, legacy: Bool = false)
-    throws -> URL
-  {
-    guard !legacy || store.scope == .user, isAntigravityLeaf(name, legacy: legacy) else {
-      throw CoreError.unsafePath("unregistered Antigravity rule: \(name)")
+    package init?(root: String, scope: InstallScope) {
+      guard let rule = Self.allCases.first(where: { $0.root(in: scope) == root }) else {
+        return nil
+      }
+      self = rule
     }
-    return try antigravityAuthority(store.environment, scope: store.scope).physicalDirectory()
-      .appendingPathComponent(name)
+
+    func authority(_ environment: RuntimeEnvironment, scope: InstallScope) -> NativeRootAuthority {
+      switch (self, scope) {
+      case (.antigravity, .project):
+        .init(loader: environment.projectDirectory, descendants: [".agents", "rules"])
+      case (.antigravity, .user):
+        .init(loader: environment.homeDirectory, descendants: [".gemini", "config", "rules"])
+      case (.cursor, _):
+        // Cursor traverses ancestors, so the home rule directory serves projects under HOME.
+        // Changes to those rules take effect in a new or reloaded Cursor session.
+        .init(
+          loader: scope == .project ? environment.projectDirectory : environment.homeDirectory,
+          descendants: [".cursor", "rules"])
+      }
+    }
+
+    package func isLeaf(_ name: String, legacy: Bool = false) -> Bool {
+      if legacy, self != .antigravity { return false }
+      let pattern =
+        legacy
+        ? #"^memex-[a-z0-9][a-z0-9_-]{0,159}\.md\z"#
+        : #"^agents-[a-z0-9_-]{1,60}-[a-f0-9]{64}\."# + fileExtension + #"\z"#
+      return name.range(of: pattern, options: .regularExpression) != nil
+    }
+
+    package func generatedLeaf(source: String, path: String) throws -> String {
+      let name = URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+      let stem = String(
+        name.lowercased().utf8.map {
+          (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 95
+            ? Character(UnicodeScalar($0)) : "-"
+        }.prefix(60))
+      let digest = try ResolvedLedgerCodec.digest([source, path])
+      return "agents-\(stem)-\(digest.dropFirst(7)).\(fileExtension)"
+    }
+
+    func admits(_ name: String, scope: InstallScope) -> Bool {
+      isLeaf(name) || (self == .antigravity && scope == .user && isLeaf(name, legacy: true))
+    }
+
+    package func file(_ leaf: String, store: StateStore, legacy: Bool = false) throws -> URL {
+      guard isLeaf(leaf, legacy: legacy), !legacy || (self == .antigravity && store.scope == .user)
+      else { throw CoreError.unsafePath("unregistered \(agent.displayName) rule: \(leaf)") }
+      return try authority(store.environment, scope: store.scope).physicalDirectory()
+        .appendingPathComponent(leaf)
+    }
   }
 
   package static func isInstructionFormat(_ format: String) -> Bool {
-    ["agents/instructions@1", "agents/claude-import@1", antigravityFormat].contains(format)
+    format == "agents/instructions@1" || format == "agents/claude-import@1"
+      || Rule(rawValue: format) != nil
   }
 
   package static let projectPaths = [
@@ -63,7 +93,7 @@ package enum InstructionLocations {
   package static func file(
     for agent: AgentID, scope: InstallScope, environment: RuntimeEnvironment
   ) -> URL? {
-    guard agent != .antigravity, agent.supportsInstructions(in: scope) else { return nil }
+    guard agent != .antigravity, agent != .cursor || scope == .project else { return nil }
     if scope == .project {
       return environment.projectDirectory.appendingPathComponent(
         agent == .geminiCLI ? "GEMINI.md" : "AGENTS.md")
@@ -91,14 +121,13 @@ package enum InstructionLocations {
   }
 
   package static func file(for key: String, store: StateStore) throws -> URL {
-    let ruleRoot = antigravityAuthority(store.environment, scope: store.scope)
     let name = (key as NSString).lastPathComponent
-    if isAntigravityLeaf(name),
-      key
-        == self.key(
-          for: try ruleRoot.plannedPhysicalDirectory.appendingPathComponent(name), store: store)
-    {
-      return try antigravityLeaf(name, store: store)
+    for rule in Rule.allCases where rule.isLeaf(name) {
+      let directory = try rule.authority(store.environment, scope: store.scope)
+        .plannedPhysicalDirectory
+      if key == self.key(for: directory.appendingPathComponent(name), store: store) {
+        return try rule.file(name, store: store)
+      }
     }
     let file: URL
     if key.hasPrefix("/") {
@@ -136,15 +165,14 @@ extension InstructionLocations {
   package static func clientFiles(
     for agent: AgentID, scope: InstallScope, environment: RuntimeEnvironment
   ) -> [(String, URL)] {
-    if agent == .antigravity {
-      return [
-        ("instructions.rules", antigravityAuthority(environment, scope: scope).logicalDirectory)
-      ]
-    }
     var result =
       file(for: agent, scope: scope, environment: environment).map {
         [("instructions.fixed", $0)]
       } ?? []
+    if let rule = Rule.allCases.first(where: { $0.agent == agent }) {
+      result.append(
+        ("instructions.rules", rule.authority(environment, scope: scope).logicalDirectory))
+    }
     if agent == .claudeCode && scope == .project {
       result += projectPaths.filter { $0.contains("CLAUDE") }.map {
         ("instructions." + $0, environment.projectDirectory.appendingPathComponent($0))

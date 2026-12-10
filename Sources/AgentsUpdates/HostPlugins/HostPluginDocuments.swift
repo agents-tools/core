@@ -77,6 +77,13 @@ extension NativeValue {
     if case .string(let value) = self { return value }
     return nil
   }
+
+  var pluginVersion: String? {
+    guard let version = hostString?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !version.isEmpty
+    else { return nil }
+    return version
+  }
 }
 
 extension NativeDocument {

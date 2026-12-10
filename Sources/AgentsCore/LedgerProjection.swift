@@ -85,7 +85,8 @@ extension ResolvedLedger {
   package func instructionTargetKey(_ target: LedgerLocation, roots: [String: URL]) throws -> String
   {
     let file = try target.resolve(roots: roots)
-    if target.root == "project" || target.root == InstructionLocations.antigravityProjectRoot,
+    if target.root == "project"
+      || target.root.flatMap({ InstructionLocations.Rule(root: $0, scope: .project) }) != nil,
       let project = roots["project"]
     {
       return PathSafety.relativePath(file.path, to: project.path)

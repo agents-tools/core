@@ -237,6 +237,65 @@ extension DirectoryHandle {
     guard mkdirat(descriptor, name, 0o700) == 0 else {
       throw CoreError.invalidState("cannot create private directory: \(errno)")
     }
+    return try admitCreatedPrivateDirectory(
+      name, parentEvidence: parentEvidence, durable: durable)
+  }
+
+  /// Creates a private directory or opens it if a concurrent writer created it first.
+  /// Callers must still verify privacy and non-replaceability on the opened handle.
+  func openOrCreatePrivateDirectory(_ name: String, durable: Bool = true) throws -> DirectoryHandle
+  {
+    try requireAccessComponent(name)
+    if try info(name) != nil { return try child(name) }
+    let parentEvidence = try privateCreationParent()
+    if mkdirat(descriptor, name, 0o700) != 0 {
+      let code = errno
+      if code == EEXIST { return try child(name) }
+      throw CoreError.invalidState("cannot create private directory: \(code)")
+    }
+    return try admitCreatedPrivateDirectory(
+      name, parentEvidence: parentEvidence, durable: durable)
+  }
+
+  /// Creates an empty private file if absent, tolerating a concurrent creator (`EEXIST`).
+  /// Callers must still call `requirePrivateAccess(_:)` before using the file.
+  func ensurePrivateFile(_ name: String, executable: Bool = false, durable: Bool = true) throws {
+    try requireAccessComponent(name)
+    if try info(name) != nil { return }
+    let parentEvidence = try privateCreationParent()
+    let file = openat(
+      descriptor, name, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+      executable ? 0o700 : 0o600)
+    guard file >= 0 else {
+      let code = errno
+      if code == EEXIST { return }
+      if let exhaustion = OpenFileLimitError(code, at: url.appendingPathComponent(name)) {
+        throw exhaustion
+      }
+      throw CoreError.invalidState("cannot create private file: \(code)")
+    }
+    defer { close(file) }
+    var created = stat()
+    guard fstat(file, &created) == 0 else {
+      throw CoreError.invalidState("cannot identify created private file")
+    }
+    do {
+      let evidence = try FileAccessEvidence.requirePrivate(descriptor: file)
+      try parentEvidence.validate(descriptor: descriptor)
+      guard try accessEvidence(name) == evidence else {
+        throw CoreError.invalidState("private file changed during creation")
+      }
+    } catch {
+      try? removeEmptyPrivateCreation(
+        name, identity: FileObjectIdentity(created), directory: false,
+        parentEvidence: parentEvidence, durable: durable)
+      throw error
+    }
+  }
+
+  private func admitCreatedPrivateDirectory(
+    _ name: String, parentEvidence: FileAccessEvidence, durable: Bool
+  ) throws -> DirectoryHandle {
     guard let created = try info(name) else {
       throw CoreError.invalidState("private directory disappeared during creation")
     }

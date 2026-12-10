@@ -47,14 +47,15 @@ extension StateStore {
     for agent in AgentRegistry.skillAgents {
       roots[AgentRegistry.skillRootKey(for: agent, scope: scope)] =
         AgentRegistry.installSkillsDirectory(for: agent, scope: scope, environment: environment)
-      if let file = InstructionLocations.file(for: agent, scope: scope, environment: environment) {
+      if agent != .cursor,
+        let file = InstructionLocations.file(for: agent, scope: scope, environment: environment)
+      {
         roots["instructions-" + agent.rawValue] = file.deletingLastPathComponent()
       }
     }
-    roots[InstructionLocations.ruleRoot(in: scope)] =
-      InstructionLocations.antigravityAuthority(
-        environment, scope: scope
-      ).logicalDirectory
+    for rule in InstructionLocations.Rule.allCases {
+      roots[rule.root(in: scope)] = rule.authority(environment, scope: scope).logicalDirectory
+    }
     for route in NativeTargetRoute.allCases {
       roots[route.root] = try? route.logicalDirectory(environment).resolvingSymlinksInPath()
     }

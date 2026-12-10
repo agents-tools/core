@@ -705,7 +705,8 @@ final class Expansion {
         hash: unit.section.hash, executableFlags: [:])
     ]
     if recipients.contains(.antigravity) {
-      let leaf = try AntigravityRuleV1.leaf(source: view.snapshot.source, path: unit.path)
+      let leaf = try InstructionLocations.Rule.antigravity.generatedLeaf(
+        source: view.snapshot.source, path: unit.path)
       _ = try AntigravityRuleV1.render(
         unit.bytes, path: unit.path, leaf: leaf, scope: linking.store.scope
       ) { path in

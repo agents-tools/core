@@ -78,16 +78,16 @@ package struct AntigravityLedgerMigration {
       else { throw conflict(before.path) }
     }
 
-    let formats: Set<String> = [
-      AntigravityRuleV1.format, "agents/instructions@1", "agents/claude-import@1",
-      "agents/chatgpt@1", LockedLowering.instructionCopyFormat,
-    ]
+    func isInstructionOutput(_ format: String) -> Bool {
+      InstructionLocations.isInstructionFormat(format)
+        || format == "agents/chatgpt@1" || format == LockedLowering.instructionCopyFormat
+    }
     let newIDs = Set(oldToNew.values)
     let old = previous.lowerings.filter {
-      formats.contains($0.format) && $0.inputs.contains { oldToNew[$0] != nil }
+      isInstructionOutput($0.format) && $0.inputs.contains { oldToNew[$0] != nil }
     }
     let new = sealed.lowerings.filter {
-      formats.contains($0.format) && $0.inputs.contains(where: newIDs.contains)
+      isInstructionOutput($0.format) && $0.inputs.contains(where: newIDs.contains)
     }
     guard Set(old.map(\.id)) == Set(new.map(\.id)) else { throw conflict("instruction outputs") }
     for rule in old {

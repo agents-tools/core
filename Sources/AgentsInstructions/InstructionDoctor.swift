@@ -37,9 +37,9 @@ extension InstructionOperations {
         let ledger = try store.readLedger()
         let roots = store.ledgerRoots(recordedIn: ledger)
         let lock = try ledger.domainProjection(roots: roots)
-        let owners = try Dictionary(
-          ledger.deployments.filter { $0.route == "agents/instructions@1" }.map {
-            (try ledger.instructionTargetKey($0.target, roots: roots), $0.owners)
+        let deployments = try Dictionary(
+          ledger.deployments.filter { InstructionLocations.isInstructionFormat($0.route) }.map {
+            (try ledger.instructionTargetKey($0.target, roots: roots), $0)
           }, uniquingKeysWith: { _, latest in latest })
         var diagnostics = otherDiagnostics
         func report(_ kind: InstructionDiagnostic.Kind, _ message: String, _ path: URL? = nil) {
@@ -87,17 +87,19 @@ extension InstructionOperations {
         for (key, target) in lock.instructions.targets.sorted(by: { $0.key < $1.key }) {
           do {
             let file = try InstructionLocations.file(for: key, store: store)
-            if target.agents == [.antigravity] {
+            let deployment = deployments[key]
+            if let rule = deployment.flatMap({ InstructionLocations.Rule(rawValue: $0.route) }) {
+              let agent = rule.agent.displayName
               if let bytes = try InstructionTargets.read(file) {
-                if !InstructionCompatibility.ownsAntigravityRule(
-                  bytes, leaf: file.lastPathComponent, scope: store.scope)
+                if !InstructionCompatibility.ownsRule(
+                  rule, bytes, leaf: file.lastPathComponent, scope: store.scope)
                 {
-                  report(.foreignTarget, "Antigravity rule has lost its ownership marker.", file)
+                  report(.foreignTarget, "\(agent) rule has lost its ownership marker.", file)
                 } else if Instructions.hash(bytes) != target.blockHash {
-                  report(.drift, "Antigravity rule differs from its lock.", file)
+                  report(.drift, "\(agent) rule differs from its lock.", file)
                 }
               } else {
-                report(.missingTarget, "Managed Antigravity rule is missing.", file)
+                report(.missingTarget, "Managed \(agent) rule is missing.", file)
               }
               continue
             }
@@ -125,8 +127,8 @@ extension InstructionOperations {
             } else if bytes == nil {
               report(.missingTarget, "Generated instructions file is missing.", file)
             }
-            if let ids = owners[key] {
-              let components = ids.compactMap { ledger.components[$0] }
+            if let deployment, deployment.route == "agents/instructions@1" {
+              let components = deployment.owners.compactMap { ledger.components[$0] }
               let healthy = components.allSatisfy { component in
                 component.resources.allSatisfy { inputs.bytes[$0] != nil }
                   && !component.resources.contains { id in
