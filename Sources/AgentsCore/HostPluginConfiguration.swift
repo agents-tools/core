@@ -3,7 +3,7 @@ import Synchronization
 
 /// Settings edits use the native file's coordination and journal. Vendor commands run separately.
 package enum HostPluginConfigurationRoute {
-  case codex, antigravityProject
+  case codex, antigravityProject, cursorProject
 
   package static let antigravityLocalPluginsPath =
     ".agents/" + NativeTargetRoute.antigravityLocalPluginsDirectory
@@ -99,6 +99,7 @@ package enum HostPluginConfigurationRoute {
     switch self {
     case .codex: return scope == .user ? .codexMCPUser : .codexMCPProject
     case .antigravityProject: return .antigravityPluginsProject
+    case .cursorProject: return .cursorSettingsProject
     }
   }
 

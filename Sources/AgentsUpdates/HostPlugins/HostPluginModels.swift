@@ -33,9 +33,11 @@ public struct HostPluginConfigurationChange: Codable, Equatable, Sendable {
   public let after: HostPluginConfigurationValue
 }
 
-/// The exact plugin-owned value changed by a sync plan.
+/// The value or operation for one plugin-owned setting in a sync plan.
 public enum HostPluginConfigurationValue: Codable, Equatable, Sendable {
   case boolean(Bool)
+  case string(String)
+  case remove
   case strings([String])
   case appendPath(String)
 }

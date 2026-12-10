@@ -328,7 +328,9 @@ struct TransactionPaths {
         descendants.count == 1
         && (StateStore.stateFileNames.contains(descendants[0])
           || descendants[0] == StateStore.sourcePolicyFileName
-          || descendants[0] == StateStore.marketplaceDirectoryFileName)
+          || descendants[0] == StateStore.marketplaceDirectoryFileName
+          || (store.scope == .user
+            && descendants[0] == HostPluginConfigurationRoute.cursorReceiptsFileName))
       let cache =
         descendants.first == "cache" && descendants.count >= 3
         && ((descendants[1] == "materialized" && (3...4).contains(descendants.count))

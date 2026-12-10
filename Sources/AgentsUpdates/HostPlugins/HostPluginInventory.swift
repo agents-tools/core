@@ -162,6 +162,7 @@ struct HostPluginLocations: Sendable {
       return try claude(
         claudeScope ?? (scope == .user ? .user : .project), scope: scope,
         verifyMarketplace: verifyMarketplace)
+    case .cursor: return try cursorInventory(scope)
     case .antigravity: return try antigravity(scope)
     default: return .init()
     }

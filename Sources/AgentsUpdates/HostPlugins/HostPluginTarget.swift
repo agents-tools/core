@@ -15,8 +15,9 @@ struct HostPluginTarget: Sendable {
   let marketplaceSource: String?
   var issue: (HostPluginDrift, String)?
   var manifestDisabled = false
+  var cursorGit: CursorPluginGitSource?
 
-  static let supportedAgents: Set<AgentID> = [.codex, .claudeCode, .antigravity]
+  static let supportedAgents: Set<AgentID> = [.codex, .claudeCode, .cursor, .antigravity]
 
   static func load(
     scope: InstallScope, agents: [AgentID]?, environment: RuntimeEnvironment
@@ -168,6 +169,7 @@ struct HostPluginTarget: Sendable {
     for index in targets.indices {
       let target = targets[index]
       guard target.issue == nil, let id = target.id else { continue }
+      if target.agent == .cursor, target.scope == .user, target.bundle == nil { continue }
       let key = [target.agent.rawValue, target.claudeScope?.rawValue ?? target.scope.rawValue, id]
       byPlugin[key, default: []].append(index)
     }
@@ -177,6 +179,12 @@ struct HostPluginTarget: Sendable {
       let conflict: String
       if Set(candidates.compactMap(\.enabled)).count > 1 {
         conflict = "Host plugin declarations specify conflicting enabled states."
+      } else if candidates.first?.agent == .cursor {
+        let bundles = candidates.compactMap { $0.bundle.flatMap { PathSafety.realPath($0.path) } }
+        let git = Set(candidates.compactMap(\.cursorGit))
+        guard Set(bundles.map { Data($0.utf8) }).count > 1 || git.count > 1 else { continue }
+        conflict =
+          "Cursor \(scope.rawValue) declarations specify different sources for the same plugin ID."
       } else if candidates.first?.agent == .antigravity {
         let bundles = candidates.compactMap { $0.bundle.flatMap { PathSafety.realPath($0.path) } }
         guard Set(bundles.map { Data($0.utf8) }).count > 1,
@@ -194,16 +202,23 @@ struct HostPluginTarget: Sendable {
         targets[index].issue = (.unsupported, conflict)
       }
     }
-    if scope == .project, let project {
+    for agent in [AgentID.antigravity, .cursor] {
       let destinations = targets.indices.compactMap { index -> (index: Int, url: URL)? in
         let target = targets[index]
-        guard target.issue == nil, target.agent == .antigravity, let id = target.id,
-          let bundle = target.bundle, let source = PathSafety.realPath(bundle.path),
-          !PathSafety.isContained(source, in: project),
-          let url = try? HostPluginConfigurationRoute.plannedAntigravityBundleURL(
-            id: id, store: store)
+        guard target.issue == nil, target.agent == agent, let id = target.id,
+          let bundle = target.bundle, let source = PathSafety.realPath(bundle.path)
         else { return nil }
-        return (index, url)
+        let url: URL?
+        switch (agent, scope) {
+        case (.antigravity, .project):
+          guard let project, !PathSafety.isContained(source, in: project) else { return nil }
+          url = try? HostPluginConfigurationRoute.plannedAntigravityBundleURL(id: id, store: store)
+        case (.cursor, .user):
+          url = try? HostPluginConfigurationRoute.plannedCursorBundleURL(id: id, store: store)
+        default:
+          return nil
+        }
+        return url.map { (index, $0) }
       }
       if destinations.count > 1, let parent = destinations.first?.url.deletingLastPathComponent() {
         var existing = parent
@@ -212,8 +227,7 @@ struct HostPluginTarget: Sendable {
         }
         let caseSensitive = try? existing.resourceValues(forKeys: [
           .volumeSupportsCaseSensitiveNamesKey
-        ])
-        .volumeSupportsCaseSensitiveNames
+        ]).volumeSupportsCaseSensitiveNames
         if caseSensitive != true {
           let byName = Dictionary(grouping: destinations) {
             $0.url.lastPathComponent.folding(
@@ -224,7 +238,7 @@ struct HostPluginTarget: Sendable {
             for entry in aliases {
               targets[entry.index].issue = (
                 .unsupported,
-                "Antigravity project plugin IDs alias the same local copy destination."
+                "\(agent.displayName) \(scope.rawValue) plugin IDs alias the same local copy destination."
               )
             }
           }
@@ -265,13 +279,13 @@ struct HostPluginTarget: Sendable {
     func target(
       id: String? = nil, bundle: URL? = nil, marketplaceName: String? = nil,
       marketplaceSource: String? = nil, issue: (HostPluginDrift, String)? = nil,
-      manifestDisabled: Bool = false
+      manifestDisabled: Bool = false, cursorGit: CursorPluginGitSource? = nil
     ) -> Self {
       .init(
         name: declaration.name, selector: declaration.selector, enabled: declaration.enabled,
         agent: agent, scope: scope, claudeScope: claudeScope, id: id, bundle: bundle,
         marketplaceName: marketplaceName, marketplaceSource: marketplaceSource, issue: issue,
-        manifestDisabled: manifestDisabled)
+        manifestDisabled: manifestDisabled, cursorGit: cursorGit)
     }
     guard supportedAgents.contains(agent) else {
       return target(
@@ -281,6 +295,14 @@ struct HostPluginTarget: Sendable {
       switch declaration.selector {
       case .marketplace(let id, let marketplace):
         let market = id.split(separator: "@", omittingEmptySubsequences: false)
+        if agent == .cursor {
+          if scope == .user { return target(id: id) }
+          guard HostPluginLocations.cursorSettingsKey(for: id) != nil else {
+            return target(
+              id: id, issue: (.unsupported, "Cursor requires a plugin or plugin@marketplace ID."))
+          }
+          return target(id: id)
+        }
         let catalog = market.count == 2 ? String(market[1]) : nil
         let source = marketplace.map { value in
           if value.hasPrefix("~/") {
@@ -308,6 +330,17 @@ struct HostPluginTarget: Sendable {
         return target(id: id, marketplaceName: catalog, marketplaceSource: source)
       case .bundle(let alias, let path):
         let source = sources[alias]
+        if agent == .cursor, scope == .project {
+          guard alias != ".", let source, source.kind == .git else {
+            return target(
+              id: declaration.name, issue: (.unsupported, CursorPluginGitSource.projectLocal))
+          }
+          guard HostPluginDocuments.safeID(declaration.name), !declaration.name.contains("@") else {
+            return target(issue: (.unsupported, "The Cursor plugin has an invalid ID."))
+          }
+          return target(
+            id: declaration.name, cursorGit: try CursorPluginGitSource(source: source, path: path))
+        }
         if alias != ".", source?.kind != .local || source?.requirement != nil {
           return target(
             issue: (.unverified, "Host plugin source has no locally readable checkout."))
@@ -320,6 +353,41 @@ struct HostPluginTarget: Sendable {
           PathSafety.isContained(real, in: admitted)
         else {
           return target(issue: (.unverified, "The contained plugin bundle could not be read."))
+        }
+        if agent == .cursor {
+          guard let manifest = try HostPluginLocations.cursorManifest(at: bundle) else {
+            return target(
+              issue: (.unsupported, "The bundle has no readable Cursor plugin manifest."))
+          }
+          if let name = try manifest.hostValue(["name"])?.hostString {
+            guard HostPluginDocuments.safeID(name), !name.contains("@") else {
+              return target(
+                issue: (.unsupported, "The Cursor plugin manifest has an invalid name."))
+            }
+            return target(id: name, bundle: bundle)
+          }
+          for directory in discovery.path == sourceRoot.path
+            ? [sourceRoot] : [discovery, sourceRoot]
+          {
+            for path in [".cursor-plugin/marketplace.json", ".claude-plugin/marketplace.json"] {
+              guard let catalog = try HostMarketplace.read(at: directory, manifest: path) else {
+                continue
+              }
+              let matches = try catalog.paths.keys.filter { id in
+                guard let location = try catalog.localBundle(for: id) else { return false }
+                return PathSafety.realPath(location.path)?.utf8.elementsEqual(real.utf8) == true
+              }
+              if matches.count == 1, let name = matches[0].split(separator: "@").first {
+                return target(id: String(name), bundle: bundle)
+              }
+              if matches.count > 1 {
+                return target(
+                  issue: (.unsupported, "Multiple marketplace IDs refer to this plugin bundle."))
+              }
+              break
+            }
+          }
+          return target(issue: (.unsupported, "No Cursor plugin ID identifies this bundle."))
         }
         if agent == .antigravity {
           let id = bundle.lastPathComponent
@@ -371,6 +439,8 @@ struct HostPluginTarget: Sendable {
         return target(
           issue: (.unsupported, "No host marketplace entry identifies this plugin bundle."))
       }
+    } catch CoreError.unsupported(let reason) {
+      return target(issue: (.unsupported, reason))
     } catch {
       return target(issue: (.unverified, "Host plugin source metadata could not be read."))
     }

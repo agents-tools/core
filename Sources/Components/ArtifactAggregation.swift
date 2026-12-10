@@ -806,6 +806,7 @@ package final class ArtifactAggregation: PreparedEvidence {
     changingAccess: Bool
   ) throws {
     guard let target = (next.first ?? old.first)?.target else { return }
+    try HostPluginConfigurationRoute.requireCursorComponentAuthority(for: target, store: store)
     let capture = try TargetPrecondition(target.url).capturingPublicationAccess()
     targets[path] = capture
     fingerprints.append(try capture.displayEvidence(includeContent: false))
@@ -1725,6 +1726,7 @@ package final class ArtifactAggregation: PreparedEvidence {
     for path in Set(next.keys).union(old.keys).sorted() {
       let entry = next[path] ?? old[path]!
       let target = entry.2
+      try HostPluginConfigurationRoute.requireCursorComponentAuthority(for: target, store: store)
       let capture = try TargetPrecondition(target.url).capturingPublicationAccess()
       targets[path] = capture
       fingerprints.append(try capture.displayEvidence(includeContent: false))

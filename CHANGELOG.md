@@ -8,6 +8,11 @@ publication follows the [release checklist](Documentation/Reference/Release.md).
 
 ### Added
 
+- Sync Cursor user bundles as managed local copies and reconcile Cursor project
+  catalog or remote Git plugin settings without invoking Cursor. Observe cached
+  marketplace bundles without assuming enablement.
+- Include Cursor local plugin skills and project `.cursor/skills` in skill
+  governance. Recognize the `agent` launcher when it resolves to Cursor’s CLI.
 - Preview direct Antigravity project plugin copies as file changes and report
   successful refreshes as `updated`, distinct from first installations.
 

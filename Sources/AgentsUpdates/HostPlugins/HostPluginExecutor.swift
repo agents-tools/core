@@ -24,7 +24,9 @@ public enum HostPluginExecutor {
               agent: agent, scope: scope, claudeScope: nil, name: $0.name, pluginId: $0.id,
               desiredEnabled: nil, installed: $0.installed, explicitEnabled: $0.explicit,
               effectiveEnabled: $0.effective, locations: $0.locations,
-              drift: $0.installed == nil ? .unverified : .current, diagnostic: nil)
+              drift: $0.installed == nil && !(agent == .cursor && $0.explicit != nil)
+                ? .unverified : .current,
+              diagnostic: nil)
           }
         } catch  where targets.contains(where: { $0.agent == agent }) {
           // The declared entries already report the same unreadable host inventory.
@@ -127,6 +129,43 @@ public enum HostPluginExecutor {
 
     do {
       let store = StateStore(scope: target.scope, environment: locations.environment)
+      if target.agent == .cursor {
+        if target.scope == .project {
+          try HostPluginConfigurationRoute.cursorProject.validateScope(store: store)
+          let document = try HostPluginDocuments.read(
+            locations.cursorSettings, format: HostPluginLocations.cursorSettingsFormat)
+          let (explicit, changes) = try cursorProjectChanges(
+            target, id: id, enabled: enabled, file: locations.cursorSettings, document: document)
+          observed = .init(
+            id: id, name: id, installed: nil, explicit: explicit, effective: explicit)
+          return report(changes.isEmpty ? .current : .enablement, changes: changes, edits: changes)
+        }
+        guard let bundle = target.bundle else {
+          observed = try? locations.cursorInventory(.user).plugins[id]
+          return report(
+            .unsupported,
+            "Cursor installs marketplace plugins itself; declare a local bundle, or use project scope."
+          )
+        }
+        let state = try HostPluginConfigurationRoute.cursorBundleStatus(
+          id: id, source: bundle, enabled: enabled, store: store)
+        observed = .init(
+          id: id, name: id, installed: state.installed, effective: state.installed,
+          locations: state.installed ? [state.destination] : [])
+        let source = URL(fileURLWithPath: bundle.path, isDirectory: true)
+        let destination = URL(fileURLWithPath: state.destination.path, isDirectory: true)
+        switch state.change {
+        case nil: return report(.current)
+        case .install, .refresh:
+          let drift: HostPluginDrift = state.installed ? .content : .missing
+          return report(
+            drift, drift == .content ? bundleDrift : nil,
+            fileChanges: [.init(action: .copy, source: source, destination: destination)])
+        case .remove:
+          return report(
+            .enablement, fileChanges: [.init(action: .remove, destination: destination)])
+        }
+      }
       if target.agent == .codex {
         try HostPluginConfigurationRoute.codex.validateScope(store: store)
       }
@@ -421,7 +460,7 @@ public enum HostPluginExecutor {
     } catch CoreError.unsupported(let reason) {
       return report(.unsupported, reason)
     } catch CoreError.unsafePath(let reason)
-      where target.agent == .antigravity && target.scope == .project
+      where target.agent == .cursor || (target.agent == .antigravity && target.scope == .project)
     {
       return report(.unsupported, reason)
     } catch {
@@ -583,12 +622,28 @@ public enum HostPluginExecutor {
         }
       }
 
-      if !current.edits.isEmpty || current.bundleCopy != nil {
+      let cursorBundleChange = target.agent == .cursor && !current.preview.fileChanges.isEmpty
+      if !current.edits.isEmpty || current.bundleCopy != nil || cursorBundleChange {
         guard !edited else {
           return finish(.failed, unexpectedState)
         }
         edited = true
         do {
+          if cursorBundleChange, let id = target.id, let bundle = target.bundle,
+            let enabled = target.enabled
+          {
+            let store = StateStore(scope: .user, environment: locations.environment)
+            switch try HostPluginConfigurationRoute.syncCursorBundle(
+              id: id, source: bundle, enabled: enabled, store: store)
+            {
+            case .install: firstInstalled = true
+            case .refresh: refreshed = true
+            case .remove: changedEnablement = true
+            case nil: break
+            }
+            current = plan(target, locations: locations)
+            continue
+          }
           let bundleCopy = current.bundleCopy
           let changes = current.edits
           let registersBundle = changes.contains { $0.key == ["entries"] }
@@ -605,6 +660,9 @@ public enum HostPluginExecutor {
           if changes.contains(where: { $0.key != ["entries"] }) { changedEnablement = true }
           continue
         } catch CoreError.unsupported(let reason) {
+          current = plan(target, locations: locations)
+          return finish(.unsupported, reason)
+        } catch CoreError.unsafePath(let reason) where target.agent == .cursor {
           current = plan(target, locations: locations)
           return finish(.unsupported, reason)
         } catch CoreError.unsafePath(let reason) where target.agent == .antigravity {
@@ -626,6 +684,41 @@ public enum HostPluginExecutor {
     return finish(.failed, "Host plugin synchronization was cancelled.")
   }
 
+  private static func cursorProjectChanges(
+    _ target: HostPluginTarget, id: String, enabled: Bool, file: URL, document: NativeDocument?
+  ) throws -> (explicit: Bool?, changes: [HostPluginConfigurationChange]) {
+    guard let key = HostPluginLocations.cursorSettingsKey(for: id) else {
+      throw CoreError.invalidState("invalid Cursor project plugin ID")
+    }
+    let entry = ["plugins", key]
+    let fields = try HostPluginDocuments.fields(document?.hostValue(entry))
+    let explicit = try HostPluginDocuments.boolean(fields["enabled"])
+    var changes: [HostPluginConfigurationChange] = []
+    if explicit != enabled {
+      changes.append(
+        .init(
+          file: file, key: entry + ["enabled"],
+          before: explicit.map(HostPluginConfigurationValue.boolean),
+          after: .boolean(enabled)))
+    }
+    if let git = target.cursorGit {
+      for (field, desired) in [("gitUrl", git.url), ("gitRef", git.ref), ("gitPath", git.path)] {
+        let existing = fields[field]?.hostString
+        guard fields[field] == nil || existing != nil else {
+          throw CoreError.invalidState("Cursor project plugin has an invalid " + field)
+        }
+        if existing != desired {
+          changes.append(
+            .init(
+              file: file, key: entry + [field],
+              before: existing.map(HostPluginConfigurationValue.string),
+              after: desired.map(HostPluginConfigurationValue.string) ?? .remove))
+        }
+      }
+    }
+    return (explicit, changes)
+  }
+
   private static func edit(
     target: HostPluginTarget, changes: [HostPluginConfigurationChange],
     bundleCopy: HostPluginConfigurationRoute.AntigravityBundleCopy?,
@@ -634,14 +727,24 @@ public enum HostPluginExecutor {
   ) throws {
     let store = StateStore(scope: target.scope, environment: environment)
     let codex = target.agent == .codex
-    let route: HostPluginConfigurationRoute = codex ? .codex : .antigravityProject
+    let cursor = target.agent == .cursor
+    let route: HostPluginConfigurationRoute =
+      codex ? .codex : (cursor ? .cursorProject : .antigravityProject)
+    let format: NativeDocumentFormat =
+      codex ? .toml : (cursor ? HostPluginLocations.cursorSettingsFormat : .json)
     try route.edit(
       store: store, maximumFileBytes: HostPluginDocuments.maximumBytes, antigravityCopy: bundleCopy
     ) { bytes in
       let document = try HostPluginDocuments.parse(
-        bytes ?? Data((codex ? "" : "{}\n").utf8), format: codex ? .toml : .json)
+        bytes ?? Data((codex ? "" : "{}\n").utf8), format: format)
       var edits: [NativeRegionEdit] = []
       var current = changes
+      if cursor, let id = target.id, let enabled = target.enabled {
+        current = try cursorProjectChanges(
+          target, id: id, enabled: enabled,
+          file: HostPluginLocations(environment: environment).cursorSettings, document: document
+        ).changes
+      }
       if ensuresLocalRegistration, let id = target.id {
         let locations = HostPluginLocations(environment: environment)
         current.removeAll { $0.key == ["entries"] }
@@ -660,6 +763,10 @@ public enum HostPluginExecutor {
         case .boolean(let desired):
           _ = try HostPluginDocuments.boolean(existing?.value)
           edits.append(.put(region: region, expected: expected, value: .boolean(desired)))
+        case .string(let desired):
+          edits.append(.put(region: region, expected: expected, value: .string(desired)))
+        case .remove:
+          edits.append(.remove(region: region, expected: expected))
         case .appendPath(let path):
           let entries = try HostPluginDocuments.list(existing?.value)
           if !ensuresLocalRegistration,

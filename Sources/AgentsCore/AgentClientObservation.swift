@@ -91,6 +91,7 @@ package enum AgentClientObservation {
         continue
       }
       let resolved = url.resolvingSymlinksInPath()
+      guard candidate.matches(resolvedExecutable: resolved) else { continue }
       let version: ClientVersionObservation
       if let bundle = AgentRegistry.clientBundle(for: candidate.name, resolvedExecutable: resolved),
         let identifier = AgentRegistry.clientBundleIdentifier(for: .cursor)

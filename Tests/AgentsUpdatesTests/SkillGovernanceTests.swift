@@ -399,3 +399,55 @@ extension SkillGovernanceTests {
     #expect(drift.message == "Host plugin 'github' should be \(desired ? "enabled" : "disabled").")
   }
 }
+
+extension SkillGovernanceTests {
+  @Test(arguments: [false, true])
+  func cursorLocalPluginSkillsUsePlainNamesAndNativeScanRoots(_ customSkills: Bool) throws {
+    let fixture = try HostPluginFixture()
+    let plugin = fixture.home.appendingPathComponent(".cursor/plugins/local/vendor")
+    let settings = customSkills ? #", "skills":["./extra/review","./extra/other"]"# : ""
+    try fixture.write(
+      #"{"name":"vendor"\#(settings)}"#,
+      at: plugin.appendingPathComponent(".cursor-plugin/plugin.json"))
+    let directory = customSkills ? "extra" : "skills"
+    let pluginReview = plugin.appendingPathComponent(directory + "/review")
+    try fixture.skill(path: pluginReview, name: "review", description: "Plugin review")
+    try fixture.skill(
+      path: plugin.appendingPathComponent(customSkills ? "extra/other/one" : "skills/one"),
+      name: "plugin-only",
+      description: "Plugin only")
+    if customSkills {
+      try fixture.skill(
+        path: plugin.appendingPathComponent("skills/not-declared"), name: "ignored",
+        description: "An undeclared default-directory skill")
+    }
+    let project = fixture.project.appendingPathComponent(".cursor/skills/review")
+    let user = fixture.home.appendingPathComponent(".cursor/skills/user")
+    try fixture.skill(path: project, name: "review", description: "Project review")
+    try fixture.skill(path: user, name: "user-only", description: "User skill")
+    let userAlias = fixture.home.appendingPathComponent(".cursor/skills/alias")
+    try FileManager.default.createSymbolicLink(at: userAlias, withDestinationURL: pluginReview)
+    let cached = fixture.home.appendingPathComponent(".cursor/plugins/cache/curated/cached/1")
+    try fixture.write(#"{"name":"cached"}"#, at: cached.appendingPathComponent("plugin.json"))
+    try fixture.skill(
+      path: cached.appendingPathComponent("skills/cached"), name: "cached",
+      description: "Unknown enablement")
+
+    let report = try SkillGovernance.inspect(agents: [.cursor], environment: fixture.environment)
+    let collisions = report.checks.filter { $0.collision != nil }
+    #expect(Set(collisions.compactMap(\.collision)) == [.sameTarget, .divergentTarget])
+    #expect(collisions.count == 2)
+    let pluginFile = try #require(
+      PathSafety.realPath(pluginReview.appendingPathComponent("SKILL.md").path))
+    #expect(
+      collisions.compactMap { $0.relatedPath.flatMap(PathSafety.realPath) } == [
+        pluginFile, pluginFile,
+      ])
+    #expect(collisions.allSatisfy { $0.message.contains("plugin skill 'review'") })
+    let budget = try #require(report.skillBudgets?.first)
+    #expect(budget.agent == .cursor && budget.skills == 3)
+    #expect(
+      budget.utf8Bytes == "reviewProject reviewuser-onlyUser skillplugin-onlyPlugin only".utf8.count
+    )
+  }
+}
